@@ -268,7 +268,13 @@ void EditorSuite::SyncScriptModuleWithProject()
 void EditorSuite::AddScriptFilesToVcxproj(const std::vector<std::string>& classNames)
 {
 	const fs::path vcxprojPath = ResolveGameScriptsVcxproj();
-	if (ReadTextFile(vcxprojPath).find("Scripts\\*.cpp") != std::string::npos) return; // wildcards: every script is built already
+	if (ReadTextFile(vcxprojPath).find("Scripts\\*.cpp") != std::string::npos) {
+		// Wildcards: every script is built already. Visual Studio expands them only when it loads the project, so a new file
+		// would open without IntelliSense. A newer write time makes it offer to reload; the content (and git) stay the same.
+		std::error_code ec;
+		fs::last_write_time(vcxprojPath, fs::file_time_type::clock::now(), ec);
+		return;
+	}
 	const fs::path filtersPath = vcxprojPath.string() + ".filters";
 	const fs::path sourceDir = ResolveGameScriptsDir() / "Scripts";
 	// The engine's vcxproj points at ScriptAPI.h by relative path, a project's through $(RizeEngineSDK)

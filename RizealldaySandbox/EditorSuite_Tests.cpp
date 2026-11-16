@@ -170,6 +170,7 @@ struct EditorSuiteTestAccess {
 	static std::filesystem::path TempRoot() { return std::filesystem::temp_directory_path() / "RizealldayTests"; }
 	static void Run(EditorSuite& s, bool running) { s.isRunningTests_ = running; }
 	static void SyncScripts(EditorSuite& s) { s.SyncScriptModuleWithProject(); }
+	static void AddScriptFiles(EditorSuite& s, const std::vector<std::string>& names) { s.AddScriptFilesToVcxproj(names); }
 	static const char* BuildOutputDir(const EditorSuite& s) { return s.buildOutputDirBuf_; }
 	static void SetBuildOutputDir(EditorSuite& s, const std::string& dir) { strncpy_s(s.buildOutputDirBuf_, dir.c_str(), sizeof(s.buildOutputDirBuf_) - 1); }
 	static const char* BuildGameTitle(const EditorSuite& s) { return s.buildGameTitleBuf_; }
@@ -1711,6 +1712,35 @@ TEST_CASE(Project, ScriptsProjectUsesWildcards)
 		"    <ClCompile Include=\"Scripts\\*.cpp\">\n      <Filter>Scripts</Filter>\n    </ClCompile>\n"
 		"    <ClInclude Include=\"Scripts\\*.h\">\n      <Filter>Scripts</Filter>\n    </ClInclude>\n"
 		"    <ClInclude Include=\"$(RizeEngineSDK)base\\ScriptAPI.h\">\n      <Filter>Engine SDK</Filter>\n    </ClInclude>\n");
+}
+
+TEST_CASE(Project, NewScriptMakesVisualStudioReloadWildcardProject)
+{
+	// Wildcards are expanded by Visual Studio only when it loads the project: without a newer write time a new script
+	// opens as a "Miscellaneous File" with no IntelliSense, and VS never offers to reload
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "WildcardReload";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "GameScripts" / "Scripts", ec);
+	const std::string text = "<Project>\r\n    <ClCompile Include=\"Scripts\\*.cpp\" />\r\n</Project>\r\n";
+	const fs::path vcxproj = root / "GameScripts" / "GameScripts.vcxproj";
+	{ std::ofstream(vcxproj, std::ios::binary) << text; }
+	const auto old = fs::file_time_type::clock::now() - std::chrono::hours(1);
+	fs::last_write_time(vcxproj, old, ec);
+	{ std::ofstream(root / "GameScripts" / "Scripts" / "EnemyBullet.cpp") << "// new script\n"; }
+
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	A::AddScriptFiles(s, { "EnemyBullet" });
+	A::ProjectRoot(s) = savedRoot;
+
+	std::ifstream in(vcxproj, std::ios::binary);
+	const std::string after((std::istreambuf_iterator<char>(in)), {});
+	CHECK(after == text); // nothing for git to see
+	CHECK(fs::last_write_time(vcxproj, ec) > old + std::chrono::minutes(30)); // what makes Visual Studio offer Reload
+	in.close();
+	fs::remove_all(root, ec);
 }
 
 TEST_CASE(AssetDatabase, NewGuidsAreTheSameOnEveryPc)
@@ -5810,6 +5840,34 @@ TEST_CASE(PhysicsBaseline, TriggersReportButDoNotBlock)
 		entered += A::CollisionEvents(s).enter;
 	}
 	CHECK(s.FindGameObjectById(id, false)->translation.y < kPhysicsFloorTop - 1.0f);
+	CHECK_MSG(entered == 2, std::format("enter events {}", entered)); // one per direction of the pair
+	A::State(s) = EditorSceneState::Edit;
+	s.ResetScriptRuntimeState();
+}
+
+TEST_CASE(Physics, KinematicTriggersReportEachOther)
+{
+	// A thrown blade and an enemy, both Is Trigger without Rigidbody (moved by script): the hit must be reported
+	A::State(s) = EditorSceneState::Play;
+	GameObject& enemy = s.CreateGameObject("Trigger Enemy", GameObjectType::Empty);
+	enemy.translation = { 0.0f, 80.0f, 0.0f };
+	enemy.hasBoxCollider = true;
+	enemy.isTrigger = true;
+	enemy.layer = LAYER_ENEMY;
+	enemy.collisionMask = LayerBit(LAYER_PLAYER) | LayerBit(LAYER_PLAYER_BULLET);
+	GameObject& blade = s.CreateGameObject("Trigger Blade", GameObjectType::Empty);
+	blade.translation = { -5.0f, 80.0f, 0.0f };
+	blade.hasBoxCollider = true;
+	blade.isTrigger = true;
+	blade.layer = LAYER_PLAYER_BULLET;
+	blade.collisionMask = LayerBit(LAYER_ENEMY);
+	const uint32_t bladeId = blade.id;
+	int entered = 0;
+	for (int i = 0; i < 60; ++i) {
+		s.FindGameObjectById(bladeId, false)->translation.x += 10.0f / 60.0f; // script motion: 10 u/s through the enemy
+		A::Physics(s, 1.0f / 60.0f);
+		entered += A::CollisionEvents(s).enter;
+	}
 	CHECK_MSG(entered == 2, std::format("enter events {}", entered)); // one per direction of the pair
 	A::State(s) = EditorSceneState::Edit;
 	s.ResetScriptRuntimeState();

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [2.13.1] — 2026-11-16
+
+### Perbaikan
+- **Script baru kembali memicu tawaran Reload di Visual Studio.** Sejak project script memakai wildcard (`Scripts\*.cpp`), membuat script lewat editor tidak lagi mengubah `GameScripts.vcxproj`, sehingga VS tidak tahu ada file baru: file itu terbuka tanpa autocomplete (*Miscellaneous Files*). Sekarang editor memperbarui waktu simpan file project (isinya tetap sama, jadi git tidak melihat perubahan), dan VS menawarkan **Reload**.
+
 ## [2.13.0] — 2026-11-16
 
 ### Kerja tim: merge scene
