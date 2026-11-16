@@ -1,6 +1,8 @@
 # Builds the engine and packs it for the team: dist\RizealldayEngine-<version>.zip
 #   powershell -ExecutionPolicy Bypass -File Tools\MakeRelease.ps1
 # Bump kEngineVersion in RizealldayEngine\base\EngineVersion.h before every release.
+# -MaxCpu N: build with at most N cores (default 2: more overheats the development laptop)
+param([int]$MaxCpu = 2)
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
@@ -30,7 +32,7 @@ if (-not $version -or -not $scriptApi) { throw 'Could not read kEngineVersion / 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
 foreach ($config in 'Development', 'Release') {
-    & $msbuild "$repo\Rizeallday_Engine_v2_GE3.slnx" /p:Configuration=$config /p:Platform=x64 /m /nologo /v:minimal
+    & $msbuild "$repo\Rizeallday_Engine_v2_GE3.slnx" /p:Configuration=$config /p:Platform=x64 /m:$MaxCpu /nologo /v:minimal
     if ($LASTEXITCODE -ne 0) { throw "$config build failed." }
 }
 
