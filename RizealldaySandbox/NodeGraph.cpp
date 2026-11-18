@@ -75,6 +75,8 @@ namespace {
 	{
 		if (domain & kDomainMaterial) return "Material";
 		if (domain & kDomainParticleSpawn) return "Particle Spawn";
+		if (domain & kDomainMesh) return "Mesh";
+		if (domain & kDomainMeshVertex) return "Mesh Vertex Offset";
 		return "Particle Update";
 	}
 
@@ -168,7 +170,7 @@ uint32_t NodeGraph::AddNode(const std::string& type, float x, float y, const Nod
 	node.y = y;
 	for (const PinDef& pin : def->inputs) node.values[pin.name] = pin.defaultValue;
 	for (const ParamDef& param : def->params) {
-		if (param.kind == ParamKind::Texture || param.kind == ParamKind::Parameter) {
+		if (param.kind == ParamKind::Texture || param.kind == ParamKind::Parameter || param.kind == ParamKind::File) {
 			node.texts[param.name] = "";
 		} else if (param.kind == ParamKind::Curve) {
 			// defaultValue.x at the start, .y at the end
@@ -437,12 +439,12 @@ bool MeshOutputCastsShadow(const GraphNode& meshOutput)
 
 const std::string& PinDefaultExpr(const PinDef& pin, uint32_t domain)
 {
-	return (domain & kDomainMesh) && !pin.meshExpr.empty() ? pin.meshExpr : pin.defaultExpr;
+	return (domain & (kDomainMesh | kDomainMeshVertex)) && !pin.meshExpr.empty() ? pin.meshExpr : pin.defaultExpr;
 }
 
 const std::string& PinDefaultLabel(const PinDef& pin, uint32_t domain)
 {
-	return (domain & kDomainMesh) && !pin.meshLabel.empty() ? pin.meshLabel : pin.defaultLabel;
+	return (domain & (kDomainMesh | kDomainMeshVertex)) && !pin.meshLabel.empty() ? pin.meshLabel : pin.defaultLabel;
 }
 
 int NodeEmitContext::AddTexture(const std::string& path) const
@@ -455,11 +457,13 @@ int NodeEmitContext::AddTexture(const std::string& path) const
 	return static_cast<int>(textures->size()) - 1;
 }
 
-GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& library, uint32_t domain)
+GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& library, uint32_t domain, const std::vector<std::string>* textures)
 {
 	GeneratedGraphCode code;
 	const auto error = [&](uint32_t node, std::string message) { code.errors.push_back({ node, std::move(message) }); };
-	if (domain & (kDomainMaterial | kDomainMesh)) code.textures.push_back(""); // slot 0: the emitter's / object's own texture
+	if (textures) code.textures = *textures;
+	else if (domain & (kDomainMaterial | kDomainMesh)) code.textures.push_back(""); // slot 0: the emitter's / object's own texture
+	// What the vertex stage cannot do (Texture Sample, Dither Fade) says so on the node: "cannot be used in a Mesh Vertex Offset graph"
 
 	// The output node of this domain
 	const GraphNode* output = nullptr;
@@ -486,6 +490,7 @@ GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& 
 		const NodeDef* def = library.Find(node.type);
 		if (def) {
 			for (const PinDef& pin : def->inputs) {
+				if (!PinInStage(pin, domain)) continue; // another stage's input
 				const GraphLink* link = graph.LinkInto(node.id, pin.name);
 				const GraphNode* from = link ? graph.Find(link->fromNode) : nullptr;
 				if (!from) continue;
@@ -524,6 +529,10 @@ GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& 
 		bool inputsOk = true;
 		for (const PinDef& pin : def->inputs) {
 			const PinType wanted = pin.type == PinType::Any ? ctx.anyType : pin.type;
+			if (!PinInStage(pin, domain)) {
+				ctx.in.push_back(HlslLiteral(pin.defaultValue, wanted)); // not read in this stage
+				continue;
+			}
 			const GraphLink* link = graph.LinkInto(node->id, pin.name);
 			auto source = link ? outputs.find({ link->fromNode, link->fromPin }) : outputs.end();
 			if (link && source == outputs.end()) {

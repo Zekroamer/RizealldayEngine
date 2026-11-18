@@ -480,6 +480,9 @@ void Model::LoadAssimpModel(const std::string& filePath) {
             } else {
                 vertex.texcoord = { 0.0f, 0.0f };
             }
+            // Second UV set as imported (V is flipped differently per file format: VAT reads only U)
+            vertex.texcoord2 = mesh->mTextureCoords[1] ? Vector2{ mesh->mTextureCoords[1][v].x, mesh->mTextureCoords[1][v].y } : Vector2{ 0.0f, 0.0f };
+            hasUv2_ = hasUv2_ || mesh->mTextureCoords[1] != nullptr;
             vertex.boneIndices[0] = vertex.boneIndices[1] = vertex.boneIndices[2] = vertex.boneIndices[3] = 0;
             vertex.boneWeights[0] = vertex.boneWeights[1] = vertex.boneWeights[2] = vertex.boneWeights[3] = 0.0f;
         }

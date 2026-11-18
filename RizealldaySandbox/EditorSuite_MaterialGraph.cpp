@@ -59,6 +59,42 @@ std::string EditorSuite::CreateParticleGraph(const std::string& name, const std:
 	return CreateGraphFile(GraphKind::Particle, name, templateName);
 }
 
+void EditorSuite::DrawGraphParameterRows(char* text, size_t capacity, const std::vector<GraphParameter>& parameters, const char* tooltip)
+{
+#ifdef USE_IMGUI
+	// One row per parameter: this object's value (the graph's default until changed)
+	std::map<std::string, Vector4> values = ParseEffectParameterValues(text);
+	for (const GraphParameter& parameter : parameters) {
+		const auto own = values.find(parameter.name);
+		const bool hasOwn = own != values.end();
+		Vector4 v = hasOwn ? own->second : parameter.value;
+		const std::string label = parameter.name + "##param";
+		const bool changed = DrawGraphParameterValue(label.c_str(), parameter.type, v);
+		ImGui::SetItemTooltip("%s", tooltip);
+		const bool editDone = ImGui::IsItemDeactivatedAfterEdit();
+		bool reset = false;
+		if (hasOwn) {
+			ImGui::SameLine();
+			ImGui::PushID(parameter.name.c_str());
+			reset = ImGui::SmallButton(TrId("Reset")); // back to the graph's default
+			ImGui::PopID();
+		}
+		if (reset) values.erase(parameter.name);
+		else if (changed) values[parameter.name] = v;
+		if (reset || changed) {
+			strncpy_s(text, capacity, FormatEffectParameterValues(values).c_str(), _TRUNCATE);
+			isSceneDirty_ = true;
+		}
+		if (reset || editDone) PushUndoSnapshot();
+	}
+#else
+	(void)text;
+	(void)capacity;
+	(void)parameters;
+	(void)tooltip;
+#endif
+}
+
 void EditorSuite::DrawParticleGraphRows(GameObject& obj, GpuParticlesComponent& p)
 {
 #ifdef USE_IMGUI
@@ -72,30 +108,7 @@ void EditorSuite::DrawParticleGraphRows(GameObject& obj, GpuParticlesComponent& 
 			if (!entry->errors.empty()) ImGui::SetItemTooltip("%s", entry->errors.front().message.c_str());
 		} else if (entry) {
 			ImGui::TextDisabled("%s", Tr("Graph decides life, speed, shape, forces, size and colour"));
-			// One row per parameter: this object's value (the graph's default until changed)
-			std::map<std::string, Vector4> values = ParseEffectParameterValues(p.parameters);
-			for (const GraphParameter& parameter : entry->parameters) {
-				const auto own = values.find(parameter.name);
-				const bool hasOwn = own != values.end();
-				Vector4 v = hasOwn ? own->second : parameter.value;
-				bool changed = false;
-				const std::string label = parameter.name + "##param";
-				changed = DrawGraphParameterValue(label.c_str(), parameter.type, v);
-				ImGui::SetItemTooltip("%s", Tr("A parameter of the particle graph. Scripts: SetEffectParameter(name, value)."));
-				const bool editDone = ImGui::IsItemDeactivatedAfterEdit();
-				bool reset = false;
-				if (hasOwn) {
-					ImGui::SameLine();
-					reset = ImGui::SmallButton(TrId("Reset")); // back to the graph's default
-				}
-				if (reset) values.erase(parameter.name);
-				else if (changed) values[parameter.name] = v;
-				if (reset || changed) {
-					strncpy_s(p.parameters, FormatEffectParameterValues(values).c_str(), _TRUNCATE);
-					isSceneDirty_ = true;
-				}
-				if (reset || editDone) PushUndoSnapshot();
-			}
+			DrawGraphParameterRows(p.parameters, sizeof(p.parameters), entry->parameters, Tr("A parameter of the particle graph. Scripts: SetEffectParameter(name, value)."));
 		}
 	}
 	ImGui::SetNextItemWidth(170.0f);
@@ -547,9 +560,12 @@ void EditorSuite::DrawMaterialGraphWindow()
 	if (materialCodeRevision_ != m.Revision()) {
 		materialCodeRevision_ = m.Revision();
 		// Every stage of the domain, the optional ones only when their output node is there (as at runtime)
-		const GraphStagesCode stages = GenerateGraphStages(m.graph, lib);
-		materialCode_ = GeneratedGraphCode{ stages.ok };
+		NodeGraph resolved = m.graph; // VAT Sample nodes read their bounds file first, as at runtime
+		const std::vector<GraphError> vatProblems = ResolveVatBounds(resolved);
+		const GraphStagesCode stages = GenerateGraphStages(resolved, lib);
+		materialCode_ = GeneratedGraphCode{ stages.ok && vatProblems.empty() };
 		materialCode_.errors = stages.errors;
+		materialCode_.errors.insert(materialCode_.errors.end(), vatProblems.begin(), vatProblems.end());
 	}
 	std::vector<GraphError> problems = materialCode_.errors;
 	if (materialCode_.ok && !m.dirty) {
@@ -1089,7 +1105,7 @@ void EditorSuite::DrawMaterialGraphWindow()
 	}
 	GraphNode* node = m.selection.size() == 1 ? m.graph.FindMutable(m.selection.front()) : nullptr;
 	const NodeDef* def = node ? lib.Find(node->type) : nullptr;
-	if (particleGraph) DrawGraphParametersPanel();
+	if (graphDomain.kind != GraphKind::Material) DrawGraphParametersPanel(); // particle and mesh graphs have parameters
 	if (!node || !def) {
 		ImGui::SeparatorText(Tr("How to use"));
 		const char* particleTips[] = {
@@ -1180,6 +1196,36 @@ void EditorSuite::DrawMaterialGraphWindow()
 					}
 					if (m.graph.parameters.empty()) ImGui::TextDisabled("%s", Tr("Add a parameter in the Parameters list first."));
 					ImGui::EndCombo();
+				}
+				break;
+			}
+			case ParamKind::File: {
+				// A project file with the parameter's ending (VAT bounds .json): pick it or drop it from the Project panel
+				const std::string path = node->texts[param.name];
+				const std::string shown = path.empty() ? std::string(Tr("(choose)")) : std::filesystem::path(path).filename().string();
+				if (ImGui::BeginCombo(label, shown.c_str())) {
+					std::vector<std::string> files;
+					for (const std::string& guid : AssetDb().AllGuids()) {
+						if (std::string file = AssetDb().PathForGuid(guid); file.ends_with(param.extension) && !GraphDomainForFile(file)) files.push_back(std::move(file));
+					}
+					std::sort(files.begin(), files.end());
+					for (const std::string& file : files) {
+						if (ImGui::Selectable(file.c_str(), file == path)) {
+							SetMaterialTexture(*node, param.name, file); // also keeps its GUID
+							edited = finished = true;
+						}
+					}
+					ImGui::EndCombo();
+				}
+				if (ImGui::BeginDragDropTarget()) {
+					if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("RIZE_ASSET_PATH")) {
+						const std::string dropped = AssetDb().ToAssetPath(static_cast<const char*>(payload->Data));
+						if (!dropped.empty() && dropped.ends_with(param.extension)) {
+							SetMaterialTexture(*node, param.name, dropped);
+							edited = finished = true;
+						}
+					}
+					ImGui::EndDragDropTarget();
 				}
 				break;
 			}

@@ -115,7 +115,7 @@ void ShadowMap::CreatePipeline(DXCManager* dxc, ID3D12RootSignature* rootSignatu
 	rootSignature_ = rootSignature; // the object pipeline's: casters bind the same transform, bones and instances
 
 	// Input Elements
-	D3D12_INPUT_ELEMENT_DESC inputElementDescs[5] = {};
+	D3D12_INPUT_ELEMENT_DESC inputElementDescs[6] = {};
 	inputElementDescs[0].SemanticName = "POSITION";
 	inputElementDescs[0].SemanticIndex = 0;
 	inputElementDescs[0].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -140,6 +140,11 @@ void ShadowMap::CreatePipeline(DXCManager* dxc, ID3D12RootSignature* rootSignatu
 	inputElementDescs[4].SemanticIndex = 0;
 	inputElementDescs[4].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 	inputElementDescs[4].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
+	// Second UV set (VertexData::texcoord2): the VAT index of Mesh-domain graphs
+	inputElementDescs[5].SemanticName = "TEXCOORD";
+	inputElementDescs[5].SemanticIndex = 1;
+	inputElementDescs[5].Format = DXGI_FORMAT_R32G32_FLOAT;
+	inputElementDescs[5].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
 
 	// Rasterizer with Depth Bias
 	D3D12_RASTERIZER_DESC rasterizerDesc{};

@@ -101,6 +101,8 @@ public:
 	AABB GetLocalAABB() const { return { localMin_, localMax_ }; }
 
 	bool HasBones() const { return !boneInfoMap_.empty(); }
+	/// A mesh of the file had a second UV set (VertexData::texcoord2; VAT index)
+	bool HasUV2() const { return hasUv2_; }
 	size_t GetBoneCount() const { return boneInfoMap_.size(); }
 	const std::vector<BoneInfo>& GetBoneList() const { return boneList_; }
 	size_t GetAnimationCount() const { return animations_.size(); }
@@ -179,6 +181,7 @@ private:
 	mutable std::vector<FlatNode> flatNodes_;
 	bool lockRootMotion_ = false;
 	bool hasMeshColors_ = false;
+	bool hasUv2_ = false;
 	Vector3 localMin_ = { -0.5f, -0.5f, -0.5f };
 	Vector3 localMax_ = {  0.5f,  0.5f,  0.5f };
 	bool hasValidBounds_ = false;

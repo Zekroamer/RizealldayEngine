@@ -269,6 +269,12 @@ bool EditorSuite::CreateEffectGraphSample()
 	};
 	if (!addParticles("Material Graph Particles", { -1.5f, 1.0f, 0.0f }, material, "")) return false;
 	if (!addParticles("Particle Graph Particles", { 1.5f, 0.0f, 0.0f }, "", graph)) return false;
+	// Mesh graphs: one that cuts holes (its shadow runs the graph) and one that is see-through
+	for (const auto& [name, templateName, at] : { std::tuple{ "Dissolve Cube", "Dissolve", Vector3{ -1.5f, 0.5f, 2.0f } }, std::tuple{ "Glass Cube", "Glass", Vector3{ 1.5f, 0.5f, 2.0f } } }) {
+		const std::string meshGraph = CreateGraphFile(GraphKind::Mesh, name, templateName);
+		const uint32_t id = CreateCube(name, at).id;
+		if (meshGraph.empty() || !AssignMeshGraph(id, meshGraph)) return false;
+	}
 	RebuildHierarchyLinks();
 	UpdateWorldMatrices();
 	currentSceneName_ = "Effects";

@@ -31,6 +31,7 @@
 #include "ParticleSprites.h"
 #include "GraphDomain.h"
 #include "PreviewPanel.h"
+#include "VatBounds.h"
 #include "base/DXCManager.h"
 #include <random>
 #include <set>
@@ -5709,6 +5710,472 @@ TEST_CASE(Render, TranslucentMeshGraphsBlendInOrder)
 	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
 }
 
+TEST_CASE(Render, MeshGraphParametersFollowObjectScriptAndTimeline)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	A::ProjectRoot(s) = A::TempRoot() / "MeshParameterProject";
+	const fs::path dir = A::ProjectRoot(s) / "Assets" / "Effects";
+	fs::create_directories(dir);
+	// Unlit, Base Color = the "Tint" parameter (white by default)
+	NodeGraph g = MakeMeshTemplate("Blank");
+	g.nodes.front().values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	g.parameters.push_back({ "Tint", PinType::Float4, { 1.0f, 1.0f, 1.0f, 1.0f } });
+	const uint32_t tint = g.AddNode("Parameter", -200.0f, 0.0f, lib);
+	g.FindMutable(tint)->texts["Name"] = "Tint";
+	REQUIRE(g.Connect(tint, "Value", g.nodes.front().id, "Base Color", lib, nullptr));
+	std::ofstream(dir / "Tinted.vfxmesh.json") << g.ToJson();
+	const std::string path = "Assets/Effects/Tinted.vfxmesh.json";
+	A::ForgetMeshMaterials(s);
+
+	BuildBaselineScene(s);
+	A::State(s) = EditorSceneState::Play;
+	const uint32_t cubeId = s.FindGameObjectByName("Unlit", false)->id;
+	REQUIRE(s.AssignMeshGraph(cubeId, path));
+	const EffectMaterialEntry* entry = s.GetMeshMaterial(path);
+	REQUIRE(entry != nullptr);
+	CHECK_MSG(entry->ok && entry->parameters.size() == 1u, entry->errors.empty() ? std::string("no parameter") : entry->errors.front().message);
+	auto* m = s.FindGameObjectById(cubeId, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	REQUIRE(m != nullptr);
+
+	// Find the cube's cell: the graph's white default against the object's own value
+	const std::vector<float> white = CaptureGameViewSignature(s);
+	strncpy_s(m->parameters, "Tint=0 0 0 1", _TRUNCATE);
+	const std::vector<float> black = CaptureGameViewSignature(s);
+	size_t cell = 0;
+	float drop = 0.0f;
+	for (size_t i = 0; i < white.size() / 3; ++i) {
+		if (white[i * 3 + 1] - black[i * 3 + 1] > drop) { drop = white[i * 3 + 1] - black[i * 3 + 1]; cell = i; }
+	}
+	REQUIRE(drop > 40.0f); // the object's value replaced the graph's default
+	const auto colour = [&] {
+		const std::vector<float> v = CaptureGameViewSignature(s);
+		return std::array<float, 3>{ v[cell * 3], v[cell * 3 + 1], v[cell * 3 + 2] };
+	};
+	// The object's value, then a script over it, then back when the session ends
+	strncpy_s(m->parameters, "Tint=1 0 0 1", _TRUNCATE);
+	auto c = colour();
+	CHECK_MSG(c[0] > c[1] + 40.0f, std::format("object red {:.0f},{:.0f},{:.0f}", c[0], c[1], c[2]));
+	REQUIRE(s.SetEffectParameter(cubeId, "Tint", { 0.0f, 1.0f, 0.0f, 1.0f }));
+	CHECK(!s.SetEffectParameter(cubeId, "NoSuchParameter", { 1.0f, 1.0f, 1.0f, 1.0f }));
+	c = colour();
+	CHECK_MSG(c[1] > c[0] + 40.0f, std::format("script green {:.0f},{:.0f},{:.0f}", c[0], c[1], c[2]));
+	s.ResetScriptRuntimeState();
+	c = colour();
+	CHECK_MSG(c[0] > c[1] + 40.0f, std::format("after Stop red {:.0f},{:.0f},{:.0f}", c[0], c[1], c[2]));
+	// A Timeline track drives it over time
+	Timeline timeline;
+	timeline.duration = 2.0f;
+	TimelineTrack& track = timeline.FindOrAddTrack("Unlit", TimelineProperty::GraphParameter, cubeId, "Tint");
+	track.SetKey({ 0.0f, { 1.0f, 0.0f, 0.0f }, false });
+	track.SetKey({ 2.0f, { 0.0f, 0.0f, 1.0f }, false });
+	Timeline reloaded;
+	REQUIRE(Timeline::FromJson(timeline.ToJson(), reloaded));
+	REQUIRE(reloaded.tracks.size() == 1u);
+	CHECK(reloaded.tracks.front().property == TimelineProperty::GraphParameter);
+	CHECK(reloaded.tracks.front().parameter == "Tint");
+	s.ApplyTimeline(reloaded, 2.0f);
+	c = colour();
+	CHECK_MSG(c[2] > c[0] + 40.0f, std::format("timeline blue {:.0f},{:.0f},{:.0f}", c[0], c[1], c[2]));
+	s.ResetScriptRuntimeState();
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Render, VertexOffsetMovesTheMeshItsShadowAndOutline)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	A::ProjectRoot(s) = A::TempRoot() / "MeshVertexProject";
+	const fs::path dir = A::ProjectRoot(s) / "Assets" / "Effects";
+	fs::create_directories(dir);
+	const auto write = [&](const char* name, Vector4 offset, float bounds) {
+		NodeGraph g = MakeMeshTemplate("Blank");
+		GraphNode& out = g.nodes.front();
+		out.values["Base Color"] = { 0.8f, 0.5f, 0.3f, 0.0f };
+		out.values["Offset Bounds"] = { bounds, 0.0f, 0.0f, 0.0f };
+		if (offset.x != 0.0f || offset.y != 0.0f || offset.z != 0.0f) {
+			// Through a node, as artists do: a Vector3 into Vertex Offset
+			const uint32_t v = g.AddNode("Vector3", -200.0f, 300.0f, lib);
+			g.FindMutable(v)->values["Value"] = offset;
+			g.Connect(v, "Value", out.id, "Vertex Offset", lib, nullptr);
+		}
+		std::ofstream(dir / (std::string(name) + ".vfxmesh.json")) << g.ToJson();
+		return "Assets/Effects/" + std::string(name) + ".vfxmesh.json";
+	};
+	const std::string still = write("Still", { 0.0f, 0.0f, 0.0f, 0.0f }, 1.0f);
+	const std::string up = write("Up", { 0.0f, 1.0f, 0.0f, 0.0f }, 2.0f);
+	const std::string upSkinned = write("UpSkinned", { 0.0f, 100.0f, 0.0f, 0.0f }, 150.0f); // a 0.01-scale character: 1 m
+	const std::string farAwayBounded = write("FarAwayBounded", { -40.0f, 3.5f, 0.0f, 0.0f }, 45.0f);
+	A::ForgetMeshMaterials(s);
+
+	BuildBaselineScene(s);
+	A::State(s) = EditorSceneState::Play;
+	const auto capture = [&] {
+		CaptureGameViewSignature(s); // the shadow pass uses the previous frame's look: settle one frame
+		return CaptureGameViewSignature(s);
+	};
+	const auto setGraph = [&](uint32_t id, const std::string& path) { REQUIRE(s.AssignMeshGraph(id, path)); };
+
+	// The Toon object (outline, shadow): Vertex Offset up 1 = the object itself 1 higher
+	const uint32_t toonId = s.FindGameObjectByName("Toon", false)->id;
+	const Vector3 home = s.FindGameObjectById(toonId, false)->translation;
+	setGraph(toonId, up);
+	const EffectMaterialEntry* entry = s.GetMeshMaterial(up);
+	REQUIRE(entry != nullptr);
+	CHECK_MSG(entry->ok && entry->offsetBounds > 0.0f, entry->errors.empty() ? std::string("no offset") : entry->errors.front().message);
+	const std::vector<float> offset = capture();
+	setGraph(toonId, still);
+	const std::vector<float> atHome = capture();
+	s.FindGameObjectById(toonId, false)->translation = { home.x, home.y + 1.0f, home.z };
+	s.UpdateWorldMatrices();
+	const std::vector<float> lifted = capture();
+	CHECK_MSG(LargestSignatureDifference(offset, lifted) < 3.0f, std::format("offset vs lifted {:.1f}", LargestSignatureDifference(offset, lifted)));
+	CHECK(LargestSignatureDifference(offset, atHome) > 10.0f);
+	s.FindGameObjectById(toonId, false)->translation = home;
+	s.UpdateWorldMatrices();
+
+	// A skinned character: the offset comes after skinning
+	GameObject& hero = s.CreateGameObject("Hero", GameObjectType::Cube);
+	hero.hasMesh = true;
+	hero.meshType = GameObject::MeshType::CustomModel;
+	hero.modelPath = "Resources/Model/Idle.fbx";
+	hero.translation = { -1.0f, -0.5f, -4.0f };
+	hero.scale = { 0.01f, 0.01f, 0.01f };
+	const uint32_t heroId = hero.id;
+	s.UpdateWorldMatrices();
+	setGraph(heroId, upSkinned);
+	const std::vector<float> heroOffset = capture();
+	setGraph(heroId, still);
+	const std::vector<float> heroHome = capture();
+	s.FindGameObjectById(heroId, false)->translation = { -1.0f, 0.5f, -4.0f };
+	s.UpdateWorldMatrices();
+	const std::vector<float> heroLifted = capture();
+	CHECK_MSG(LargestSignatureDifference(heroOffset, heroLifted) < 4.0f, std::format("skinned offset vs lifted {:.1f}", LargestSignatureDifference(heroOffset, heroLifted)));
+	CHECK(LargestSignatureDifference(heroOffset, heroHome) > 10.0f);
+	s.FindGameObjectById(heroId, false)->isActive = false;
+
+	// Far outside the view, moved into it by the offset: Offset Bounds keeps it from being culled
+	const uint32_t away = s.CreateCube("Away", { 40.0f, 0.5f, 0.0f }).id;
+	s.FindGameObjectById(away, false)->isActive = false;
+	const std::vector<float> without = capture();
+	s.FindGameObjectById(away, false)->isActive = true;
+	setGraph(away, farAwayBounded);
+	CHECK_MSG(LargestSignatureDifference(capture(), without) > 10.0f, "an object moved into view by its offset is culled");
+	s.FindGameObjectById(away, false)->isActive = false;
+
+	// Instanced and one by one look the same
+	const uint32_t a = s.CreateCube("Moved A", { -1.0f, 2.5f, 0.0f }).id;
+	const uint32_t c = s.CreateCube("Moved B", { 1.0f, 2.5f, 0.0f }).id;
+	setGraph(a, up);
+	setGraph(c, up);
+	const std::vector<float> instanced = capture();
+	A::Instancing(s) = false;
+	const std::vector<float> single = capture();
+	A::Instancing(s) = true;
+	CHECK_MSG(LargestSignatureDifference(instanced, single) < 2.0f, std::format("instanced vs single {:.1f}", LargestSignatureDifference(instanced, single)));
+
+	// A node that cannot run in the vertex stage says so on itself
+	NodeGraph bad = MakeMeshTemplate("Blank");
+	const uint32_t sample = bad.AddNode("Texture Sample", -200.0f, 300.0f, lib);
+	REQUIRE(bad.Connect(sample, "RGB", bad.nodes.front().id, "Vertex Offset", lib, nullptr));
+	const GraphStagesCode code = GenerateGraphStages(bad, lib);
+	CHECK(!code.ok);
+	REQUIRE(!code.errors.empty());
+	CHECK(code.errors.front().nodeId == sample);
+	CHECK(code.errors.front().message.find("Vertex Offset") != std::string::npos);
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Vat, MeshKeepsItsSecondUvSetAndVatIndex)
+{
+	// The prototype's grid (9 x 9 vertices, a UV seam, the vertex index in UV2.x): the importer merges and splits
+	// vertices, yet every imported vertex finds its own VAT column and no column is lost
+	constexpr int kSide = 9, kCount = kSide * kSide;
+	for (const char* file : { "grid_vat.gltf", "grid_vat.fbx" }) {
+		Model* model = Model::CreateFromFile("Tests/VAT", file);
+		REQUIRE_MSG(model != nullptr, file);
+		CHECK_MSG(model->HasUV2(), file);
+		std::vector<int> seen(kCount, 0);
+		int bad = 0;
+		for (const MeshData& mesh : model->GetMeshes()) {
+			for (const VertexData& v : mesh.vertices) {
+				const int index = static_cast<int>(std::floor(v.texcoord2.x * kCount));
+				if (index < 0 || index >= kCount) { ++bad; continue; }
+				++seen[index];
+				const float ex = (index % kSide) / 8.0f * 2.0f - 1.0f;
+				const float ez = (index / kSide) / 8.0f * 2.0f - 1.0f;
+				if (std::fabs(v.position.x - ex) > 1e-3f || std::fabs(v.position.y) > 1e-3f || std::fabs(v.position.z - ez) > 1e-3f) ++bad;
+			}
+		}
+		CHECK_MSG(bad == 0, std::format("{}: {} vertices with a wrong VAT index or position", file, bad));
+		CHECK_MSG(std::count(seen.begin(), seen.end(), 0) == 0, std::format("{}: a VAT column no vertex uses", file));
+	}
+	// Meshes without a second set get zero
+	Model* cube = Model::CreateCube();
+	REQUIRE(cube != nullptr);
+	CHECK(!cube->HasUV2());
+	CHECK(cube->GetMeshes().front().vertices.front().texcoord2.x == 0.0f);
+}
+
+TEST_CASE(Vat, DataTexturesKeepSixteenBits)
+{
+	namespace fs = std::filesystem;
+	std::ifstream in("Tests/VAT/grid_vat.json");
+	const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	const auto meta = SceneJson::Parse(text);
+	REQUIRE(meta.has_value());
+	VatBounds bounds;
+	std::string why;
+	REQUIRE_MSG(ParseVatBounds(text, bounds, &why), why);
+	const auto readBack = [&](uint32_t handle, DirectX::ScratchImage& image) {
+		ID3D12Resource* resource = TextureManager::GetInstance()->GetResource(handle);
+		return resource && SUCCEEDED(DirectX::CaptureTexture(A::Dx(s)->GetCommandQueue(), resource, false, image,
+			D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATE_GENERIC_READ));
+	};
+
+	// 16-bit PNG: kept as R16G16B16A16_UNORM, no mipmaps; offsets within 1e-4 of the baked ones
+	const uint32_t png = TextureManager::GetInstance()->LoadDataTexture("Tests/VAT/grid_vat_pos.png");
+	const DirectX::TexMetadata& pngMeta = TextureManager::GetInstance()->GetMetaData(png);
+	CHECK(pngMeta.format == DXGI_FORMAT_R16G16B16A16_UNORM);
+	CHECK(pngMeta.mipLevels == 1u);
+	DirectX::ScratchImage gpu;
+	REQUIRE(readBack(png, gpu));
+	const DirectX::Image* img = gpu.GetImage(0, 0, 0);
+	REQUIRE(img != nullptr && img->format == DXGI_FORMAT_R16G16B16A16_UNORM);
+	const float lo[3] = { bounds.min.x, bounds.min.y, bounds.min.z };
+	const float hi[3] = { bounds.max.x, bounds.max.y, bounds.max.z };
+	float worst = 0.0f;
+	for (int f = 0; f < bounds.frames; ++f) {
+		const uint16_t* row = reinterpret_cast<const uint16_t*>(img->pixels + f * img->rowPitch);
+		for (int i = 0; i < bounds.vertexCount; ++i) {
+			for (int c = 0; c < 3; ++c) {
+				const float value = lo[c] + row[i * 4 + c] / 65535.0f * (hi[c] - lo[c]);
+				worst = (std::max)(worst, std::fabs(value - (*meta)["expected"][f][i][c].get<float>()));
+			}
+		}
+	}
+	CHECK_MSG(worst < 1e-4f, std::format("16-bit VAT error {:.6f}", worst));
+	// The same file as an ordinary texture is still 8-bit with mipmaps
+	const uint32_t picture = TextureManager::GetInstance()->LoadTexture("Tests/VAT/grid_vat_pos.png", true);
+	CHECK(picture != png);
+	CHECK(TextureManager::GetInstance()->GetMetaData(picture).format == DXGI_FORMAT_R8G8B8A8_UNORM);
+
+	// RGBA16F DDS: kept as half floats, texel for texel
+	DirectX::ScratchImage source;
+	REQUIRE(SUCCEEDED(DirectX::LoadFromWICFile(L"Tests/VAT/grid_vat_pos.png", DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, source)));
+	DirectX::ScratchImage halves;
+	REQUIRE(SUCCEEDED(DirectX::Convert(source.GetImages(), source.GetImageCount(), source.GetMetadata(), DXGI_FORMAT_R16G16B16A16_FLOAT,
+		DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, halves)));
+	const fs::path dds = A::TempRoot() / "grid_vat_pos_half.dds";
+	fs::create_directories(dds.parent_path());
+	REQUIRE(SUCCEEDED(DirectX::SaveToDDSFile(halves.GetImages(), halves.GetImageCount(), halves.GetMetadata(), DirectX::DDS_FLAGS_NONE, dds.wstring().c_str())));
+	const uint32_t half = TextureManager::GetInstance()->LoadDataTexture(dds.string());
+	CHECK(TextureManager::GetInstance()->GetMetaData(half).format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+	DirectX::ScratchImage gpuHalves;
+	REQUIRE(readBack(half, gpuHalves));
+	const DirectX::Image* written = halves.GetImage(0, 0, 0);
+	const DirectX::Image* got = gpuHalves.GetImage(0, 0, 0);
+	REQUIRE(got != nullptr && got->format == DXGI_FORMAT_R16G16B16A16_FLOAT && got->height == written->height);
+	bool same = true;
+	for (size_t y = 0; y < written->height; ++y) {
+		same = same && std::memcmp(written->pixels + y * written->rowPitch, got->pixels + y * got->rowPitch, written->width * 8) == 0;
+	}
+	CHECK(same);
+}
+
+namespace {
+	/// A project with the prototype's VAT grid and a VAT Playback graph using it (Unlit white); returns the graph's path
+	std::string MakeVatProject(EditorSuite& s, const char* name)
+	{
+		namespace fs = std::filesystem;
+		const fs::path root = A::TempRoot() / name;
+		fs::remove_all(root);
+		A::ProjectRoot(s) = root;
+		fs::create_directories(root / "Assets" / "VAT");
+		fs::create_directories(root / "Assets" / "Effects");
+		for (const char* file : { "grid_vat.gltf", "grid_vat_pos.png", "grid_vat.json" }) {
+			fs::copy_file(fs::path("Tests/VAT") / file, root / "Assets" / "VAT" / file, fs::copy_options::overwrite_existing);
+		}
+		NodeGraph g = MakeMeshTemplate("VAT Playback");
+		for (GraphNode& n : g.nodes) {
+			if (n.type == "VAT Sample") {
+				n.texts["Position Texture"] = "Assets/VAT/grid_vat_pos.png";
+				n.texts["Bounds File"] = "Assets/VAT/grid_vat.json";
+			}
+			if (n.type == "Mesh Output") n.values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+		}
+		std::ofstream(root / "Assets" / "Effects" / "Flag.vfxmesh.json") << g.ToJson();
+		A::ForgetMeshMaterials(s);
+		return "Assets/Effects/Flag.vfxmesh.json";
+	}
+
+	uint32_t MakeVatFlag(EditorSuite& s, const char* name, const Vector3& at)
+	{
+		GameObject& flag = s.CreateGameObject(name, GameObjectType::Cube);
+		flag.hasMesh = true;
+		flag.meshType = GameObject::MeshType::CustomModel;
+		flag.modelPath = "Assets/VAT/grid_vat.gltf";
+		flag.translation = at;
+		flag.scale = { 3.0f, 3.0f, 3.0f };
+		const uint32_t id = flag.id;
+		s.UpdateWorldMatrices();
+		return id;
+	}
+}
+
+TEST_CASE(Vat, PlaybackMovesTheMeshOverTime)
+{
+	const std::string graph = MakeVatProject(s, "VatPlaybackProject");
+	BuildBaselineScene(s);
+	A::State(s) = EditorSceneState::Play;
+	const uint32_t flagId = MakeVatFlag(s, "Flag", { 0.0f, 1.0f, -5.0f });
+	REQUIRE(s.AssignMeshGraph(flagId, graph));
+	const EffectMaterialEntry* entry = s.GetMeshMaterial(graph);
+	REQUIRE(entry != nullptr);
+	CHECK_MSG(entry->ok, entry->errors.empty() ? std::string() : entry->errors.front().message);
+	CHECK_NEAR(entry->vatDuration, 16.0f / 24.0f, 1e-4f);
+	CHECK(s.MeshMaterialProblem(*s.FindGameObjectById(flagId, false)).empty());
+	auto* m = s.FindGameObjectById(flagId, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	REQUIRE(m != nullptr);
+
+	// The same object at two points of the animation: two different outlines
+	m->vatStarted = true;
+	m->vatPlaying = false;
+	m->vatTime = 0.0;
+	const std::vector<float> start = CaptureGameViewSignature(s);
+	m->vatTime = entry->vatDuration * 0.25;
+	const std::vector<float> quarter = CaptureGameViewSignature(s);
+	CHECK_MSG(LargestSignatureDifference(start, quarter) > 3.0f, std::format("VAT frames 0 and 4 differ by {:.1f}", LargestSignatureDifference(start, quarter)));
+	m->vatTime = entry->vatDuration; // a loop is back at the start
+	CHECK_MSG(LargestSignatureDifference(start, CaptureGameViewSignature(s)) < 2.0f, "a looping VAT is back at frame 0 after one pass");
+
+	// Random start: copies do not move in step, and stay inside one pass
+	const uint32_t a = MakeVatFlag(s, "Copy A", { -4.0f, 1.0f, -5.0f });
+	const uint32_t c = MakeVatFlag(s, "Copy B", { 4.0f, 1.0f, -5.0f });
+	for (uint32_t id : { a, c }) {
+		REQUIRE(s.AssignMeshGraph(id, graph));
+		s.FindGameObjectById(id, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent)->randomStartOffset = true;
+	}
+	s.UpdateMeshMaterials(0.0f);
+	const auto timeOf = [&](uint32_t id) { return s.FindGameObjectById(id, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent)->vatTime; };
+	CHECK(timeOf(a) != timeOf(c));
+	CHECK(timeOf(a) >= 0.0 && timeOf(a) < entry->vatDuration);
+
+	// Game time in Play: a hitstop freezes it. Wall clock in Edit: it keeps playing.
+	m = s.FindGameObjectById(flagId, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	m->vatStarted = false;
+	m->randomStartOffset = false;
+	s.Update(0.1f, RizeEngine::GetInput());
+	m = s.FindGameObjectById(flagId, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	CHECK_NEAR(m->vatTime, 0.1, 1e-3);
+	s.Hitstop(1.0f);
+	s.Update(0.1f, RizeEngine::GetInput());
+	m = s.FindGameObjectById(flagId, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	CHECK_NEAR(m->vatTime, 0.1, 1e-3);
+	s.ResetScriptRuntimeState();
+	A::State(s) = EditorSceneState::Edit;
+	s.Update(0.1f, RizeEngine::GetInput());
+	m = s.FindGameObjectById(flagId, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	CHECK_NEAR(m->vatTime, 0.1, 1e-3);
+
+	// A mesh without a second UV set, or with bones: a problem, and no offset
+	const uint32_t cube = s.CreateCube("No UV2", { 0.0f, 3.0f, 0.0f }).id;
+	REQUIRE(s.AssignMeshGraph(cube, graph));
+	CHECK(s.MeshMaterialProblem(*s.FindGameObjectById(cube, false)).find("second UV set") != std::string::npos);
+	CaptureGameViewSignature(s);
+	const GameObject* cubeObj = s.FindGameObjectById(cube, false);
+	REQUIRE(cubeObj->gameObject3d != nullptr);
+	CHECK(cubeObj->gameObject3d->GetGraphConstants().vat.z == 0.0f);
+	GameObject& hero = s.CreateGameObject("Hero", GameObjectType::Cube);
+	hero.hasMesh = true;
+	hero.meshType = GameObject::MeshType::CustomModel;
+	hero.modelPath = "Resources/Model/Idle.fbx";
+	const uint32_t heroId = hero.id;
+	REQUIRE(s.AssignMeshGraph(heroId, graph));
+	CHECK(s.MeshMaterialProblem(*s.FindGameObjectById(heroId, false)).find("bones") != std::string::npos);
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Vat, ScriptsAndTheTimelineControlPlayback)
+{
+	const std::string graph = MakeVatProject(s, "VatControlProject");
+	BuildBaselineScene(s);
+	const uint32_t flagId = MakeVatFlag(s, "Door", { 0.0f, 1.0f, -5.0f });
+	REQUIRE(s.AssignMeshGraph(flagId, graph));
+	const uint32_t plain = s.CreateCube("Plain", { 0.0f, 3.0f, 0.0f }).id;
+	s.StartPlayMode(); // Stop then brings the saved values back
+	EngineAPI& api = A::Api(s);
+	REQUIRE(api.vatPlay && api.vatStop && api.vatSeek && api.vatSetSpeed);
+	const auto vat = [&] { return s.FindGameObjectById(flagId, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent); };
+
+	// A seek changes what is drawn; stop holds it, play and speed move it
+	REQUIRE(api.vatStop(api.hostContext, flagId));
+	REQUIRE(api.vatSeek(api.hostContext, flagId, 0.0f));
+	const std::vector<float> start = CaptureGameViewSignature(s);
+	REQUIRE(api.vatSeek(api.hostContext, flagId, 0.1667f));
+	CHECK(LargestSignatureDifference(start, CaptureGameViewSignature(s)) > 3.0f);
+	s.Update(0.1f, RizeEngine::GetInput());
+	CHECK_NEAR(vat()->vatTime, 0.1667, 1e-3);
+	REQUIRE(api.vatPlay(api.hostContext, flagId));
+	REQUIRE(api.vatSetSpeed(api.hostContext, flagId, 2.0f));
+	s.Update(0.1f, RizeEngine::GetInput());
+	CHECK_NEAR(vat()->vatTime, 0.3667, 1e-3);
+	// Objects without a VAT say no; NaN is refused
+	CHECK(!api.vatPlay(api.hostContext, plain));
+	CHECK(!api.vatSeek(api.hostContext, flagId, std::numeric_limits<float>::quiet_NaN()));
+
+	// A Timeline track scrubs the time and holds it
+	Timeline timeline;
+	timeline.duration = 1.0f;
+	TimelineTrack& track = timeline.FindOrAddTrack("Door", TimelineProperty::VatTime, flagId);
+	track.SetKey({ 0.0f, { 0.0f, 0.0f, 0.0f }, false });
+	track.SetKey({ 1.0f, { 0.5f, 0.0f, 0.0f }, false });
+	Timeline reloaded;
+	REQUIRE(Timeline::FromJson(timeline.ToJson(), reloaded));
+	REQUIRE(!reloaded.tracks.empty());
+	CHECK(reloaded.tracks.front().property == TimelineProperty::VatTime);
+	s.ApplyTimeline(reloaded, 0.5f);
+	CHECK_NEAR(vat()->vatTime, 0.25, 1e-4);
+	CHECK(!vat()->vatPlaying);
+
+	// Stop: the saved speed comes back and playback starts over (playOnAwake) next time
+	s.StopPlayMode();
+	CHECK_NEAR(vat()->speed, 1.0f, 1e-6f);
+	CHECK(!vat()->vatStarted);
+	s.UpdateMeshMaterials(0.0f);
+	CHECK(vat()->vatPlaying);
+	CHECK_NEAR(vat()->vatTime, 0.0, 1e-9);
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Vat, BoundsFileIsReadOrRefused)
+{
+	VatBounds bounds;
+	std::string why;
+	REQUIRE(ParseVatBounds(R"({ "vertexCount": 81, "frames": 16, "fps": 24, "min": [-0.05, -0.3, -0.1], "max": [0.05, 0.3, 0.1] })", bounds, &why));
+	CHECK(bounds.vertexCount == 81);
+	CHECK(bounds.frames == 16);
+	CHECK_NEAR(bounds.fps, 24.0f, 1e-6f);
+	CHECK_NEAR(bounds.min.y, -0.3f, 1e-6f);
+	CHECK_NEAR(bounds.Duration(), 16.0f / 24.0f, 1e-6f);
+	for (const char* broken : {
+		"not json",
+		R"({ "frames": 16, "min": [0, 0, 0], "max": [1, 1, 1] })",
+		R"({ "vertexCount": 81, "frames": 0, "min": [0, 0, 0], "max": [1, 1, 1] })",
+		R"({ "vertexCount": 81, "frames": 16, "fps": 0, "min": [0, 0, 0], "max": [1, 1, 1] })",
+		R"({ "vertexCount": 81, "frames": 16, "min": [0, 0], "max": [1, 1, 1] })",
+		R"({ "vertexCount": 81, "frames": 16, "min": [0, 0, 0], "max": [1, -1, 1] })" }) {
+		why.clear();
+		VatBounds untouched;
+		untouched.vertexCount = 7;
+		CHECK_MSG(!ParseVatBounds(broken, untouched, &why), broken);
+		CHECK_MSG(!why.empty(), broken);
+		CHECK(untouched.vertexCount == 7);
+	}
+}
+
 TEST_CASE(Render, MeshGraphTexturesSurviveAMove)
 {
 	const std::filesystem::path root = A::TempRoot() / "MeshTextureProject";
@@ -9125,7 +9592,9 @@ TEST_CASE(Graph, EveryNodeCompilesToHlsl)
 		if (!(def.domains & kDomainMesh) || def.isOutput) continue;
 		NodeGraph g;
 		g.kind = GraphKind::Mesh;
+		g.parameters.push_back({ "Strength", PinType::Float, { 2.0f, 0.0f, 0.0f, 0.0f } });
 		const uint32_t node = g.AddNode(def.type, 0.0f, 0.0f, lib);
+		if (def.type == "Parameter") g.FindMutable(node)->texts["Name"] = "Strength";
 		const uint32_t out = g.AddNode("Mesh Output", 200.0f, 0.0f, lib);
 		std::string why;
 		bool linked = false;
@@ -9144,6 +9613,36 @@ TEST_CASE(Graph, EveryNodeCompilesToHlsl)
 		++meshChecked;
 	}
 	CHECK(meshChecked >= 25);
+	// Vertex stage: each node that can run there feeds Vertex Offset and the object vertex shader must compile
+	int vertexChecked = 0;
+	for (const NodeDef& def : lib.All()) {
+		if (!(def.domains & kDomainMeshVertex) || def.isOutput) continue;
+		NodeGraph g;
+		g.kind = GraphKind::Mesh;
+		g.parameters.push_back({ "Strength", PinType::Float, { 2.0f, 0.0f, 0.0f, 0.0f } });
+		const uint32_t node = g.AddNode(def.type, 0.0f, 0.0f, lib);
+		if (def.type == "Parameter") g.FindMutable(node)->texts["Name"] = "Strength";
+		const uint32_t out = g.AddNode("Mesh Output", 200.0f, 0.0f, lib);
+		std::string why;
+		bool linked = false;
+		for (const PinDef& pin : def.outputs) linked = linked || g.Connect(node, pin.name, out, "Vertex Offset", lib, &why);
+		if (!linked && !def.outputs.empty()) { // a UV (Float2) does not fit a Float3: through Length, which takes any shape
+			const uint32_t length = g.AddNode("Length", 100.0f, 0.0f, lib);
+			linked = g.Connect(node, def.outputs.front().name, length, "Value", lib, &why) && g.Connect(length, "Result", out, "Vertex Offset", lib, &why);
+		}
+		CHECK_MSG(linked, def.type + ": no output reaches Vertex Offset");
+		const GeneratedGraphCode code = GenerateGraphCode(g, lib, kDomainMeshVertex);
+		CHECK_MSG(code.ok, def.type + " (vertex): " + (code.errors.empty() ? std::string() : code.errors.front().message));
+		std::string error;
+		for (const char* file : { "Object3d.VS.hlsl", "Object3d.Instanced.VS.hlsl", "Object3d.Outline.VS.hlsl" }) {
+			const auto blob = dxc->TryCompileShaderSource(GraphicPipeline::MeshGraphVertexSource(code.body, file), L"GraphMeshVertexTest.VS.hlsl", L"vs_6_0", &error);
+			CHECK_MSG(blob != nullptr, def.type + " (" + file + "): " + error);
+		}
+		++vertexChecked;
+	}
+	CHECK(vertexChecked >= 25);
+	CHECK((lib.Find("Texture Sample")->domains & kDomainMeshVertex) == 0);
+	CHECK((lib.Find("Dither Fade")->domains & kDomainMeshVertex) == 0);
 	// The full Mesh Output (every pin and Unlit) compiles too
 	NodeGraph full = MakeMeshTemplate("Blank");
 	full.nodes.front().values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };
@@ -11977,6 +12476,37 @@ TEST_CASE(Prefabs, OverridesArePerFieldAndPerAxis)
 	CHECK(trail(topOfB) == nullptr);
 }
 
+
+TEST_CASE(Prefabs, MeshMaterialParametersAreOverrides)
+{
+	const auto [a, b] = MakeTowerInstances(s, "PrefabMeshParameters");
+	REQUIRE(ChildOf(s, a) != nullptr && ChildOf(s, b) != nullptr);
+	const uint32_t topOfA = ChildOf(s, a)->id;
+	const uint32_t topOfB = ChildOf(s, b)->id;
+	const auto mesh = [&](uint32_t id) { return s.FindGameObjectById(id, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent); };
+	const auto has = [&](uint32_t id, const char* key) {
+		const GameObject* o = s.FindGameObjectById(id, false);
+		return o && std::find(o->prefabOverrides.begin(), o->prefabOverrides.end(), key) != o->prefabOverrides.end();
+	};
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(topOfA, false), kMeshMaterialComponent));
+	strncpy_s(mesh(topOfA)->graph, "Assets/Effects/Rock.vfxmesh.json", _TRUNCATE);
+	REQUIRE(s.ApplyPrefabInstance(a));
+	REQUIRE(mesh(topOfB) != nullptr);
+	s.ResetUndoHistory();
+
+	// B tunes one parameter: only that field becomes an override
+	strncpy_s(mesh(topOfB)->parameters, "Tint=0 1 0 1", _TRUNCATE);
+	s.PushUndoSnapshot();
+	CHECK(has(topOfB, "components/Mesh Material/parameters"));
+	CHECK(!has(topOfB, "components/Mesh Material/graph"));
+	// The prefab changes its graph: B takes the graph and keeps its own values
+	strncpy_s(mesh(topOfA)->graph, "Assets/Effects/Lava.vfxmesh.json", _TRUNCATE);
+	s.PushUndoSnapshot();
+	REQUIRE(s.ApplyPrefabInstance(a));
+	REQUIRE(mesh(topOfB) != nullptr);
+	CHECK(std::string(mesh(topOfB)->graph) == "Assets/Effects/Lava.vfxmesh.json");
+	CHECK(std::string(mesh(topOfB)->parameters) == "Tint=0 1 0 1");
+}
 
 TEST_CASE(Timeline, RotationTakesTheShortWayAndEventsAtZeroFire)
 {

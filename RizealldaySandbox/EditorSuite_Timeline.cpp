@@ -107,6 +107,16 @@ void EditorSuite::ApplyTimeline(const Timeline& timeline, float time)
 		case TimelineProperty::Scale:
 			obj->scale = value;
 			break;
+		case TimelineProperty::GraphParameter:
+			// Like a script: over the object's own value, gone when Play stops
+			SetEffectParameter(obj->id, track.parameter, { value.x, value.y, value.z, 1.0f });
+			break;
+		case TimelineProperty::VatTime:
+			if (MeshMaterialComponent* m = VatPlayback(obj->id)) {
+				m->vatPlaying = false; // scrubbed by the Timeline, not advanced on its own
+				m->vatTime = value.x;
+			}
+			break;
 		}
 		// Scripts read the view; without this they would write the old transform back
 		if (sceneState_ != EditorSceneState::Edit || IsStandaloneMode()) GetOrUpdateScriptViewById(obj->id);
@@ -242,18 +252,38 @@ void EditorSuite::DrawTimelineWindow()
 		if (ImGui::Button(TrId("Key Rotation"))) addKey(TimelineProperty::Rotation, target.rotation);
 		ImGui::SameLine();
 		if (ImGui::Button(TrId("Key Scale"))) addKey(TimelineProperty::Scale, target.scale);
+		// Graph parameters of the target's Mesh Material: key the value it draws with now
+		if (auto* m = target.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); m && m->graph[0] != '\0') {
+			const EffectMaterialEntry* graph = GetMeshMaterial(m->graph);
+			if (graph && graph->ok && graph->vatDuration > 0.0f) {
+				if (ImGui::Button(TrId("Key VAT Time"))) addKey(TimelineProperty::VatTime, { static_cast<float>(m->vatTime), 0.0f, 0.0f });
+				ImGui::SetItemTooltip("%s", Tr("Keys the VAT playback time (seconds) of this object's Mesh Material at the cursor."));
+				ImGui::SameLine();
+			}
+			if (graph && graph->ok && !graph->parameters.empty() && ImGui::BeginCombo(TrId("Key Parameter"), Tr("Choose..."))) {
+				const MeshGraphConstants now = MeshMaterialConstants(target.id, *m, *graph);
+				for (size_t i = 0; i < graph->parameters.size(); ++i) {
+					if (!ImGui::Selectable(graph->parameters[i].name.c_str())) continue;
+					const Vector4& v = now.params[i];
+					timeline->FindOrAddTrack(target.name, TimelineProperty::GraphParameter, target.id, graph->parameters[i].name).SetKey({ timelineCursor_, { v.x, v.y, v.z }, true });
+					changed = true;
+				}
+				ImGui::EndCombo();
+			}
+		}
 		if (timelinePreview_) ImGui::EndDisabled();
 	}
 
 	// One row per track: a key is a diamond. Click to select, drag to move.
 	ImGui::Separator();
-	static const char* const kPropertyNames[] = { "Position", "Rotation", "Scale" };
+	static const char* const kPropertyNames[] = { "Position", "Rotation", "Scale", "Graph Parameter", "VAT Time" };
 	const float labelWidth = 200.0f;
 	for (int t = 0; t < static_cast<int>(timeline->tracks.size()); ++t) {
 		TimelineTrack& track = timeline->tracks[t];
 		ImGui::PushID(t);
 		ImGui::AlignTextToFramePadding();
-		ImGui::Text(Tr("%s / %s"), track.target.c_str(), Tr(kPropertyNames[static_cast<int>(track.property)]));
+		if (track.property == TimelineProperty::GraphParameter) ImGui::Text(Tr("%s / %s"), track.target.c_str(), track.parameter.c_str());
+		else ImGui::Text(Tr("%s / %s"), track.target.c_str(), Tr(kPropertyNames[static_cast<int>(track.property)]));
 		ImGui::SameLine(labelWidth);
 		const ImVec2 origin = ImGui::GetCursorScreenPos();
 		const float width = (std::max)(ImGui::GetContentRegionAvail().x, 50.0f);

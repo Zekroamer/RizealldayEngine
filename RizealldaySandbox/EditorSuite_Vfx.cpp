@@ -519,6 +519,9 @@ void EditorSuite::DrawMeshGraphPreview(ID3D12GraphicsCommandList* cmdList, Camer
 	uint64_t key = 0;
 	if (const EffectMaterialEntry* entry = GetMeshMaterial(materialEditorPath_); entry && entry->ok) {
 		key = entry->key;
+		MeshGraphConstants constants; // the graph's own defaults
+		for (size_t i = 0; i < entry->parameters.size() && i < std::size(constants.params); ++i) constants.params[i] = entry->parameters[i].value;
+		preview.SetGraphConstants(constants);
 		const std::vector<uint32_t>& slots = entry->textureHandles;
 		if (!slots.empty() && slots[0] != 0) albedo = slots[0];
 		maps.normal = slots.size() > 1 ? slots[1] : 0;

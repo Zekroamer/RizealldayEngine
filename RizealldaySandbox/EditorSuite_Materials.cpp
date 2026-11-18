@@ -32,7 +32,17 @@ void EditorSuite::RegisterMaterialComponent()
 {
 	if (ComponentRegistry::Get().Find(kPbrMaterialComponent)) return;
 	ComponentInfo& mesh = RegisterDataComponent<MeshMaterialComponent>(kMeshMaterialComponent, "Rendering", {
-		RIZE_FIELD(MeshMaterialComponent, graph, ComponentFieldType::Asset, 0.0f, 0.0f) });
+		RIZE_FIELD(MeshMaterialComponent, graph, ComponentFieldType::Asset, 0.0f, 0.0f),
+		RIZE_FIELD(MeshMaterialComponent, parameters, ComponentFieldType::Text, 0.0f, 0.0f),
+		RIZE_FIELD(MeshMaterialComponent, speed, ComponentFieldType::Float, -10.0f, 10.0f),
+		RIZE_FIELD(MeshMaterialComponent, loop, ComponentFieldType::Bool, 0.0f, 0.0f),
+		RIZE_FIELD(MeshMaterialComponent, playOnAwake, ComponentFieldType::Bool, 0.0f, 0.0f),
+		RIZE_FIELD(MeshMaterialComponent, randomStartOffset, ComponentFieldType::Bool, 0.0f, 0.0f) });
+	mesh.fields[1].hidden = true; // drawn as one row per parameter below
+	mesh.fields[2].tooltip = "VAT playback speed (1 = as baked, negative = backwards).";
+	mesh.fields[3].tooltip = "VAT: start over at the end (else it stops on the last frame).";
+	mesh.fields[4].tooltip = "VAT: plays when Play starts (else a script or the Timeline starts it).";
+	mesh.fields[5].tooltip = "VAT: each object starts at another point, so copies do not move in step.";
 	mesh.fields[0].tooltip = "A mesh graph (.vfxmesh.json) that draws this object's surface.\nThe Mesh Renderer and PBR Material values stay saved: remove the graph to get them back.";
 	mesh.drawExtra = [](EditorSuite& s, GameObject& obj, ComponentData& data) {
 #ifdef USE_IMGUI
@@ -50,6 +60,14 @@ void EditorSuite::RegisterMaterialComponent()
 				ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s", Tr("Mesh graph has problems: the normal look is shown"));
 				if (!entry->errors.empty()) ImGui::SetItemTooltip("%s", entry->errors.front().message.c_str());
 				ImGui::SameLine();
+			}
+			ImGui::NewLine();
+			if (const std::string problem = s.MeshMaterialProblem(obj); !problem.empty()) {
+				ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.3f, 1.0f), "%s", Tr(problem.c_str()));
+			}
+			if (entry && entry->ok) {
+				s.DrawGraphParameterRows(meshMaterial.parameters, sizeof(meshMaterial.parameters), entry->parameters,
+					Tr("A parameter of the mesh graph. Scripts: SetEffectParameter(name, value). Timeline: Key Parameter."));
 			}
 		}
 		ImGui::SetNextItemWidth(170.0f);
@@ -198,6 +216,63 @@ uint32_t EditorSuite::LoadMaterialTexture(const char* assetPath, bool linear)
 	const uint32_t handle = std::filesystem::exists(resolved, ec) ? TextureManager::GetInstance()->LoadTexture(resolved, linear) : 0;
 	materialTextures_[key] = handle; // a missing file is remembered too: this runs for every draw
 	return handle;
+}
+
+MeshGraphConstants EditorSuite::MeshMaterialConstants(uint32_t objectId, MeshMaterialComponent& meshMaterial, const EffectMaterialEntry& graph)
+{
+	MeshGraphConstants constants;
+	const auto values = ResolveGraphParameterValues(graph.parameters, meshMaterial.parsedParameters.Get(meshMaterial.parameters),
+		GraphParameterOverrides(objectId, kMeshMaterialComponent));
+	for (size_t i = 0; i < values.size() && i < std::size(constants.params); ++i) constants.params[i] = values[i];
+	constants.vat = { static_cast<float>(meshMaterial.vatTime), meshMaterial.loop ? 1.0f : 0.0f, 1.0f, 0.0f };
+	return constants;
+}
+
+void EditorSuite::UpdateMeshMaterials(float deltaTime)
+{
+	for (GameObject& obj : gameObjects_) {
+		auto* m = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+		if (!m || m->graph[0] == '\0') continue;
+		if (!m->vatStarted) {
+			m->vatStarted = true;
+			m->vatPlaying = m->playOnAwake;
+			m->vatTime = 0.0;
+			if (m->randomStartOffset) {
+				// The same object starts at the same point every session: a hash of its id, not a random number
+				const EffectMaterialEntry* graph = GetMeshMaterial(m->graph);
+				const uint32_t h = (obj.id * 2654435761u) ^ (obj.id >> 7);
+				if (graph && graph->ok) m->vatTime = (h % 10007u) / 10007.0 * graph->vatDuration;
+			}
+		}
+		if (m->vatPlaying) m->vatTime += static_cast<double>(deltaTime) * m->speed;
+	}
+}
+
+MeshMaterialComponent* EditorSuite::VatPlayback(uint32_t objectId)
+{
+	GameObject* obj = FindGameObjectById(objectId, false);
+	auto* m = obj && !obj->components.Empty() ? obj->components.Get<MeshMaterialComponent>(kMeshMaterialComponent) : nullptr;
+	if (!m || m->graph[0] == '\0') return nullptr;
+	const EffectMaterialEntry* graph = GetMeshMaterial(m->graph);
+	if (!graph || !graph->ok || graph->vatDuration <= 0.0f) return nullptr;
+	if (!m->vatStarted) { // a script or the Timeline takes over from playOnAwake
+		m->vatStarted = true;
+		m->vatPlaying = m->playOnAwake;
+	}
+	return m;
+}
+
+std::string EditorSuite::MeshMaterialProblem(const GameObject& obj)
+{
+	const auto* m = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	if (!m || m->graph[0] == '\0') return {};
+	const EffectMaterialEntry* graph = GetMeshMaterial(m->graph);
+	if (!graph || !graph->ok || graph->vatDuration <= 0.0f) return {};
+	const Model* model = ResolveMeshModel(obj);
+	if (!model) return {};
+	if (model->HasBones()) return "VAT does not move skinned meshes: this object has bones.";
+	if (!model->HasUV2()) return "VAT needs a mesh with a second UV set (the VAT index): this model has none, so it does not move.";
+	return {};
 }
 
 bool EditorSuite::ApplyPbrMaterial(GameObject& obj, Material& material, MaterialMaps& maps, uint32_t& albedoHandle)

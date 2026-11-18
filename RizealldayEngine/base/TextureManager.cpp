@@ -99,11 +99,26 @@ std::string TextureManager::NormalizePath(const std::string& filePath)
 
 uint32_t TextureManager::LoadTexture(const std::string& filePath, bool linear)
 {
+	return LoadTextureFile(filePath, linear, false);
+}
+
+uint32_t TextureManager::LoadDataTexture(const std::string& filePath)
+{
+	return LoadTextureFile(filePath, true, true);
+}
+
+ID3D12Resource* TextureManager::GetResource(uint32_t textureHandle) const
+{
+	return textureHandle < textureResources_.size() ? textureResources_[textureHandle].Get() : nullptr;
+}
+
+uint32_t TextureManager::LoadTextureFile(const std::string& filePath, bool linear, bool keepPrecision)
+{
 	if (!dxCommon_ || dxCommon_->IsDeviceLost()) {
 		return defaultWhiteHandle_;
 	}
 
-	std::string normKey = NormalizePath(filePath) + (linear ? "|linear" : "");
+	std::string normKey = NormalizePath(filePath) + (keepPrecision ? "|data" : linear ? "|linear" : "");
 
 	// Check cache
 	auto it = textureCache_.find(normKey);
@@ -149,8 +164,8 @@ uint32_t TextureManager::LoadTexture(const std::string& filePath, bool linear)
 		}
 	}
 
-	// Ensure standard uncompressed 32-bit RGBA format for non-compressed images
-	if (!DirectX::IsCompressed(image.GetMetadata().format) &&
+	// Ensure standard uncompressed 32-bit RGBA format for non-compressed images (data textures keep their precision)
+	if (!keepPrecision && !DirectX::IsCompressed(image.GetMetadata().format) &&
 		image.GetMetadata().format != DXGI_FORMAT_R8G8B8A8_UNORM &&
 		image.GetMetadata().format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
 		image.GetMetadata().format != DXGI_FORMAT_B8G8R8A8_UNORM &&
@@ -170,7 +185,8 @@ uint32_t TextureManager::LoadTexture(const std::string& filePath, bool linear)
 	}
 
 	DirectX::ScratchImage mipImages{};
-	hr = DirectX::GenerateMipMaps(image.GetImages(), image.GetImageCount(), image.GetMetadata(), linear ? DirectX::TEX_FILTER_LINEAR : DirectX::TEX_FILTER_SRGB, 0, mipImages);
+	hr = keepPrecision ? E_FAIL // a data texture is read texel by texel: no mipmaps
+		: DirectX::GenerateMipMaps(image.GetImages(), image.GetImageCount(), image.GetMetadata(), linear ? DirectX::TEX_FILTER_LINEAR : DirectX::TEX_FILTER_SRGB, 0, mipImages);
 	const DirectX::ScratchImage& finalImg = SUCCEEDED(hr) ? mipImages : image;
 	const DirectX::TexMetadata& metadata = finalImg.GetMetadata();
 

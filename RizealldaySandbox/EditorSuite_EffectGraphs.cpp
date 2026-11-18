@@ -2,6 +2,7 @@
 #include "GraphDomain.h"
 #include "render/GpuParticles.h"
 #include "base/GraphicPipeline.h"
+#include "VatBounds.h"
 #include "base/TextureManager.h"
 #include <chrono>
 #include <format>
@@ -35,18 +36,45 @@ void EditorSuite::ResolveGraphTextures(NodeGraph& graph)
 std::vector<uint32_t> EditorSuite::LoadGraphTextures(const std::vector<std::string>& textures, const char* label, const std::string& assetPath)
 {
 	std::vector<uint32_t> handles;
-	for (const std::string& texture : textures) {
+	for (const std::string& slot : textures) {
 		uint32_t handle = 0; // 0 = the emitter's / object's own texture
+		const bool data = slot.starts_with(kDataTexturePrefix); // a VAT: linear, full precision
+		const std::string texture = data ? slot.substr(std::string_view(kDataTexturePrefix).size()) : slot;
 		if (!texture.empty()) {
 			namespace fs = std::filesystem;
 			std::error_code ec;
 			const fs::path path = ResolveAssetPath(texture);
-			if (fs::exists(path, ec)) handle = TextureManager::GetInstance()->LoadTexture(path.string());
-			else LogMessage(std::format("[{}] {}: texture not found: {}", label, assetPath, texture), 1);
+			if (!fs::exists(path, ec)) LogMessage(std::format("[{}] {}: texture not found: {}", label, assetPath, texture), 1);
+			else handle = data ? TextureManager::GetInstance()->LoadDataTexture(path.string()) : TextureManager::GetInstance()->LoadTexture(path.string());
 		}
 		handles.push_back(handle);
 	}
 	return handles;
+}
+
+std::vector<GraphError> EditorSuite::ResolveVatBounds(NodeGraph& graph)
+{
+	std::vector<GraphError> problems;
+	for (GraphNode& node : graph.nodes) {
+		if (node.type != "VAT Sample") continue;
+		const auto file = node.texts.find("Bounds File");
+		if (file == node.texts.end() || file->second.empty()) continue; // the node itself asks for one
+		std::ifstream in(ResolveAssetPath(file->second), std::ios::binary);
+		std::stringstream text;
+		text << in.rdbuf();
+		VatBounds bounds;
+		std::string why;
+		if (!in || !ParseVatBounds(text.str(), bounds, &why)) {
+			problems.push_back({ node.id, !in ? std::format("The VAT bounds file was not found: {}", file->second) : why });
+			continue;
+		}
+		node.values["Vertex Count"] = { static_cast<float>(bounds.vertexCount), 0.0f, 0.0f, 0.0f };
+		node.values["Frames"] = { static_cast<float>(bounds.frames), 0.0f, 0.0f, 0.0f };
+		node.values["FPS"] = { bounds.fps, 0.0f, 0.0f, 0.0f };
+		node.values["Bounds Min"] = { bounds.min.x, bounds.min.y, bounds.min.z, 0.0f };
+		node.values["Bounds Max"] = { bounds.max.x, bounds.max.y, bounds.max.z, 0.0f };
+	}
+	return problems;
 }
 
 bool EditorSuite::ReloadGraphFile(EffectMaterialEntry& entry, const std::string& assetPath, const char* label, NodeGraph& graph)
@@ -150,15 +178,26 @@ std::string EditorSuite::EffectGraphProblem()
 
 bool EditorSuite::SetEffectParameter(uint32_t objectId, const std::string& name, const Vector4& value)
 {
+	// The GPU Particles graph and the Mesh Material graph of the object, whichever has a parameter of this name
 	const GameObject* obj = FindGameObjectById(objectId);
-	const auto* p = obj ? obj->components.Get<GpuParticlesComponent>(kGpuParticlesComponent) : nullptr;
-	const EffectMaterialEntry* graph = p && p->graph[0] != '\0' ? GetParticleGraph(p->graph) : nullptr;
-	if (!graph) return false;
-	bool known = false;
-	for (const GraphParameter& parameter : graph->parameters) known |= parameter.name == name;
-	if (!known) return false;
-	effectParameterOverrides_[objectId][kGpuParticlesComponent][name] = value;
-	return true;
+	if (!obj) return false;
+	const auto has = [&](const EffectMaterialEntry* graph) {
+		if (!graph) return false;
+		for (const GraphParameter& parameter : graph->parameters) {
+			if (parameter.name == name) return true;
+		}
+		return false;
+	};
+	bool set = false;
+	if (const auto* p = obj->components.Get<GpuParticlesComponent>(kGpuParticlesComponent); p && p->graph[0] != '\0' && has(GetParticleGraph(p->graph))) {
+		effectParameterOverrides_[objectId][kGpuParticlesComponent][name] = value;
+		set = true;
+	}
+	if (const auto* m = obj->components.Get<MeshMaterialComponent>(kMeshMaterialComponent); m && m->graph[0] != '\0' && has(GetMeshMaterial(m->graph))) {
+		effectParameterOverrides_[objectId][kMeshMaterialComponent][name] = value;
+		set = true;
+	}
+	return set;
 }
 
 const std::map<std::string, Vector4>* EditorSuite::GraphParameterOverrides(uint32_t objectId, const char* component) const
@@ -223,13 +262,23 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 		return &entry;
 	}
 	ResolveGraphTextures(graph); // a moved texture is found by its GUID
+	const std::vector<GraphError> vatProblems = ResolveVatBounds(graph);
 	const GraphStagesCode code = GenerateGraphStages(graph, NodeLibrary::Effects());
 	entry.errors = code.errors;
-	if (code.ok) {
-		entry.textureHandles = LoadGraphTextures(code.stages[0].textures, "Mesh Graph", assetPath);
+	entry.errors.insert(entry.errors.end(), vatProblems.begin(), vatProblems.end());
+	if (graph.parameters.size() > kMaxGraphParameters) {
+		entry.errors.push_back({ 0, std::format("A mesh graph can have at most {} parameters.", kMaxGraphParameters) });
+	}
+	if (entry.errors.empty() && code.ok) {
+		entry.parameters = graph.parameters;
+		entry.textureHandles = LoadGraphTextures(code.stages.back().textures, "Mesh Graph", assetPath); // the vertex stage adds the VAT slots
 		// The key is the shader itself: two files with the same graph share one pipeline, an edit makes a new one
 		const std::string& body = code.stages[0].body;
-		const uint64_t key = std::hash<std::string>{}(body) | 1u;
+		const auto outputNode = std::find_if(graph.nodes.begin(), graph.nodes.end(), [](const GraphNode& n) { return n.type == "Mesh Output"; });
+		const bool moves = outputNode != graph.nodes.end() &&
+			(graph.LinkInto(outputNode->id, "Vertex Offset") != nullptr || graph.LinkInto(outputNode->id, "Vertex Normal") != nullptr);
+		const std::string vertexBody = moves && code.stages.size() > 1 ? code.stages[1].body : std::string();
+		const uint64_t key = std::hash<std::string>{}(body + "\n// vertex\n" + vertexBody) | 1u;
 		GraphicPipeline* pipeline = RizeEngine::GetGraphicPipeline();
 		std::string why;
 		const auto output = std::find_if(graph.nodes.begin(), graph.nodes.end(), [](const GraphNode& n) { return n.type == "Mesh Output"; });
@@ -238,7 +287,8 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 		MeshGraphOptions options;
 		options.blend = blend == MeshBlend::AlphaBlend ? BlendMode::AlphaBlend : blend == MeshBlend::Additive ? BlendMode::Add : BlendMode::Opaque;
 		options.outlineRunsGraph = blend == MeshBlend::Masked;
-		options.shadowRunsGraph = blend == MeshBlend::Masked || (IsTranslucent(blend) && castsShadow);
+		options.shadowRunsGraph = blend == MeshBlend::Masked || (IsTranslucent(blend) && castsShadow) || (moves && castsShadow);
+		options.vertexBody = vertexBody;
 		if (pipeline && pipeline->BuildMeshGraph(key, body, options, &shadowMap_, &dxc_, &why)) {
 			entry.ok = true;
 			entry.key = key;
@@ -246,6 +296,20 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 			entry.masked = blend == MeshBlend::Masked;
 			entry.blend = blend;
 			entry.castsShadow = castsShadow;
+			const auto bounds = moves ? outputNode->values.find("Offset Bounds") : outputNode->values.end();
+			entry.offsetBounds = !moves ? 0.0f : (bounds != outputNode->values.end() ? (std::max)(bounds->second.x, 0.0f) : 1.0f);
+			entry.vatDuration = 0.0f;
+			for (const GraphNode& n : graph.nodes) {
+				const auto frames = n.values.find("Frames");
+				const auto fps = n.values.find("FPS");
+				if (n.type == "VAT Sample" && frames != n.values.end() && fps != n.values.end() && fps->second.x > 0.0f) {
+					entry.vatDuration = frames->second.x / fps->second.x;
+					// Offset Bounds: a VAT never moves farther than its own bounds
+					const Vector4 lo = n.values.at("Bounds Min"), hi = n.values.at("Bounds Max");
+					const float reach = (std::max)({ std::abs(lo.x), std::abs(lo.y), std::abs(lo.z), std::abs(hi.x), std::abs(hi.y), std::abs(hi.z) });
+					entry.offsetBounds = (std::max)(entry.offsetBounds, reach);
+				}
+			}
 		} else {
 			entry.errors = { { 0, "The mesh graph does not compile: " + (pipeline ? why : std::string("no object pipeline")) } };
 		}

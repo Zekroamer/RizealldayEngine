@@ -320,6 +320,8 @@ struct EffectMaterialEntry {
 	bool masked = false;                 // mesh graphs: cut holes, so shadows and outlines run the graph too
 	MeshBlend blend = MeshBlend::Opaque; // mesh graphs: Alpha Blend / Additive draw in the see-through pass
 	bool castsShadow = true;             // mesh graphs: see-through ones may cast nothing
+	float offsetBounds = 0.0f;           // mesh graphs with a Vertex offset: how far it may move the mesh (culling)
+	float vatDuration = 0.0f;            // mesh graphs with a VAT Sample: seconds of one pass (0 = no VAT)
 	bool loaded = false;
 	std::filesystem::file_time_type writeTime{};
 	double lastCheck = -1.0;
@@ -804,6 +806,18 @@ public:
 	std::string CreateParticleGraph(const std::string& name, const std::string& templateName);
 	/// Inspector rows of GPU Particles under its Graph field: status, one row per parameter, New Particle Graph...
 	void DrawParticleGraphRows(GameObject& obj, GpuParticlesComponent& particles);
+	/// One row per parameter of a graph with a Reset: edits `text` (FormatEffectParameterValues), with undo
+	void DrawGraphParameterRows(char* text, size_t capacity, const std::vector<GraphParameter>& parameters, const char* tooltip);
+	/// What a Mesh Material draws with: the graph's parameter values for this object (default < object < script / Timeline)
+	MeshGraphConstants MeshMaterialConstants(uint32_t objectId, MeshMaterialComponent& meshMaterial, const EffectMaterialEntry& graph);
+	/// VAT playback of every Mesh Material (Game time in Play, Wall clock in Edit; 0 while paused or in hitstop)
+	void UpdateMeshMaterials(float deltaTime);
+	/// The object's Mesh Material when its graph plays a VAT (scripts and the Timeline control it); nullptr otherwise
+	MeshMaterialComponent* VatPlayback(uint32_t objectId);
+	/// Why this object's Mesh Material cannot draw as its graph wants (a VAT on a skinned mesh or one without UV2); empty = fine
+	std::string MeshMaterialProblem(const GameObject& obj);
+	/// VAT Sample nodes: the numbers of their Bounds File, before the code is generated; problems name the node
+	std::vector<GraphError> ResolveVatBounds(NodeGraph& graph);
 	bool DrawParticleLifetimeCurves(GpuParticlesComponent& particles); // size curve + colour gradient, true while changed
 	// Material Graph window (EditorSuite_MaterialGraph.cpp)
 	/// A new material from one of kMaterialTemplates in Assets/Effects ("Fire 1" when "Fire" exists); "" without a project

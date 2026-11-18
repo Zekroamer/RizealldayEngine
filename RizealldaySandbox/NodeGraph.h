@@ -26,7 +26,8 @@ inline constexpr uint32_t kDomainMaterial = 1u;
 inline constexpr uint32_t kDomainParticleSpawn = 2u;
 inline constexpr uint32_t kDomainParticleUpdate = 4u;
 inline constexpr uint32_t kDomainMesh = 8u; // the surface of a 3D object (pixel stage)
-inline constexpr uint32_t kDomainAll = kDomainMaterial | kDomainParticleSpawn | kDomainParticleUpdate | kDomainMesh;
+inline constexpr uint32_t kDomainMeshVertex = 16u; // a 3D object's Vertex offset (vertex stage)
+inline constexpr uint32_t kDomainAll = kDomainMaterial | kDomainParticleSpawn | kDomainParticleUpdate | kDomainMesh | kDomainMeshVertex;
 /// Particles and trails only: nodes that read what a particle knows
 inline constexpr uint32_t kDomainEffects = kDomainMaterial | kDomainParticleSpawn | kDomainParticleUpdate;
 
@@ -39,13 +40,17 @@ struct PinDef {
 	std::string defaultLabel; // what the editor shows for it ("Particle UV")
 	std::string meshExpr;     // in a Mesh graph, read this instead of defaultExpr (empty = the same)
 	std::string meshLabel;
+	uint32_t stages = 0;      // output nodes: the stages (domains) this input belongs to; 0 = every stage
 };
+/// An input of an output node that the stage being generated does not use is left out (its nodes are not generated)
+inline bool PinInStage(const PinDef& pin, uint32_t domain) { return pin.stages == 0 || (pin.stages & domain) != 0; }
 /// What an unconnected pin reads in `domain` (empty = its value) and what the editor calls it
 const std::string& PinDefaultExpr(const PinDef& pin, uint32_t domain);
 const std::string& PinDefaultLabel(const PinDef& pin, uint32_t domain);
 
 /// Curve / Gradient: keys over 0..1 (value.x of a Curve, rgba of a Gradient). Parameter: the name of one of the graph's parameters.
-enum class ParamKind : uint8_t { Float, Vector3, Color, Choice, Texture, Curve, Gradient, Parameter };
+/// File: an asset path (texts), with ParamDef::extension (e.g. the VAT bounds ".json")
+enum class ParamKind : uint8_t { Float, Vector3, Color, Choice, Texture, Curve, Gradient, Parameter, File };
 /// A value set on the node itself (not a pin): constants, choices, textures
 struct ParamDef {
 	std::string name;
@@ -54,6 +59,7 @@ struct ParamDef {
 	float minValue = 0.0f, maxValue = 0.0f; // drag limits (equal = none)
 	std::vector<std::string> choices;       // Choice: the options, value.x = index
 	std::string tooltip;
+	std::string extension;                  // File: the files that fit, e.g. ".json"
 };
 
 struct GraphNode {
@@ -191,8 +197,11 @@ struct GeneratedGraphCode {
 };
 
 /// The HLSL of everything that reaches the output node of `domain`. Errors name the node they belong to.
-GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& library, uint32_t domain);
+/// `textures`: the slots an earlier stage of the same graph already uses (its later stages share them)
+GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& library, uint32_t domain, const std::vector<std::string>* textures = nullptr);
 /// Different textures a material may use (slot 0 = the emitter's own texture)
 inline constexpr size_t kMaxGraphTextures = 4;
+/// A texture slot a node asks for with this prefix is data (a VAT): loaded linear and at full precision
+inline constexpr const char* kDataTexturePrefix = "data:";
 /// "float3(1.0, 0.5, 0.0)" for the first channels of `value`
 std::string HlslLiteral(const Vector4& value, PinType type);

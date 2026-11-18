@@ -448,6 +448,10 @@ bool EditorSuite::IsSoundOccluded(const Vector3& ears, const Vector3& source, ui
 
 void EditorSuite::ResetScriptRuntimeState()
 {
+	// VAT playback starts again (playOnAwake, start offset) with the next session
+	for (GameObject& obj : gameObjects_) {
+		if (auto* m = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent)) m->vatStarted = false;
+	}
 	audioFollowers_.clear();
 	cursorLocked_ = false;
 	ClearAllScreenEffects();
@@ -1108,6 +1112,26 @@ void EditorSuite::SetupEngineAPIExtensions()
 	engineApi_.setEffectParameter = [](void* ctx, uint32_t id, const char* name, float x, float y, float z, float w) -> bool {
 		if (!ctx || !name || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(w)) return false;
 		return static_cast<EditorSuite*>(ctx)->SetEffectParameter(id, name, { x, y, z, w });
+	};
+	engineApi_.vatPlay = [](void* ctx, uint32_t id) -> bool {
+		MeshMaterialComponent* m = ctx ? static_cast<EditorSuite*>(ctx)->VatPlayback(id) : nullptr;
+		if (m) m->vatPlaying = true;
+		return m != nullptr;
+	};
+	engineApi_.vatStop = [](void* ctx, uint32_t id) -> bool {
+		MeshMaterialComponent* m = ctx ? static_cast<EditorSuite*>(ctx)->VatPlayback(id) : nullptr;
+		if (m) m->vatPlaying = false;
+		return m != nullptr;
+	};
+	engineApi_.vatSeek = [](void* ctx, uint32_t id, float seconds) -> bool {
+		MeshMaterialComponent* m = ctx && std::isfinite(seconds) ? static_cast<EditorSuite*>(ctx)->VatPlayback(id) : nullptr;
+		if (m) m->vatTime = seconds;
+		return m != nullptr;
+	};
+	engineApi_.vatSetSpeed = [](void* ctx, uint32_t id, float speed) -> bool {
+		MeshMaterialComponent* m = ctx && std::isfinite(speed) ? static_cast<EditorSuite*>(ctx)->VatPlayback(id) : nullptr;
+		if (m) m->speed = speed; // the saved value comes back when Play stops
+		return m != nullptr;
 	};
 	engineApi_.setLookPreset = [](void* ctx, const char* name) -> bool {
 		return ctx && name && ApplyPostLookPreset(static_cast<EditorSuite*>(ctx)->postSettings_, name);

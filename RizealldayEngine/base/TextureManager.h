@@ -20,6 +20,11 @@ public:
 	/// @return Texture handle ID
 	/// linear = data, not color (normal, roughness, ...): no sRGB decoding when sampled
 	uint32_t LoadTexture(const std::string& filePath, bool linear = false);
+	/// Data, not a picture (Vertex Animation Textures): linear, the file's own format (16-bit PNG = R16G16B16A16_UNORM,
+	/// RGBA16F DDS = R16G16B16A16_FLOAT), no mipmaps. Ordinary textures still go through LoadTexture.
+	uint32_t LoadDataTexture(const std::string& filePath);
+	/// The GPU texture of a handle (tests read it back); nullptr when unknown
+	ID3D12Resource* GetResource(uint32_t textureHandle) const;
 
 	/// Create (or return the cached) RGBA8 texture from memory, e.g. a generated font atlas.
 	/// `cacheKey` must be unique and is never a file path. rgba holds width * height * 4 bytes, top row first.
@@ -73,6 +78,7 @@ private:
 	TextureManager& operator=(const TextureManager&) = delete;
 
 	static std::string NormalizePath(const std::string& filePath);
+	uint32_t LoadTextureFile(const std::string& filePath, bool linear, bool keepPrecision);
 	uint32_t CreateDefaultCubemapTexture();
 	Microsoft::WRL::ComPtr<ID3D12Resource> CreateTextureResource(const DirectX::TexMetadata& metadata);
 	[[nodiscard]] Microsoft::WRL::ComPtr<ID3D12Resource> UploadTextureData(ID3D12Resource* texture, const DirectX::ScratchImage& mipImages);

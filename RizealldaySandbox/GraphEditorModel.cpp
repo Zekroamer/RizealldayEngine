@@ -457,6 +457,11 @@ NodeGraph MakeMeshTemplate(const std::string& name)
 		g.Connect(dissolve, "Edge", edge, "A", lib, nullptr);
 		g.Connect(glow, "RGB", edge, "B", lib, nullptr);
 		g.Connect(edge, "Result", out, "Emissive", lib, nullptr);
+	} else if (name == "VAT Playback") {
+		// Choose the position texture and the bounds file on the VAT Sample node; the mesh needs its second UV set
+		const uint32_t vat = g.AddNode("VAT Sample", -300.0f, 320.0f, lib);
+		g.Connect(vat, "Offset", out, "Vertex Offset", lib, nullptr);
+		g.Connect(vat, "Normal", out, "Vertex Normal", lib, nullptr);
 	} else if (name == "Glass") {
 		// See-through in the middle, more solid and a little bright at the edges, sharp highlight, no shadow
 		GraphNode& o = *g.FindMutable(out);

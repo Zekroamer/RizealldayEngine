@@ -142,6 +142,10 @@ void Object3d::Update(float deltaTime) {
     }
 }
 
+D3D12_GPU_VIRTUAL_ADDRESS Object3d::UploadGraphConstants() const {
+    return sDxCommon_ ? sDxCommon_->UploadConstants(graphConstants_) : 0;
+}
+
 D3D12_GPU_VIRTUAL_ADDRESS Object3d::UploadBonePalette() const {
     if (!sDxCommon_ || sDxCommon_->IsDeviceLost()) {
         return 0;
@@ -181,7 +185,8 @@ void Object3d::Draw(ID3D12GraphicsCommandList* cmdList) {
     }
 
     // Bind pipeline with matching blend mode for this object
-    if (sPipeline_ && !(meshGraphKey_ != 0 && sPipeline_->BindMeshGraph(cmdList, meshGraphKey_))) {
+    const bool graphBound = sPipeline_ && meshGraphKey_ != 0 && sPipeline_->BindMeshGraph(cmdList, meshGraphKey_);
+    if (sPipeline_ && !graphBound) {
         GeometryShaderMode gsMode = geometryShaderMode;
         if (gsMode == GeometryShaderMode::None && useGeometryShader) {
             gsMode = GeometryShaderMode::PassThrough;
@@ -193,6 +198,11 @@ void Object3d::Draw(ID3D12GraphicsCommandList* cmdList) {
     cmdList->SetGraphicsRootConstantBufferView(1, transformAddr);
 
     cmdList->SetGraphicsRootConstantBufferView(4, boneAddr);
+    if (graphBound) {
+        const D3D12_GPU_VIRTUAL_ADDRESS graphAddr = UploadGraphConstants();
+        if (graphAddr == 0) return;
+        cmdList->SetGraphicsRootConstantBufferView(15, graphAddr);
+    }
     BindSceneData(cmdList, camera_);
 
     if (model_) {

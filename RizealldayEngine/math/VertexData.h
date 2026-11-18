@@ -12,6 +12,7 @@ struct VertexData {
 	Vector3 normal;
 	uint32_t boneIndices[4] = { 0, 0, 0, 0 };
 	float boneWeights[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	Vector2 texcoord2{ 0.0f, 0.0f }; // second UV set (the importer's, else 0): the VAT index of Mesh-domain graphs is x
 };
 
 struct Material {
@@ -38,6 +39,13 @@ struct Material {
 };
 
 // Texture handles of the PBR maps; 0 = what the mesh brought along, else the neutral default
+/// Root parameter 15 (b4) of a Mesh-domain graph draw: Graph parameter values (slot = parameter index) and VAT playback.
+/// Keep in sync with the cbuffer in GraphicPipeline::MeshGraphShaderSource.
+struct MeshGraphConstants {
+	Vector4 params[8]{};
+	Vector4 vat{}; // x = playback time (s), y = 1 when it loops, z = 1 when the VAT may move this mesh
+};
+
 struct MaterialMaps {
 	uint32_t normal = 0;
 	uint32_t orm = 0;

@@ -31,7 +31,8 @@ std::span<const GraphDomainInfo> GraphDomains()
 		{
 			GraphKind::Mesh, ".vfxmesh.json", "Mesh Graph", "Mesh Graph", "New Mesh Material", "[MSH]",
 			"A mesh graph decides the surface of a 3D object (its Mesh Material): colour and glow. Lights, shadows and fog still apply.",
-			{ { kDomainMesh, "Mesh Output", false } },
+			// The vertex stage generates only what reaches Vertex Offset
+			{ { kDomainMesh, "Mesh Output", false }, { kDomainMeshVertex, "Mesh Output", false } },
 			std::vector<const char*>(std::begin(kMeshTemplates), std::end(kMeshTemplates)),
 			&MakeMeshTemplate,
 		},
@@ -64,7 +65,9 @@ GraphStagesCode GenerateGraphStages(const NodeGraph& graph, const NodeLibrary& l
 			result.stages.push_back(GeneratedGraphCode{ true });
 			continue;
 		}
-		GeneratedGraphCode code = GenerateGraphCode(graph, library, stage.nodeDomain);
+		// A mesh graph's vertex stage shares the texture slots of its pixel stage (one set of bound textures)
+		const bool sharesTextures = stage.nodeDomain == kDomainMeshVertex && !result.stages.empty();
+		GeneratedGraphCode code = GenerateGraphCode(graph, library, stage.nodeDomain, sharesTextures ? &result.stages.front().textures : nullptr);
 		for (const GraphError& e : code.errors) {
 			// A node used by two stages reports its problem once
 			const bool seen = std::any_of(result.errors.begin(), result.errors.end(), [&](const GraphError& o) { return o.nodeId == e.nodeId && o.message == e.message; });

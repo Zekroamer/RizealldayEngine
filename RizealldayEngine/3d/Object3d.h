@@ -79,6 +79,9 @@ public:
 	uint32_t GetTextureHandle() const { return textureHandle_; }
 	/// A Mesh-domain Material Graph PSO (GraphicPipeline::BuildMeshGraph key); 0 = the normal object shader
 	void SetMeshGraph(uint64_t key) { meshGraphKey_ = key; }
+	void SetGraphConstants(const MeshGraphConstants& constants) { graphConstants_ = constants; }
+	const MeshGraphConstants& GetGraphConstants() const { return graphConstants_; }
+	D3D12_GPU_VIRTUAL_ADDRESS UploadGraphConstants() const;
 	uint64_t GetMeshGraph() const { return meshGraphKey_; }
 
 	/// Access material to modify color/alpha
@@ -99,6 +102,7 @@ private:
 	Camera* camera_ = nullptr;
 	uint32_t textureHandle_ = 0;
 	uint64_t meshGraphKey_ = 0;
+	MeshGraphConstants graphConstants_{};
 	// Per-draw constants are kept on the CPU and uploaded through DirectXCommon's per-frame allocator
 	Material material_{};
 

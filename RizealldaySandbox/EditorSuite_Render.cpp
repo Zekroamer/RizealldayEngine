@@ -217,6 +217,21 @@ int EditorSuite::ComputeShadowCascades(const Camera& camera, ShadowCascade outCa
 	return count;
 }
 
+namespace {
+	/// A Vertex offset moves the mesh up to `distance` world units (it is in object space, so it grows with the object's scale)
+	AABB ExpandedForVertexOffset(const AABB& box, const Matrix4x4& world, float distance)
+	{
+		const float sx = std::sqrt(world.m[0][0] * world.m[0][0] + world.m[0][1] * world.m[0][1] + world.m[0][2] * world.m[0][2]);
+		const float sy = std::sqrt(world.m[1][0] * world.m[1][0] + world.m[1][1] * world.m[1][1] + world.m[1][2] * world.m[1][2]);
+		const float sz = std::sqrt(world.m[2][0] * world.m[2][0] + world.m[2][1] * world.m[2][1] + world.m[2][2] * world.m[2][2]);
+		const float d = distance * (std::max)({ sx, sy, sz, 1.0f });
+		AABB grown = box;
+		grown.min = { box.min.x - d, box.min.y - d, box.min.z - d };
+		grown.max = { box.max.x + d, box.max.y + d, box.max.z + d };
+		return grown;
+	}
+}
+
 void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Camera& camera)
 {
 	bool dirFound = false;
@@ -275,12 +290,14 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 		Model* model = ResolveMeshModel(obj);
 		if (!model) continue;
 		const EffectMaterialEntry* holes = nullptr;
+		AABB bounds = CullingBounds(obj, *model, obj.worldMatrix, false);
 		if (const auto* m = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); m && m->graph[0] != '\0' && pipeline) {
 			const EffectMaterialEntry* entry = GetMeshMaterial(m->graph);
 			if (entry && entry->ok && !entry->castsShadow) continue; // a see-through graph with Shadow None
 			if (entry && entry->ok && pipeline->MeshGraphShadowPso(entry->key)) holes = entry;
+			if (entry && entry->ok && entry->offsetBounds > 0.0f) bounds = ExpandedForVertexOffset(bounds, obj.worldMatrix, entry->offsetBounds);
 		}
-		casters.push_back({ &obj, model, CullingBounds(obj, *model, obj.worldMatrix, false), holes });
+		casters.push_back({ &obj, model, bounds, holes });
 	}
 
 	shadowMap_.BeginShadowPass(cmdList);
@@ -333,6 +350,9 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 			cmdList->SetPipelineState(pipeline->MeshGraphShadowPso(caster.holes->key));
 			cmdList->SetGraphicsRootConstantBufferView(0, materialAddr);
 			cmdList->SetGraphicsRootConstantBufferView(5, cameraAddr);
+			const D3D12_GPU_VIRTUAL_ADDRESS graphAddr = look ? look->UploadGraphConstants() : dxCommon_->UploadConstants(MeshGraphConstants{});
+			if (graphAddr == 0) continue;
+			cmdList->SetGraphicsRootConstantBufferView(15, graphAddr);
 			MaterialMaps maps = look ? look->GetMaterialMaps() : MaterialMaps{};
 			caster.model->Draw(cmdList, look ? look->GetTextureHandle() : obj.textureHandle, &maps, 1, nullptr);
 			cmdList->SetPipelineState(shadowMap_.GetPipelineState());
@@ -418,12 +438,17 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		// A Mesh Material that compiles replaces the look (Mesh Renderer / PBR values stay as they are)
 		uint64_t meshGraph = 0;
 		bool meshGraphInstanced = true; // Object Position reads the object's own transform, which instanced draws do not bind
+		float meshGraphBounds = 0.0f;   // how far a Vertex offset may move the mesh
 		MeshBlend meshBlend = MeshBlend::Opaque;
-		if (const auto* meshMaterial = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); meshMaterial && meshMaterial->graph[0] != '\0') {
+		if (auto* meshMaterial = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); meshMaterial && meshMaterial->graph[0] != '\0') {
 			if (const EffectMaterialEntry* entry = GetMeshMaterial(meshMaterial->graph); entry && entry->ok) {
 				meshGraph = entry->key;
+				MeshGraphConstants constants = MeshMaterialConstants(obj.id, *meshMaterial, *entry);
+				if (entry->vatDuration > 0.0f && model && (model->HasBones() || !model->HasUV2())) constants.vat.z = 0.0f; // a VAT does not move this mesh
+				obj3d->SetGraphConstants(constants);
 				meshGraphInstanced = entry->body.find("objectPosition") == std::string::npos;
 				meshBlend = entry->blend;
+				meshGraphBounds = entry->offsetBounds;
 				if (IsTranslucent(meshBlend) && mat) mat->outlineWidth = 0.0f; // see-through objects have no outline
 				// Graph texture slots: 0 = the object's texture unless the graph picks one, 1..3 go into the map slots
 				const std::vector<uint32_t>& slots = entry->textureHandles;
@@ -465,7 +490,8 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		}
 
 		if (enableFrustumCulling_ && model) {
-			const AABB worldBox = CullingBounds(obj, *model, obj3d->worldTransform.matWorld, model->GetAnimationCount() > 0);
+			AABB worldBox = CullingBounds(obj, *model, obj3d->worldTransform.matWorld, model->GetAnimationCount() > 0);
+			if (meshGraphBounds > 0.0f) worldBox = ExpandedForVertexOffset(worldBox, obj3d->worldTransform.matWorld, meshGraphBounds);
 			if (!camFrustum.IsAABBVisible(worldBox)) {
 				culledCount++;
 				continue;
@@ -493,6 +519,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 			};
 			mix(&model, sizeof(model));
 			mix(&meshGraph, sizeof(meshGraph));
+			if (meshGraph != 0) mix(&obj3d->GetGraphConstants(), sizeof(MeshGraphConstants)); // other parameter values = another group
 			mix(&albedoHandle, sizeof(albedoHandle));
 			mix(&maps, sizeof(maps));
 			mix(mat, sizeof(Material));
@@ -516,6 +543,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		if (materialAddr == 0 || instanceAddr == 0) continue;
 		const uint64_t groupGraph = group.first->GetMeshGraph();
 		if (groupGraph == 0 || !pipeline->BindMeshGraphInstanced(cmdList, groupGraph)) pipeline->BindInstanced(cmdList);
+		else if (const D3D12_GPU_VIRTUAL_ADDRESS graphAddr = group.first->UploadGraphConstants(); graphAddr != 0) cmdList->SetGraphicsRootConstantBufferView(15, graphAddr);
 		cmdList->SetGraphicsRootConstantBufferView(0, materialAddr);
 		cmdList->SetGraphicsRootShaderResourceView(14, instanceAddr);
 		Object3d::BindSceneData(cmdList, &camera);

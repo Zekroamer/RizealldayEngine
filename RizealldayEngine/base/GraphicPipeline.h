@@ -17,7 +17,8 @@ enum class MeshGraphPass { Main, Shadow, Outline };
 struct MeshGraphOptions {
     BlendMode blend = BlendMode::Opaque; // Opaque (also Masked), AlphaBlend or Add
     bool outlineRunsGraph = false;       // Masked
-    bool shadowRunsGraph = false;        // Masked, and see-through graphs with a Full shadow
+    bool shadowRunsGraph = false;        // Masked, see-through graphs with a Full shadow, and any Vertex offset
+    std::string vertexBody;              // the Vertex offset stage; empty = the vertices stay where they are
 };
 
 class GraphicPipeline
@@ -42,6 +43,8 @@ public:
     // Mesh-domain Material Graphs: the object pixel shader with a generated surface function, one PSO per `key`
     // (the hash of the generated code, so two files with the same graph share one)
     static std::string MeshGraphShaderSource(const std::string& surfaceBody, MeshGraphPass pass = MeshGraphPass::Main);
+    /// One of the object vertex shaders (`shaderFile`) with the graph's Vertex offset function after it
+    static std::string MeshGraphVertexSource(const std::string& vertexBody, const char* shaderFile);
     /// The outline and the shadow (built through `shadowMap`) run the graph when `options` say so, to get the same holes
     bool BuildMeshGraph(uint64_t key, const std::string& surfaceBody, const MeshGraphOptions& options, const ShadowMap* shadowMap, DXCManager* dxc, std::string* error);
     bool HasMeshGraph(uint64_t key) const { return meshGraphs_.count(key) > 0; }

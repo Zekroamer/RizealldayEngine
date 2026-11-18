@@ -407,12 +407,18 @@ struct EngineAPI {
 	bool (*uiSetColor)(void* ctx, const char* element, Vector4 color) = nullptr;  // Image tint, Text colour, Button normal colour, Progress Bar fill
 	bool (*uiSetImage)(void* ctx, const char* element, const char* texturePath) = nullptr;
 	bool (*uiSelectButton)(void* ctx, const char* element) = nullptr;             // nullptr / "" clears the selection
+
+	// VAT playback of an object's Mesh Material (API v18). false = the object has no Mesh Material with a VAT graph.
+	bool (*vatPlay)(void* ctx, uint32_t id) = nullptr;
+	bool (*vatStop)(void* ctx, uint32_t id) = nullptr;                     // pauses where it is
+	bool (*vatSeek)(void* ctx, uint32_t id, float seconds) = nullptr;
+	bool (*vatSetSpeed)(void* ctx, uint32_t id, float speed) = nullptr;   // 1 = as baked, negative = backwards
 };
 
 /// Engine <-> GameScripts.dll compatibility check. Bump kScriptApiVersion when the meaning of the API changes;
 /// layout changes of EngineAPI / ScriptGameObjectView / ScriptBase are caught automatically by the sizes.
 /// The fingerprint is defined at the end of this header (it needs the complete ScriptBase).
-constexpr uint32_t kScriptApiVersion = 17; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton
+constexpr uint32_t kScriptApiVersion = 18; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback
 
 /// Size of the UI canvas used by the UI* helpers (stretched over the game view)
 constexpr float kUICanvasWidth = 1280.0f;
@@ -1095,6 +1101,20 @@ public:
 	bool SetEffectParameter(const char* name, const Vector4& value, uint32_t id = 0) const {
 		return engineApi_ && engineApi_->setEffectParameter && name &&
 			engineApi_->setEffectParameter(engineApi_->hostContext, ResolveId(id), name, value.x, value.y, value.z, value.w);
+	}
+	/// VAT (a baked Vertex Animation Texture on the object's Mesh Material): play, pause, jump, speed.
+	/// Lasts until Stop. False when the object has no Mesh Material whose graph has a VAT Sample node.
+	bool PlayVat(uint32_t id = 0) const {
+		return engineApi_ && engineApi_->vatPlay && engineApi_->vatPlay(engineApi_->hostContext, ResolveId(id));
+	}
+	bool StopVat(uint32_t id = 0) const {
+		return engineApi_ && engineApi_->vatStop && engineApi_->vatStop(engineApi_->hostContext, ResolveId(id));
+	}
+	bool SeekVat(float seconds, uint32_t id = 0) const {
+		return engineApi_ && engineApi_->vatSeek && engineApi_->vatSeek(engineApi_->hostContext, ResolveId(id), seconds);
+	}
+	bool SetVatSpeed(float speed, uint32_t id = 0) const {
+		return engineApi_ && engineApi_->vatSetSpeed && engineApi_->vatSetSpeed(engineApi_->hostContext, ResolveId(id), speed);
 	}
 	/// Despawn after a delay (bullet lifetime, effect cleanup). Despawn() / Destroy cancel the timer.
 	void DespawnAfter(float seconds, uint32_t id = 0) const {

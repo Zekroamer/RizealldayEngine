@@ -7,7 +7,10 @@
 // A sequence for cutscenes and scripted moments: keyframes that move objects, named events for scripts.
 // Pure data and math; the asset is a .timeline.json file.
 
-enum class TimelineProperty : int { Position, Rotation, Scale };
+/// GraphParameter: a Graph parameter of the object's Mesh Material / GPU Particles graph (TimelineTrack::parameter);
+/// a Float uses x, a Float3 x y z, a colour x y z with alpha 1
+/// VatTime: the VAT playback time (seconds, x) of the object's Mesh Material; the Timeline holds it while it plays
+enum class TimelineProperty : int { Position, Rotation, Scale, GraphParameter, VatTime };
 
 struct TimelineKey {
 	float time = 0.0f;
@@ -20,6 +23,7 @@ struct TimelineTrack {
 	uint32_t targetId = 0; // optional stable GameObject ID
 	TimelineProperty property = TimelineProperty::Position;
 	std::vector<TimelineKey> keys; // sorted by time
+	std::string parameter;         // GraphParameter tracks: the parameter's name
 
 	Vector3 Sample(float time) const;
 	/// Rotation tracks: keys are Euler angles, played back along the shortest turn between them
@@ -38,7 +42,7 @@ struct Timeline {
 	std::vector<TimelineTrack> tracks;
 	std::vector<TimelineEvent> events;
 
-	TimelineTrack& FindOrAddTrack(const std::string& target, TimelineProperty property, uint32_t targetId = 0);
+	TimelineTrack& FindOrAddTrack(const std::string& target, TimelineProperty property, uint32_t targetId = 0, const std::string& parameter = {});
 	/// Events with from < time <= to; a loop that wraps (to < from) also collects the start of the next pass
 	std::vector<const TimelineEvent*> EventsBetween(float from, float to) const;
 	std::string ToJson() const;

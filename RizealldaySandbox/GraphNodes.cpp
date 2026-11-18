@@ -212,6 +212,7 @@ namespace {
 	{
 		const auto registerNode = [&lib](NodeDef def) {
 			if (def.domains & kDomainMesh) MeshDefaults(def);
+			if ((def.domains & kDomainMesh) && def.type != "Texture Sample") def.domains |= kDomainMeshVertex;
 			lib.Register(std::move(def));
 		};
 		// ---- What the pixel knows ----
@@ -399,7 +400,7 @@ namespace {
 			lib.Register(def);
 		}
 		{
-			NodeDef def = ParticleNode("Parameter", "Values", "A value of this effect that each object and scripts can change (SetEffectParameter). Make them in the Parameters list.", kDomainParticle);
+			NodeDef def = ParticleNode("Parameter", "Values", "A value of this effect that each object and scripts can change (SetEffectParameter). Make them in the Parameters list.", kDomainParticle | kDomainMesh | kDomainMeshVertex);
 			def.params = { { "Name", ParamKind::Parameter, {}, 0.0f, 0.0f, {}, "Which parameter of this graph to read." } };
 			def.outputs = { Out("Value", PinType::Float4, "A number fills every channel; a vector or colour gives its channels.") };
 			def.emit = [](const NodeEmitContext& c) {
@@ -615,7 +616,7 @@ namespace {
 			def.type = type;
 			def.category = "Mesh";
 			def.tooltip = tooltip;
-			def.domains = kDomainMesh;
+			def.domains = kDomainMesh | kDomainMeshVertex;
 			def.outputs = { Out(type, type2) };
 			const std::string e = expr;
 			def.emit = [e](const NodeEmitContext& c) { return c.Declare(0) + e + ";"; };
@@ -631,7 +632,7 @@ namespace {
 			def.type = "Fresnel";
 			def.category = "Mesh";
 			def.tooltip = "1 at the edges, where the surface turns away from the camera, 0 where it faces it. Rim light, shields, holograms.";
-			def.domains = kDomainMesh;
+			def.domains = kDomainMesh | kDomainMeshVertex;
 			def.inputs = { In("Power", PinType::Float, F(3.0f), "Higher = a thinner rim."), Auto("Normal", PinType::Float3, "worldNormal", "World Normal") };
 			def.outputs = { Out("Rim", PinType::Float) };
 			def.emit = [](const NodeEmitContext& c) {
@@ -643,6 +644,50 @@ namespace {
 
 	void RegisterMeshOutput(NodeLibrary& lib)
 	{
+		{
+			// Soft-body Vertex Animation Texture: column = the vertex's VAT index (UV2.x), row = frame. The editor fills
+			// Vertex Count, Frames, FPS, Bounds Min / Max from the Bounds File before the code is generated.
+			NodeDef def;
+			def.type = "VAT Sample";
+			def.category = "Mesh";
+			def.tooltip = "Plays a baked Vertex Animation Texture (cloth, flags, crumbling): connect Offset to Vertex Offset and Normal to Vertex Normal. The mesh needs a second UV set and no bones.";
+			def.domains = kDomainMeshVertex;
+			def.inputs = { Auto("Time", PinType::Float, "gVat.x", "VAT Playback", "Seconds into the animation. Unconnected = the Mesh Material's playback (speed, loop, scripts, Timeline).") };
+			def.outputs = { Out("Offset", PinType::Float3), Out("Normal", PinType::Float3) };
+			ParamDef bounds{ "Bounds File", ParamKind::File, {}, 0.0f, 0.0f, {}, "The VAT's bounds file (.json: vertexCount, frames, fps, min, max)." };
+			bounds.extension = ".json";
+			def.params = { { "Position Texture", ParamKind::Texture, {}, 0.0f, 0.0f, {}, "The VAT position texture (16-bit PNG or RGBA16F DDS)." },
+				{ "Normal Texture", ParamKind::Texture, {}, 0.0f, 0.0f, {}, "Optional: the VAT normal texture. Empty = Normal gives (0, 0, 0), the mesh keeps its own." },
+				bounds };
+			def.emit = [](const NodeEmitContext& c) {
+				const std::string position = c.Text("Position Texture");
+				if (position.empty()) return c.Declare(0) + "float3(0.0, 0.0, 0.0);\n" + c.Declare(1) + "float3(0.0, 0.0, 0.0);"; // not set up yet
+				const int count = static_cast<int>(c.Value("Vertex Count").x);
+				const int frames = static_cast<int>(c.Value("Frames").x);
+				if (count <= 0 || frames <= 0) {
+					if (c.problem) *c.problem = "Choose the VAT's Bounds File (.json).";
+					return c.Declare(0) + "float3(0.0, 0.0, 0.0);\n" + c.Declare(1) + "float3(0.0, 0.0, 0.0);";
+				}
+				const Vector4 lo = c.Value("Bounds Min"), hi = c.Value("Bounds Max");
+				const int slot = (std::min)(c.AddTexture(std::string(kDataTexturePrefix) + position), 3);
+				const std::string normalPath = c.Text("Normal Texture");
+				const int normalSlot = normalPath.empty() ? -1 : (std::min)(c.AddTexture(std::string(kDataTexturePrefix) + normalPath), 3);
+				const std::string p = c.Out(0) + "_";
+				std::string code = std::format(
+					"const float {0}t = max({1}, 0.0) * {2};\n"
+					"const float {0}f = gVat.y > 0.5 ? fmod({0}t, {3}.0) : min({0}t, {3}.0 - 1.0);\n"
+					"const int {0}f0 = (int)floor({0}f);\n"
+					"const int {0}f1 = gVat.y > 0.5 ? ({0}f0 + 1) % {3} : min({0}f0 + 1, {3} - 1);\n"
+					"const float {0}w = frac({0}f);\n"
+					"const int {0}col = clamp((int)floor(input.texcoord2.x * {4}.0), 0, {4} - 1);\n"
+					"const float3 {0}n = lerp(gTexture{5}.Load(int3({0}col, {0}f0, 0)).rgb, gTexture{5}.Load(int3({0}col, {0}f1, 0)).rgb, {0}w);\n",
+					p, c.in[0], HlslLiteral({ c.Value("FPS").x, 0.0f, 0.0f, 0.0f }, PinType::Float), frames, count, slot);
+				code += c.Declare(0) + std::format("({} + {}n * ({} - {})) * gVat.z;\n", HlslLiteral(lo, PinType::Float3), p, HlslLiteral(hi, PinType::Float3), HlslLiteral(lo, PinType::Float3));
+				if (normalSlot < 0) return code + c.Declare(1) + "float3(0.0, 0.0, 0.0);";
+				return code + c.Declare(1) + std::format("normalize(lerp(gTexture{0}.Load(int3({1}col, {1}f0, 0)).rgb, gTexture{0}.Load(int3({1}col, {1}f1, 0)).rgb, {1}w) * 2.0 - 1.0) * gVat.z;", normalSlot, p);
+			};
+			lib.Register(def);
+		}
 		{
 			NodeDef def;
 			def.type = "Dither Fade";
@@ -658,7 +703,7 @@ namespace {
 		def.type = "Mesh Output";
 		def.category = "Output";
 		def.tooltip = "The surface of the 3D object. The scene's lights, shadows and fog still light it.";
-		def.domains = kDomainMesh;
+		def.domains = kDomainMesh | kDomainMeshVertex;
 		def.isOutput = true;
 		def.inputs = { In("Base Color", PinType::Float3, F(1.0f), "The colour of the surface that the lights shine on."),
 			In("Normal", PinType::Float3, { 0.0f, 0.0f, 1.0f, 0.0f }, "A normal map's value in tangent space: (0, 0, 1) keeps the model's own normal. Decode a texture with x 2 - 1 first."),
@@ -667,14 +712,22 @@ namespace {
 			In("Ambient Occlusion", PinType::Float, F(1.0f), "Darkens ambient and sky light in creases: 1 = none."),
 			In("Emissive", PinType::Float3, F(0.0f), "Light the surface gives off itself, also in the dark. Values above 1 glow."),
 			In("Opacity", PinType::Float, F(1.0f), "How solid the surface is. Masked cuts away pixels below Alpha Clip; Opaque ignores it."),
-			In("Alpha Clip", PinType::Float, F(0.5f), "Masked: pixels whose Opacity is below this are cut away (the shadow and the outline too).") };
+			In("Alpha Clip", PinType::Float, F(0.5f), "Masked: pixels whose Opacity is below this are cut away (the shadow and the outline too)."),
+			In("Vertex Offset", PinType::Float3, F(0.0f), "Moves every vertex by this much (object space, after skinning): waving flags, swaying grass, wobbling shapes. The shadow and the outline move too."),
+			In("Vertex Normal", PinType::Float3, F(0.0f), "Replaces the vertex normal (object space), e.g. a VAT's baked normal. (0, 0, 0) keeps the mesh's own.") };
+		for (PinDef& pin : def.inputs) pin.stages = kDomainMesh;
+		def.inputs[8].stages = kDomainMeshVertex;
+		def.inputs[9].stages = kDomainMeshVertex;
 		def.params = { { "Lighting", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Lit", "Unlit" },
 			"Unlit: Base Color + Emissive is the final colour; lights, shadows and the toon look are ignored (holograms, signs)." },
 			{ "Blend Mode", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Opaque", "Masked", "Alpha Blend", "Additive" },
 			"Masked: Opacity below Alpha Clip cuts holes (dissolve, leaves, fences). Alpha Blend: see-through by Opacity (glass, water, ghosts). Additive: adds light (glows, energy). Opaque: always solid." },
 			{ "Shadow", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Full", "None" },
-			"Alpha Blend and Additive only: Full casts a solid shadow (with Alpha Clip holes), None casts nothing (a window, a glow)." } };
+			"Alpha Blend and Additive only: Full casts a solid shadow (with Alpha Clip holes), None casts nothing (a window, a glow)." },
+			{ "Offset Bounds", ParamKind::Float, F(1.0f), 0.0f, 1000.0f, {},
+			"How far Vertex Offset may move the mesh (in the mesh's own units, like the offset): the object stays drawn when moved out of its own bounds." } };
 		def.emit = [](const NodeEmitContext& c) {
+			if (c.domain == kDomainMeshVertex) return "vertexOffset = " + c.in[8] + ";\nvertexNormal = " + c.in[9] + ";";
 			std::string code = std::format("baseColor = {};\nnormal = {};\nroughness = {};\nmetallic = {};\nocclusion = {};\nemissive = {};\nalpha = {};\nunlit = {};",
 				c.in[0], c.in[1], c.in[2], c.in[3], c.in[4], c.in[5], c.in[6], c.Value("Lighting").x >= 0.5f ? 1 : 0);
 			const MeshBlend blend = MeshOutputBlend(*c.node);

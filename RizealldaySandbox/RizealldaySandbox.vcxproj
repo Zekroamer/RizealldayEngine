@@ -206,6 +206,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClCompile Include="EditorSuite_MaterialGraph.cpp" />
     <ClCompile Include="GraphEditorModel.cpp" />
     <ClCompile Include="GraphDomain.cpp" />
+    <ClCompile Include="VatBounds.cpp" />
     <ClCompile Include="Timeline.cpp" />
     <ClCompile Include="AutoSave.cpp" />
     <ClCompile Include="SceneMerge.cpp" />
@@ -282,6 +283,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClInclude Include="GraphDomain.h" />
     <ClInclude Include="PreviewPanel.h" />
     <ClInclude Include="MeshMaterial.h" />
+    <ClInclude Include="VatBounds.h" />
     <ClInclude Include="Timeline.h" />
     <ClInclude Include="AutoSave.h" />
     <ClInclude Include="SceneMerge.h" />

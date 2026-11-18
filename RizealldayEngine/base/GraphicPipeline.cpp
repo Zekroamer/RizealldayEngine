@@ -84,6 +84,8 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceBod
 		"struct MeshGraphObject { float4x4 WVP; float4x4 World; float4x4 WorldInverseTranspose; };\n"
 		"ConstantBuffer<MeshGraphObject> gMeshObject : register(b0);\n"
 		"SamplerState gMeshClampSampler : register(s2);\n"
+		// Object3d::MeshGraphConstants: this object's Graph parameter values and VAT playback
+		"cbuffer MeshGraphConstants : register(b4) { float4 gParams[8]; float4 gVat; };\n"
 		"#define gTime gCamera.time\n"
 		// Graph texture slots: 0 = the object's texture (t0), 1..3 use the object's map slots t2..t4
 		"#define gTexture0 gTexture\n"
@@ -123,6 +125,34 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceBod
 	return source;
 }
 
+std::string GraphicPipeline::MeshGraphVertexSource(const std::string& vertexBody, const char* shaderFile)
+{
+	return std::string("#define RIZE_MESH_GRAPH_VERTEX 1\n#include \"") + shaderFile + "\"\n"
+		"#include \"GraphCommon.hlsli\"\n"
+		"struct MeshGraphCamera { float3 worldPosition; float time; };\n"
+		"ConstantBuffer<MeshGraphCamera> gMeshCamera : register(b2);\n"
+		"cbuffer MeshGraphConstants : register(b4) { float4 gParams[8]; float4 gVat; };\n"
+		"#define gTime gMeshCamera.time\n"
+		// The graph's texture slots (VAT textures are read texel by texel here)
+		"Texture2D<float4> gTexture0 : register(t0);\n"
+		"Texture2D<float4> gTexture1 : register(t2);\n"
+		"Texture2D<float4> gTexture2 : register(t3);\n"
+		"Texture2D<float4> gTexture3 : register(t4);\n"
+		"void MeshGraphVertex(VertexShaderInput input, inout ObjectVertex v, float4x4 world)\n"
+		"{\n"
+		"    const float2 uv = input.texcoord;\n"
+		"    const float3 worldPosition = mul(v.position, world).xyz;\n"
+		"    const float3 worldNormal = normalize(mul(v.normal, (float3x3)world));\n"
+		"    const float3 viewDirection = normalize(gMeshCamera.worldPosition - worldPosition);\n"
+		"    const float3 objectPosition = world[3].xyz;\n"
+		"    float3 vertexOffset = float3(0.0, 0.0, 0.0);\n"
+		"    float3 vertexNormal = float3(0.0, 0.0, 0.0);\n"
+		"    {\n" + vertexBody + "\n    }\n"
+		"    v.position.xyz += vertexOffset;\n"
+		"    if (dot(vertexNormal, vertexNormal) > 1e-8) v.normal = normalize(vertexNormal);\n"
+		"}\n";
+}
+
 bool GraphicPipeline::BuildMeshGraph(uint64_t key, const std::string& surfaceBody, const MeshGraphOptions& options, const ShadowMap* shadowMap, DXCManager* dxc, std::string* error)
 {
 	if (meshGraphs_.count(key)) return true;
@@ -138,12 +168,23 @@ bool GraphicPipeline::BuildMeshGraph(uint64_t key, const std::string& surfaceBod
 	blobs.explode = nullptr;
 	blobs.ps = compile(MeshGraphPass::Main, L"MeshGraph.PS.hlsl");
 	if (!blobs.ps) return false;
+	// A Vertex offset moves the vertices of every pass: the object, its instances, its outline and its shadow
+	const bool moves = !options.vertexBody.empty();
+	if (moves) {
+		const auto compileVs = [&](const char* file, const wchar_t* name) {
+			return dxc->TryCompileShaderSource(MeshGraphVertexSource(options.vertexBody, file), name, L"vs_6_0", error);
+		};
+		blobs.vs = compileVs("Object3d.VS.hlsl", L"MeshGraph.VS.hlsl");
+		blobs.instancedVs = compileVs("Object3d.Instanced.VS.hlsl", L"MeshGraph.Instanced.VS.hlsl");
+		blobs.outlineVs = compileVs("Object3d.Outline.VS.hlsl", L"MeshGraph.Outline.VS.hlsl");
+		if (!blobs.vs || !blobs.instancedVs || !blobs.outlineVs) return false;
+	}
 	// Opaque graphs keep the plain outline and shadow; a graph that cuts holes needs them to cut the same holes
 	Microsoft::WRL::ComPtr<IDxcBlob> shadowPs;
 	if (options.outlineRunsGraph) {
 		blobs.outlinePs = compile(MeshGraphPass::Outline, L"MeshGraph.Outline.PS.hlsl");
 		if (!blobs.outlinePs) return false;
-	} else {
+	} else if (!moves) {
 		blobs.outlineVs = nullptr;
 		blobs.outlinePs = nullptr;
 	}
@@ -164,7 +205,7 @@ bool GraphicPipeline::BuildMeshGraph(uint64_t key, const std::string& surfaceBod
 	psos.instanced = set.instanced;
 	psos.outline = set.outline;
 	if (options.shadowRunsGraph && shadowMap) {
-		psos.shadow = shadowMap->CreateCasterPso(blobs_.vs.Get(), shadowPs.Get());
+		psos.shadow = shadowMap->CreateCasterPso(blobs.vs.Get(), shadowPs.Get());
 		if (!psos.shadow) {
 			if (error) *error = "CreateGraphicsPipelineState failed for the mesh graph's shadow.";
 			return false;
@@ -318,14 +359,18 @@ void GraphicPipeline::CreateRootSignature()
 	// [11..13] -> SRV -> register(t6..t8) -> PIXEL (lights, clusters, cluster light lists)
 	// [14] -> SRV -> register(t0, space1) -> VERTEX (instance transforms of the instanced vertex shaders)
 	D3D12_DESCRIPTOR_RANGE mapRanges[4] = {};
-	D3D12_ROOT_PARAMETER rootParamaters[15] = {};
+	D3D12_ROOT_PARAMETER rootParamaters[16] = {};
+	// [15] -> CBV -> register(b4) -> ALL (Mesh-domain graphs: Graph parameters and VAT playback, Object3d::MeshGraphConstants)
+	rootParamaters[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+	rootParamaters[15].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+	rootParamaters[15].Descriptor.ShaderRegister = 4;
 	for (UINT i = 0; i < 4; ++i) {
 		mapRanges[i].BaseShaderRegister = 2 + i;
 		mapRanges[i].NumDescriptors = 1;
 		mapRanges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		mapRanges[i].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 		rootParamaters[7 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		rootParamaters[7 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+		rootParamaters[7 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL; // Mesh-domain graphs read VAT textures in the vertex stage
 		rootParamaters[7 + i].DescriptorTable.pDescriptorRanges = &mapRanges[i];
 		rootParamaters[7 + i].DescriptorTable.NumDescriptorRanges = 1;
 	}
@@ -345,7 +390,7 @@ void GraphicPipeline::CreateRootSignature()
 	rootParamaters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL; // Mesh-domain graphs read the object's position in the pixel shader
 	rootParamaters[1].Descriptor.ShaderRegister = 0;
 	rootParamaters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-	rootParamaters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	rootParamaters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL; // graph texture slot 0, also read by a VAT in the vertex stage
 	rootParamaters[2].DescriptorTable.pDescriptorRanges = descriptorRange;
 	rootParamaters[2].DescriptorTable.NumDescriptorRanges = _countof(descriptorRange);
 	rootParamaters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -355,7 +400,7 @@ void GraphicPipeline::CreateRootSignature()
 	rootParamaters[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 	rootParamaters[4].Descriptor.ShaderRegister = 1;
 	rootParamaters[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-	rootParamaters[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	rootParamaters[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL; // a Vertex offset reads the graph time and the camera
 	rootParamaters[5].Descriptor.ShaderRegister = 2;
 	rootParamaters[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 	rootParamaters[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -426,7 +471,7 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 	}
 
 	// Input Layout
-	D3D12_INPUT_ELEMENT_DESC inputElementDescs[5] = {};
+	D3D12_INPUT_ELEMENT_DESC inputElementDescs[6] = {};
 	inputElementDescs[0].SemanticName = "POSITION";
 	inputElementDescs[0].SemanticIndex = 0;
 	inputElementDescs[0].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -447,6 +492,11 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 	inputElementDescs[4].SemanticIndex = 0;
 	inputElementDescs[4].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 	inputElementDescs[4].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
+	// Second UV set (VertexData::texcoord2): the VAT index of Mesh-domain graphs
+	inputElementDescs[5].SemanticName = "TEXCOORD";
+	inputElementDescs[5].SemanticIndex = 1;
+	inputElementDescs[5].Format = DXGI_FORMAT_R32G32_FLOAT;
+	inputElementDescs[5].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
 
 	D3D12_INPUT_LAYOUT_DESC inputLayoutDesc{};
 	inputLayoutDesc.pInputElementDescs = inputElementDescs;

@@ -41,23 +41,23 @@ size_t TimelineTrack::SetKey(const TimelineKey& key)
 	return static_cast<size_t>(keys.insert(position, key) - keys.begin());
 }
 
-TimelineTrack& Timeline::FindOrAddTrack(const std::string& target, TimelineProperty property, uint32_t targetId)
+TimelineTrack& Timeline::FindOrAddTrack(const std::string& target, TimelineProperty property, uint32_t targetId, const std::string& parameter)
 {
 	if (targetId != 0) {
 		for (TimelineTrack& track : tracks) {
-			if (track.targetId == targetId && track.property == property) {
+			if (track.targetId == targetId && track.property == property && track.parameter == parameter) {
 				if (!target.empty()) track.target = target;
 				return track;
 			}
 		}
 	}
 	for (TimelineTrack& track : tracks) {
-		if (track.target == target && track.property == property) {
+		if (track.target == target && track.property == property && track.parameter == parameter) {
 			if (targetId != 0 && track.targetId == 0) track.targetId = targetId;
 			return track;
 		}
 	}
-	tracks.push_back({ target, targetId, property, {} });
+	tracks.push_back({ target, targetId, property, {}, parameter });
 	return tracks.back();
 }
 
@@ -90,6 +90,7 @@ std::string Timeline::ToJson() const
 		t["target"] = track.target;
 		if (track.targetId != 0) t["targetId"] = track.targetId;
 		t["property"] = static_cast<int>(track.property);
+		if (!track.parameter.empty()) t["parameter"] = track.parameter;
 		t["keys"] = keyList;
 		trackList.push_back(t);
 	}
@@ -119,7 +120,8 @@ bool Timeline::FromJson(const std::string& text, Timeline& out)
 			SceneJson::Read(t, "targetId", track.targetId);
 			int property = 0;
 			SceneJson::Read(t, "property", property);
-			track.property = static_cast<TimelineProperty>(std::clamp(property, 0, 2));
+			track.property = static_cast<TimelineProperty>(std::clamp(property, 0, 4));
+			SceneJson::Read(t, "parameter", track.parameter);
 			if (const auto keys = t.find("keys"); keys != t.end() && keys->is_array()) {
 				for (const auto& k : *keys) {
 					if (!k.is_object()) continue;

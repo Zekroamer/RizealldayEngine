@@ -74,5 +74,5 @@ NodeGraph MakeMaterialTemplate(const std::string& name);
 inline constexpr const char* kParticleTemplates[] = { "Fountain", "Magic Swirl", "Burst", "Rising Embers", "Blank" };
 NodeGraph MakeParticleTemplate(const std::string& name);
 /// Starting points of a Mesh-domain Material Graph (the surface of a 3D object); "Blank" = just the Mesh Output
-inline constexpr const char* kMeshTemplates[] = { "Solid Color", "Dissolve", "Glass", "Blank" };
+inline constexpr const char* kMeshTemplates[] = { "Solid Color", "Dissolve", "Glass", "VAT Playback", "Blank" };
 NodeGraph MakeMeshTemplate(const std::string& name);

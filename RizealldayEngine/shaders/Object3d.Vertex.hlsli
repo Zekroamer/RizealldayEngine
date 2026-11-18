@@ -22,6 +22,7 @@ struct VertexShaderInput
     float32_t3 normal : NORMAL0;
     uint4 boneIndices : BLENDINDICES0;
     float4 boneWeights : BLENDWEIGHT0;
+    float32_t2 texcoord2 : TEXCOORD1; // second UV set: x = the VAT index of Mesh-domain graphs
 };
 
 // The vertex in object space, after skinning
@@ -47,6 +48,21 @@ ObjectVertex SkinVertex(VertexShaderInput input)
         v.position = mul(float32_t4(input.position.xyz, 1.0f), skinMatrix);
         v.normal = mul(input.normal, (float32_t3x3)skinMatrix);
     }
+    return v;
+}
+
+#ifdef RIZE_MESH_GRAPH_VERTEX
+// A Mesh-domain graph's vertex stage (Vertex offset, Vertex normal; object space): the editor puts the generated
+// function after the vertex shader
+void MeshGraphVertex(VertexShaderInput input, inout ObjectVertex v, float4x4 world);
+#endif
+
+// Every object vertex shader calls this after skinning: moves the vertex by the graph's Vertex offset, if any
+ObjectVertex ApplyMeshGraphOffset(VertexShaderInput input, ObjectVertex v, float4x4 world)
+{
+#ifdef RIZE_MESH_GRAPH_VERTEX
+    MeshGraphVertex(input, v, world);
+#endif
     return v;
 }
 
