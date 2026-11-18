@@ -3779,6 +3779,33 @@ TEST_CASE(ScriptAPI, CollisionEnterStayExit)
 	s.ResetScriptRuntimeState();
 }
 
+TEST_CASE(Physics, ColliderWireframeTurnsWithTheObject)
+{
+	// A long blade (box 1 x 1 x 4) turned 90 degrees around Y: its long side now lies along X, for physics AND the gizmo
+	EngineAPI& api = A::Api(s);
+	const uint32_t id = MakeCollider(s, "Turned Blade", { 0.0f, 70.0f, 0.0f }, false, 1.0f, LAYER_ENEMY);
+	GameObject* blade = s.FindGameObjectById(id, false);
+	blade->boxSize = { 1.0f, 1.0f, 4.0f };
+	blade->rotation = { 0.0f, 1.5707963f, 0.0f };
+	blade->rotationQuat = Quaternion::FromEuler(blade->rotation);
+
+	Vector3 corners[8];
+	s.ComputeBoxColliderCorners(*blade, corners);
+	float minX = 1e9f, maxX = -1e9f, minZ = 1e9f, maxZ = -1e9f;
+	for (const Vector3& c : corners) {
+		minX = (std::min)(minX, c.x); maxX = (std::max)(maxX, c.x);
+		minZ = (std::min)(minZ, c.z); maxZ = (std::max)(maxZ, c.z);
+	}
+	CHECK_NEAR(maxX - minX, 4.0f, 1e-4f); // the long side follows the turn
+	CHECK_NEAR(maxZ - minZ, 1.0f, 1e-4f);
+	CHECK_NEAR(corners[4].x, 2.0f, 1e-4f);  // local +z end (bit 2) went to +x: same turn as the mesh (forward = (sin, cos))
+
+	// Physics agrees with the drawing: a ray 1.5 to the side of the centre hits the turned box, not the unturned one
+	ScriptRaycastHit hit{};
+	CHECK(api.raycast(&s, { 1.5f, 70.0f, -5.0f }, { 0.0f, 0.0f, 1.0f }, 10.0f, LayerBit(LAYER_ENEMY), 0, &hit));
+	CHECK(!api.raycast(&s, { -5.0f, 70.0f, 1.5f }, { 1.0f, 0.0f, 0.0f }, 10.0f, LayerBit(LAYER_ENEMY), 0, &hit));
+}
+
 TEST_CASE(ScriptAPI, RaycastOverlapAndTagQueries)
 {
 	EngineAPI& api = A::Api(s);

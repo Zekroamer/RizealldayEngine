@@ -555,15 +555,9 @@ void EditorSuite::DrawColliderWireframes(const ImVec2& vpPos, const ImVec2& vpSi
 
 		// 1. Box Collider wireframe
 		if (obj.hasBoxCollider && obj.boxColliderEnabled) {
-			Vector3 minP{}, maxP{};
-			ComputeBoxColliderBounds(obj, true, minP, maxP);
-
-			Vector3 corners[8] = {
-				{ minP.x, minP.y, minP.z }, { maxP.x, minP.y, minP.z },
-				{ maxP.x, maxP.y, minP.z }, { minP.x, maxP.y, minP.z },
-				{ minP.x, minP.y, maxP.z }, { maxP.x, minP.y, maxP.z },
-				{ maxP.x, maxP.y, maxP.z }, { minP.x, maxP.y, maxP.z }
-			};
+			// The box physics uses, turned with the object (the axis-aligned bounds ignore rotation)
+			Vector3 corners[8];
+			ComputeBoxColliderCorners(obj, corners);
 
 			ImVec2 sc[8]; float sd[8]; bool allOk = true;
 			for (int i = 0; i < 8; ++i) {
@@ -571,9 +565,10 @@ void EditorSuite::DrawColliderWireframes(const ImVec2& vpPos, const ImVec2& vpSi
 			}
 
 			if (allOk) {
+				// Corner i: bit 0 = +x, bit 1 = +y, bit 2 = +z; an edge joins corners that differ in one bit
 				int edges[12][2] = {
-					{0,1},{1,2},{2,3},{3,0},
-					{4,5},{5,6},{6,7},{7,4},
+					{0,1},{2,3},{4,5},{6,7},
+					{0,2},{1,3},{4,6},{5,7},
 					{0,4},{1,5},{2,6},{3,7}
 				};
 				for (int e = 0; e < 12; ++e) {

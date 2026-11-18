@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [2.13.2] — 2026-11-18
+
+### Perbaikan
+- **Kotak Box Collider di Scene view kini ikut berputar bersama objek.** Sebelumnya kotak hijau selalu digambar lurus searah sumbu dunia, walaupun objeknya berputar. Collision di physics sudah memakai kotak yang berputar sejak awal, jadi yang salah hanya gambarnya.
+
 ## [2.13.1] — 2026-11-16
 
 ### Perbaikan

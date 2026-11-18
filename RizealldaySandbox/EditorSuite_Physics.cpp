@@ -26,6 +26,24 @@ void EditorSuite::ComputeBoxColliderBounds(const GameObject& o, bool useAbsSize,
 	outMax = { center.x + half.x, center.y + half.y, center.z + half.z };
 }
 
+void EditorSuite::ComputeBoxColliderCorners(const GameObject& o, Vector3 outCorners[8]) const
+{
+	Vector3 wPos{};
+	Quaternion wRot = Quaternion::Identity();
+	Vector3 wScale{};
+	GetWorldTRS(o, wPos, wRot, wScale);
+	// Same shape as BuildPhysicsBody: offset in the body's space (scaled for children), half extents from size x scale
+	const Vector3 center = (o.parentId == -1) ? o.boxCenter
+		: Vector3{ o.boxCenter.x * wScale.x, o.boxCenter.y * wScale.y, o.boxCenter.z * wScale.z };
+	const Vector3 half = { std::abs(o.boxSize.x * wScale.x) * 0.5f, std::abs(o.boxSize.y * wScale.y) * 0.5f, std::abs(o.boxSize.z * wScale.z) * 0.5f };
+	const Matrix4x4 rotation = wRot.ToRotationMatrix4x4();
+	for (int i = 0; i < 8; ++i) {
+		const Vector3 local = { center.x + ((i & 1) ? half.x : -half.x), center.y + ((i & 2) ? half.y : -half.y), center.z + ((i & 4) ? half.z : -half.z) };
+		const Vector3 turned = TransformUtil::TransformDirection(local, rotation);
+		outCorners[i] = { wPos.x + turned.x, wPos.y + turned.y, wPos.z + turned.z };
+	}
+}
+
 void EditorSuite::ComputeSphereColliderWorld(const GameObject& o, Vector3& outCenter, float& outRadius) const
 {
 	Vector3 wPos{};

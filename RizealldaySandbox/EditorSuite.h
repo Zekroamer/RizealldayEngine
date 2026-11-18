@@ -569,6 +569,9 @@ public:
 	void DrawAnimatorSidePanel(AnimatorController& c, AnimatorComponent* liveAnimator, GameObject* liveObject);
 	// World-space collider shapes shared by physics and script queries
 	void ComputeBoxColliderBounds(const GameObject& obj, bool useAbsSize, Vector3& outMin, Vector3& outMax) const;
+	/// The 8 world corners of the box collider as physics sees it (rotated with the object; same layout as BuildPhysicsBody).
+	/// Order: bit 0 = +x, bit 1 = +y, bit 2 = +z of the box's own axes.
+	void ComputeBoxColliderCorners(const GameObject& obj, Vector3 outCorners[8]) const;
 	void ComputeSphereColliderWorld(const GameObject& obj, Vector3& outCenter, float& outRadius) const;
 	bool ComputeCapsuleColliderWorld(const GameObject& obj, Vector3& outCenter, float& outRadius, float& outHalfHeight) const;
 	Vector3 GetWorldPositionOf(const GameObject& obj) const;
