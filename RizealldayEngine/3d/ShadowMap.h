@@ -2,6 +2,7 @@
 #include <d3d12.h>
 #include <wrl.h>
 #include <cstdint>
+#include <dxcapi.h>
 #include "math/Matrix4x4.h"
 #include "math/Vector3.h"
 
@@ -34,6 +35,9 @@ public:
 	ID3D12PipelineState* GetPipelineState() const { return pipelineState_.Get(); }
 	ID3D12PipelineState* GetInstancedPipelineState() const { return instancedPipelineState_.Get(); }
 	ID3D12RootSignature* GetRootSignature() const { return rootSignature_.Get(); }
+	/// A caster PSO with this vertex shader and a pixel shader that clips (Mesh-domain graphs that cut holes);
+	/// same depth bias, format and input layout as the plain one
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreateCasterPso(IDxcBlob* vs, IDxcBlob* ps) const;
 
 	D3D12_CPU_DESCRIPTOR_HANDLE GetDsvCPUHandle() const { return dsvHandle_; }
 	D3D12_GPU_DESCRIPTOR_HANDLE GetSrvGPUHandle() const { return srvGpuHandle_; }
@@ -50,6 +54,8 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> pipelineState_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> instancedPipelineState_;
+	D3D12_INPUT_ELEMENT_DESC inputElements_[5] = {};
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC casterDesc_{}; // the plain caster's description (InputLayout points at inputElements_)
 
 	D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle_{};
 	D3D12_CPU_DESCRIPTOR_HANDLE srvCpuHandle_{};

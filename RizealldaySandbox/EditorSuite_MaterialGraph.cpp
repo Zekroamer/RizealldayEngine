@@ -1,5 +1,6 @@
 ﻿#include "EditorSuiteInternal.h"
 #include "GraphEditorModel.h"
+#include "GraphDomain.h"
 #include <fstream>
 #include <sstream>
 
@@ -28,20 +29,34 @@ namespace {
 		if (!EditorSuiteDetail::WriteFileAtomic(dir / fs::path(file), graph.ToJson())) return {};
 		return "Assets/Effects/" + file;
 	}
+
+#ifdef USE_IMGUI
+	/// The one widget for a Graph parameter's value: a number, a vector or an HDR colour, by the parameter's type
+	bool DrawGraphParameterValue(const char* label, PinType type, Vector4& v)
+	{
+		if (type == PinType::Float) return ImGui::DragFloat(label, &v.x, 0.01f);
+		if (type == PinType::Float3) return ImGui::DragFloat3(label, &v.x, 0.01f);
+		return ImGui::ColorEdit4(label, &v.x, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+	}
+#endif
+}
+
+std::string EditorSuite::CreateGraphFile(GraphKind kind, const std::string& name, const std::string& templateName)
+{
+	const GraphDomainInfo& domain = GraphDomainFor(kind);
+	const std::string path = WriteNewGraphFile(currentProjectRoot_, name, domain.newFileName, domain.extension, domain.makeTemplate(templateName));
+	if (!path.empty()) AssetDb().Refresh();
+	return path;
 }
 
 std::string EditorSuite::CreateEffectMaterial(const std::string& name, const std::string& templateName)
 {
-	const std::string path = WriteNewGraphFile(currentProjectRoot_, name, "New Material", ".vfxmat.json", MakeMaterialTemplate(templateName));
-	if (!path.empty()) AssetDb().Refresh();
-	return path;
+	return CreateGraphFile(GraphKind::Material, name, templateName);
 }
 
 std::string EditorSuite::CreateParticleGraph(const std::string& name, const std::string& templateName)
 {
-	const std::string path = WriteNewGraphFile(currentProjectRoot_, name, "New Particle Graph", ".vfxparticle.json", MakeParticleTemplate(templateName));
-	if (!path.empty()) AssetDb().Refresh();
-	return path;
+	return CreateGraphFile(GraphKind::Particle, name, templateName);
 }
 
 void EditorSuite::DrawParticleGraphRows(GameObject& obj, GpuParticlesComponent& p)
@@ -65,9 +80,7 @@ void EditorSuite::DrawParticleGraphRows(GameObject& obj, GpuParticlesComponent& 
 				Vector4 v = hasOwn ? own->second : parameter.value;
 				bool changed = false;
 				const std::string label = parameter.name + "##param";
-				if (parameter.type == PinType::Float) changed = ImGui::DragFloat(label.c_str(), &v.x, 0.01f);
-				else if (parameter.type == PinType::Float3) changed = ImGui::DragFloat3(label.c_str(), &v.x, 0.01f);
-				else changed = ImGui::ColorEdit4(label.c_str(), &v.x, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+				changed = DrawGraphParameterValue(label.c_str(), parameter.type, v);
 				ImGui::SetItemTooltip("%s", Tr("A parameter of the particle graph. Scripts: SetEffectParameter(name, value)."));
 				const bool editDone = ImGui::IsItemDeactivatedAfterEdit();
 				bool reset = false;
@@ -145,14 +158,13 @@ bool EditorSuite::SaveMaterialGraph()
 	materialSaveFailed_ = false;
 	materialEditor_.MarkSaved();
 	// Rebuild now instead of at the next twice-a-second check: the Scene view follows the edit at once
-	const bool particle = materialEditor_.graph.kind == GraphKind::Particle;
-	auto& cache = particle ? particleGraphs_ : effectMaterials_;
+	const GraphKind kind = materialEditor_.graph.kind;
+	auto& cache = graphCaches_[static_cast<size_t>(kind)];
 	if (auto it = cache.find(materialEditorPath_); it != cache.end()) {
 		it->second.loaded = false;
 		it->second.lastCheck = -1.0;
 	}
-	if (particle) GetParticleGraph(materialEditorPath_);
-	else GetEffectMaterial(materialEditorPath_);
+	GetGraph(kind, materialEditorPath_);
 	return true;
 }
 
@@ -165,12 +177,31 @@ void EditorSuite::FlushMaterialGraph()
 	if (materialEditor_.dirty) SaveMaterialGraph();
 }
 
+bool EditorSuite::AssignMeshGraph(uint32_t objectId, const std::string& assetPath)
+{
+	GameObject* obj = FindGameObjectById(objectId, false);
+	const GraphDomainInfo* domain = GraphDomainForFile(assetPath);
+	if (!obj || !obj->hasMesh || !domain || domain->kind != GraphKind::Mesh) return false; // a mesh graph is the surface of a 3D object
+	if (!obj->components.Has(kMeshMaterialComponent)) AddComponentByName(*obj, kMeshMaterialComponent);
+	obj = FindGameObjectById(objectId, false);
+	auto* meshMaterial = obj ? obj->components.Get<MeshMaterialComponent>(kMeshMaterialComponent) : nullptr;
+	if (!meshMaterial) return false;
+	strncpy_s(meshMaterial->graph, assetPath.c_str(), _TRUNCATE);
+	isSceneDirty_ = true;
+	PushUndoSnapshot();
+	return true;
+}
+
 bool EditorSuite::AssignMaterialToSelection(const std::string& assetPath)
 {
 	GameObject* obj = (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) ? &gameObjects_[selectedObjectIndex_] : nullptr;
 	auto* p = obj ? obj->components.Get<GpuParticlesComponent>(kGpuParticlesComponent) : nullptr;
 	auto* trail = obj ? obj->components.Get<TrailComponent>(kTrailComponent) : nullptr;
-	if (assetPath.ends_with(".vfxparticle.json")) {
+	const GraphDomainInfo* domain = GraphDomainForFile(assetPath);
+	if (!domain) return false;
+	if (domain->kind == GraphKind::Mesh) {
+		return obj && AssignMeshGraph(obj->id, assetPath);
+	} else if (domain->kind == GraphKind::Particle) {
 		if (!p) return false; // only GPU Particles run particle graphs
 		strncpy_s(p->graph, assetPath.c_str(), _TRUNCATE);
 		p->parameters[0] = '\0'; // values of another graph's parameters mean nothing here
@@ -254,9 +285,9 @@ namespace {
 	}
 
 	/// One-line summary of a value for the node body ("0.50", "Particle UV")
-	std::string ValueText(const GraphNode& node, const PinDef& pin)
+	std::string ValueText(const GraphNode& node, const PinDef& pin, uint32_t domain)
 	{
-		if (!pin.defaultExpr.empty()) return Tr(pin.defaultLabel.c_str());
+		if (!PinDefaultExpr(pin, domain).empty()) return Tr(PinDefaultLabel(pin, domain).c_str());
 		const auto it = node.values.find(pin.name);
 		const Vector4 v = it != node.values.end() ? it->second : pin.defaultValue;
 		switch (pin.type) {
@@ -436,9 +467,7 @@ void EditorSuite::DrawGraphParametersPanel()
 		ImGui::SameLine();
 		if (ImGui::SmallButton("x")) removeName = p.name;
 		ImGui::SetItemTooltip("%s", Tr("Remove this parameter"));
-		if (p.type == PinType::Float) edited |= ImGui::DragFloat(TrId("Default"), &p.value.x, 0.01f);
-		else if (p.type == PinType::Float3) edited |= ImGui::DragFloat3(TrId("Default"), &p.value.x, 0.01f);
-		else edited |= ImGui::ColorEdit4(TrId("Default"), &p.value.x, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+		edited |= DrawGraphParameterValue(TrId("Default"), p.type, p.value);
 		finished |= ImGui::IsItemDeactivatedAfterEdit();
 		ImGui::PopID();
 	}
@@ -461,57 +490,53 @@ void EditorSuite::DrawMaterialGraphWindow()
 	const ImGuiViewport* viewport = ImGui::GetMainViewport();
 	ImGui::SetNextWindowSize(ImVec2((std::min)(1500.0f, viewport->WorkSize.x * 0.85f), (std::min)(820.0f, viewport->WorkSize.y * 0.8f)), ImGuiCond_FirstUseEver);
 	ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + viewport->WorkSize.y * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
-	const bool particleGraph = !materialEditorPath_.empty() && materialEditor_.graph.kind == GraphKind::Particle;
+	const GraphDomainInfo& graphDomain = GraphDomainFor(materialEditor_.graph.kind);
+	const bool particleGraph = !materialEditorPath_.empty() && graphDomain.kind == GraphKind::Particle;
 	// One window, stable ID; the title says what is open (nothing open = the menu's name)
-	const char* title = materialEditorPath_.empty() ? Tr("Effect Graph") : particleGraph ? Tr("Particle Graph") : Tr("Material Graph");
+	const char* title = materialEditorPath_.empty() ? Tr("Effect Graph") : Tr(graphDomain.title);
 	const std::string windowTitle = std::string(title) + "###Material Graph";
 	if (!ImGui::Begin(windowTitle.c_str(), &showMaterialGraph_)) {
 		ImGui::End();
 		return;
 	}
-	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) shortcutWindowFocusedNow_ = true;
+	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+		shortcutWindowFocusedNow_ = true;
+		previewLastUsed_ = PreviewClaimant::GraphWindow;
+	}
 	const NodeLibrary& lib = NodeLibrary::Effects();
 	GraphEditorModel& m = materialEditor_;
-	const uint32_t domain = particleGraph ? (kDomainParticleSpawn | kDomainParticleUpdate) : kDomainMaterial;
+	const uint32_t domain = graphDomain.NodeDomains();
 	GameObject* selectedObj = (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) ? &gameObjects_[selectedObjectIndex_] : nullptr;
 	auto* selectedParticles = selectedObj ? selectedObj->components.Get<GpuParticlesComponent>(kGpuParticlesComponent) : nullptr;
 	auto* selectedTrail = selectedObj ? selectedObj->components.Get<TrailComponent>(kTrailComponent) : nullptr;
 	const char* selectedMaterial = selectedParticles ? selectedParticles->material : selectedTrail ? selectedTrail->material : nullptr;
 
-	// Nothing open: start from a template, or open one of the project's materials
+	// Nothing open: start from a template of any graph domain, or open one of the project's graphs
 	if (materialEditorPath_.empty()) {
-		ImGui::TextWrapped("%s", Tr("A material decides the colour and opacity of every pixel of a particle. Start from a template or open one."));
-		ImGui::Spacing();
-		static char newName[64] = "New Material";
 		ImGui::SetNextItemWidth(220.0f);
-		ImGui::InputText(TrId("Name"), newName, sizeof(newName));
-		for (const char* t : kMaterialTemplates) {
-			if (ImGui::Button(Tr(t), ImVec2(160.0f, 0.0f))) {
-				const std::string path = CreateEffectMaterial(newName, t);
-				if (!path.empty() && OpenMaterialGraph(path) && selectedMaterial) AssignMaterialToSelection(path);
+		ImGui::InputTextWithHint(TrId("Name"), Tr("(the template's name)"), materialNewName_, sizeof(materialNewName_));
+		for (const GraphDomainInfo& d : GraphDomains()) {
+			ImGui::SeparatorText(Tr(d.title));
+			ImGui::TextWrapped("%s", Tr(d.description));
+			for (const char* t : d.templates) {
+				if (ImGui::Button(std::format("{}##New{}", Tr(t), d.extension).c_str(), ImVec2(160.0f, 0.0f))) {
+					const std::string path = CreateGraphFile(d.kind, materialNewName_[0] != '\0' ? std::string(materialNewName_) : std::string(t), t);
+					const bool fits = d.kind == GraphKind::Mesh ? (selectedObj && selectedObj->hasMesh)
+						: d.kind == GraphKind::Particle ? selectedParticles != nullptr : selectedMaterial != nullptr;
+					if (!path.empty() && OpenMaterialGraph(path) && fits) AssignMaterialToSelection(path);
+				}
+				ImGui::SameLine();
 			}
-			ImGui::SameLine();
+			ImGui::NewLine();
 		}
-		ImGui::NewLine();
-		if (selectedMaterial) ImGui::TextDisabled("%s", Tr("The new material is given to the selected GPU Particles."));
-		ImGui::Spacing();
-		ImGui::TextWrapped("%s", Tr("A particle graph decides how particles start and move: where they appear, forces, size and colour over their life."));
-		for (const char* t : kParticleTemplates) {
-			if (ImGui::Button(std::format("{}##NewParticleGraph", Tr(t)).c_str(), ImVec2(160.0f, 0.0f))) {
-				const std::string name = std::string_view(newName) == "New Material" ? std::string("New Particle Graph") : std::string(newName);
-				const std::string path = CreateParticleGraph(name, t);
-				if (!path.empty() && OpenMaterialGraph(path) && selectedParticles) AssignMaterialToSelection(path);
-			}
-			ImGui::SameLine();
-		}
-		ImGui::NewLine();
+		if (selectedMaterial) ImGui::TextDisabled("%s", Tr("A new graph is given to the selected GPU Particles."));
 		ImGui::SeparatorText(Tr("Graphs in this project"));
-		namespace fs = std::filesystem;
-		std::error_code ec;
-		for (fs::recursive_directory_iterator it(currentProjectRoot_ / "Assets", ec), end; !ec && it != end; it.increment(ec)) {
-			const std::string fileName = it->path().filename().string();
-			if (!fileName.ends_with(".vfxmat.json") && !fileName.ends_with(".vfxparticle.json")) continue;
-			const std::string path = "Assets/" + fs::relative(it->path(), currentProjectRoot_ / "Assets", ec).generic_string();
+		std::vector<std::string> graphFiles; // from the asset database: no folder walk every frame
+		for (const std::string& guid : AssetDb().AllGuids()) {
+			if (std::string path = AssetDb().PathForGuid(guid); GraphDomainForFile(path)) graphFiles.push_back(std::move(path));
+		}
+		std::sort(graphFiles.begin(), graphFiles.end());
+		for (const std::string& path : graphFiles) {
 			if (ImGui::Selectable(path.c_str())) OpenMaterialGraph(path);
 		}
 		ImGui::End();
@@ -521,24 +546,14 @@ void EditorSuite::DrawMaterialGraphWindow()
 	// Live problems: the generator's (with the node they belong to) and the GPU compiler's
 	if (materialCodeRevision_ != m.Revision()) {
 		materialCodeRevision_ = m.Revision();
-		if (particleGraph) {
-			// Both stages; Update is optional, as at runtime
-			materialCode_ = GenerateGraphCode(m.graph, lib, kDomainParticleSpawn);
-			if (std::any_of(m.graph.nodes.begin(), m.graph.nodes.end(), [](const GraphNode& n) { return n.type == "Update Output"; })) {
-				const GeneratedGraphCode update = GenerateGraphCode(m.graph, lib, kDomainParticleUpdate);
-				for (const GraphError& e : update.errors) {
-					const bool seen = std::any_of(materialCode_.errors.begin(), materialCode_.errors.end(), [&](const GraphError& o) { return o.nodeId == e.nodeId && o.message == e.message; });
-					if (!seen) materialCode_.errors.push_back(e);
-				}
-				materialCode_.ok = materialCode_.errors.empty();
-			}
-		} else {
-			materialCode_ = GenerateGraphCode(m.graph, lib, kDomainMaterial);
-		}
+		// Every stage of the domain, the optional ones only when their output node is there (as at runtime)
+		const GraphStagesCode stages = GenerateGraphStages(m.graph, lib);
+		materialCode_ = GeneratedGraphCode{ stages.ok };
+		materialCode_.errors = stages.errors;
 	}
 	std::vector<GraphError> problems = materialCode_.errors;
 	if (materialCode_.ok && !m.dirty) {
-		const EffectMaterialEntry* entry = particleGraph ? GetParticleGraph(materialEditorPath_) : GetEffectMaterial(materialEditorPath_);
+		const EffectMaterialEntry* entry = GetGraph(graphDomain.kind, materialEditorPath_);
 		if (entry && !entry->ok) problems = entry->errors;
 	}
 	const auto errorsOf = [&](uint32_t id) {
@@ -576,13 +591,9 @@ void EditorSuite::DrawMaterialGraphWindow()
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(170.0f);
 	if (ImGui::BeginCombo(TrId("##MaterialTemplate"), Tr("Start from template..."))) {
-		const auto templates = particleGraph ? std::vector<const char*>(std::begin(kParticleTemplates), std::end(kParticleTemplates))
-			: std::vector<const char*>(std::begin(kMaterialTemplates), std::end(kMaterialTemplates));
-		for (const char* t : templates) {
+		for (const char* t : graphDomain.templates) {
 			if (ImGui::Selectable(Tr(t))) {
-				m.graph = particleGraph ? MakeParticleTemplate(t) : MakeMaterialTemplate(t);
-				m.selection.clear();
-				m.Commit();
+				m.ReplaceWithTemplate(graphDomain.makeTemplate(t));
 				materialGraphFit_ = true;
 			}
 		}
@@ -740,6 +751,25 @@ void EditorSuite::DrawMaterialGraphWindow()
 		const PinHit* b = findPin(l.toNode, l.toPin, false);
 		if (a && b) bezier(a->pos, b->pos, PinColor(a->type), 2.5f * zoom);
 	}
+	// The link under the mouse: sampled along the same curve the links are drawn with
+	const auto linkAt = [&](ImVec2 p) -> const GraphLink* {
+		constexpr int kSamples = 48;
+		const float reach = (std::max)(6.0f * zoom, 5.0f);
+		for (const GraphLink& l : m.graph.links) {
+			const PinHit* a = findPin(l.fromNode, l.fromPin, true);
+			const PinHit* b = findPin(l.toNode, l.toPin, false);
+			if (!a || !b) continue;
+			const float d = (std::max)(std::abs(b->pos.x - a->pos.x) * 0.5f, 40.0f * zoom);
+			const ImVec2 c1(a->pos.x + d, a->pos.y), c2(b->pos.x - d, b->pos.y);
+			for (int i = 0; i <= kSamples; ++i) {
+				const float s = static_cast<float>(i) / kSamples, u = 1.0f - s;
+				const float x = u * u * u * a->pos.x + 3.0f * u * u * s * c1.x + 3.0f * u * s * s * c2.x + s * s * s * b->pos.x;
+				const float y = u * u * u * a->pos.y + 3.0f * u * u * s * c1.y + 3.0f * u * s * s * c2.y + s * s * s * b->pos.y;
+				if ((x - p.x) * (x - p.x) + (y - p.y) * (y - p.y) <= reach * reach) return &l;
+			}
+		}
+		return nullptr;
+	};
 
 	// Nodes
 	const PinHit* hoveredPin = hovered ? pinAt(io.MousePos) : nullptr;
@@ -768,7 +798,7 @@ void EditorSuite::DrawMaterialGraphWindow()
 			if (linked) dl->AddCircleFilled(at, 5.0f * zoom, PinColor(pin.type));
 			else dl->AddCircle(at, 5.0f * zoom, PinColor(pin.type), 0, 1.5f * zoom);
 			std::string label = Tr(pin.name.c_str());
-			if (!linked && !isOutput) label += "  " + ValueText(n, pin);
+			if (!linked && !isOutput) label += "  " + ValueText(n, pin, domain);
 			else if (!linked) label += "  (" + std::string(Tr(pin.defaultLabel.c_str())) + ")";
 			dl->AddText(font, fontSize * 0.92f, ImVec2(at.x + 10.0f * zoom, at.y - fontSize * 0.5f), linked ? IM_COL32(230, 230, 230, 255) : IM_COL32(150, 150, 160, 255), label.c_str());
 		}
@@ -913,10 +943,20 @@ void EditorSuite::DrawMaterialGraphWindow()
 			if (materialNodeMoved_) m.Commit();
 		}
 	}
+	const GraphLink* hoveredLink = (hovered && !hoveredPin && hoveredNode == 0 && !materialLink_.active && !materialNodeDrag_) ? linkAt(io.MousePos) : nullptr;
+	if (hoveredLink) {
+		const PinHit* a = findPin(hoveredLink->fromNode, hoveredLink->fromPin, true);
+		const PinHit* b = findPin(hoveredLink->toNode, hoveredLink->toPin, false);
+		if (a && b) bezier(a->pos, b->pos, IM_COL32(255, 255, 255, 200), 4.0f * zoom);
+	}
 	if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
 		if (hoveredNode != 0) {
 			if (std::find(m.selection.begin(), m.selection.end(), hoveredNode) == m.selection.end()) m.selection = { hoveredNode };
 			ImGui::OpenPopup("##MatNodeMenu");
+		} else if (hoveredLink) {
+			materialMenuLinkNode_ = hoveredLink->toNode;
+			materialMenuLinkPin_ = hoveredLink->toPin;
+			ImGui::OpenPopup("##MatLinkMenu");
 		} else {
 			materialPendingLink_ = {};
 			openAddMenu(io.MousePos);
@@ -943,6 +983,8 @@ void EditorSuite::DrawMaterialGraphWindow()
 	} else if (hoveredNode != 0 && !materialNodeDrag_ && !materialLink_.active) {
 		const std::string errs = errorsOf(hoveredNode);
 		if (!errs.empty()) ImGui::SetTooltip("%s", errs.c_str());
+	} else if (hoveredLink) {
+		ImGui::SetTooltip("%s", Tr("Right-click to remove this link."));
 	}
 
 	// Keys (window focused, not typing)
@@ -956,10 +998,20 @@ void EditorSuite::DrawMaterialGraphWindow()
 	if (m.graph.nodes.size() <= 1) {
 		dl->AddText(ImVec2(origin.x + 16.0f, canvasMax.y - 28.0f), IM_COL32(170, 170, 180, 255),
 			Tr("Right-click to add a node, or drag one from the list on the left."));
+	} else {
+		dl->AddText(ImVec2(origin.x + 12.0f, canvasMax.y - 24.0f), IM_COL32(120, 120, 130, 255),
+			Tr("Right-click: add a node or remove a link. Middle drag or Alt + drag: move. Wheel: zoom. F: show all."));
+	}
+	if (ImGui::GetTime() < materialCanvasNoticeUntil_) {
+		dl->AddText(ImVec2(origin.x + 12.0f, origin.y + 10.0f), IM_COL32(255, 120, 110, 255), materialCanvasNotice_.c_str());
 	}
 	dl->PopClipRect();
 
 	// Node menu
+	if (ImGui::BeginPopup("##MatLinkMenu")) {
+		if (ImGui::MenuItem(TrId("Remove Link"))) m.Disconnect(materialMenuLinkNode_, materialMenuLinkPin_);
+		ImGui::EndPopup();
+	}
 	if (ImGui::BeginPopup("##MatNodeMenu")) {
 		if (ImGui::MenuItem(TrId("Duplicate"), "Ctrl+D")) m.Duplicate();
 		if (ImGui::MenuItem(TrId("Delete"), "Del", false, !(m.selection.size() == 1 && m.IsOutputNode(m.selection.front())))) m.DeleteSelection();
@@ -997,6 +1049,8 @@ void EditorSuite::DrawMaterialGraphWindow()
 				std::string why;
 				if (m.AddNodeConnected(picked->type, materialAddAt_.x, materialAddAt_.y - 10.0f, materialPendingLink_.node, materialPendingLink_.pin, materialPendingLink_.fromOutput, &why) == 0) {
 					LogMessage("[Material] " + why, 1);
+					materialCanvasNotice_ = why; // also on the canvas: the Console may be closed
+					materialCanvasNoticeUntil_ = ImGui::GetTime() + 5.0;
 				}
 			} else {
 				m.AddNode(picked->type, materialAddAt_.x, materialAddAt_.y - 10.0f);
@@ -1014,12 +1068,24 @@ void EditorSuite::DrawMaterialGraphWindow()
 	// ---- Details ----
 	ImGui::BeginChild("##MatDetails", ImVec2(detailsW, avail.y), true);
 	// Live preview of the material on a few particles
+	if (graphDomain.kind == GraphKind::Mesh) {
+		static const char* const kShapes[] = { "Sphere", "Cube", "Selected Object" };
+		ImGui::SetNextItemWidth(160.0f);
+		if (ImGui::BeginCombo(TrId("Preview Shape"), Tr(kShapes[std::clamp(meshPreviewShape_, 0, 2)]))) {
+			for (int i = 0; i < 3; ++i) {
+				if (ImGui::Selectable(Tr(kShapes[i]), meshPreviewShape_ == i)) meshPreviewShape_ = i;
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetItemTooltip("%s", Tr("What the preview shows the graph on. Selected Object = the model of the object selected in the scene."));
+	}
 	if (MaterialPreviewActive()) {
-		const float side = (std::min)(ImGui::GetContentRegionAvail().x, 220.0f);
-		ImGui::Image(ImTextureRef((ImTextureID)modelPreviewRT_.GetSrvGPUHandle().ptr), ImVec2(side, side));
-		ImGui::SetItemTooltip("%s", particleGraph ? Tr("Preview: this particle graph with its parameters at their defaults") : Tr("Preview: this material on a few particles (white, fading out)"));
+		const char* what = graphDomain.kind == GraphKind::Mesh ? Tr("Preview: this mesh graph, lit by a light from the camera's side")
+			: particleGraph ? Tr("Preview: this particle graph with its parameters at their defaults") : Tr("Preview: this material on a few particles (white, fading out)");
+		const std::string tip = std::string(what) + "\n" + Tr("Drag to turn around it, mouse wheel to move closer.");
+		DrawOrbitPreviewImage("##MaterialPreviewPanel", (std::min)(ImGui::GetContentRegionAvail().x, 220.0f), materialPreviewView_, tip.c_str());
 	} else {
-		ImGui::TextDisabled("%s", Tr("Preview is paused while a 3D model preview is open in the Project panel."));
+		ImGui::TextDisabled("%s", Tr(PreviewPausedReason(PreviewOwner())));
 	}
 	GraphNode* node = m.selection.size() == 1 ? m.graph.FindMutable(m.selection.front()) : nullptr;
 	const NodeDef* def = node ? lib.Find(node->type) : nullptr;
@@ -1078,7 +1144,7 @@ void EditorSuite::DrawMaterialGraphWindow()
 		if (!def->params.empty()) ImGui::SeparatorText(Tr("Settings"));
 		for (const ParamDef& param : def->params) {
 			ImGui::PushID(param.name.c_str());
-			Vector4& v = node->values[param.name];
+			Vector4& v = node->values.try_emplace(param.name, param.defaultValue).first->second; // a file without the key shows the default, like the generated code
 			const char* label = Tr(param.name.c_str());
 			switch (param.kind) {
 			case ParamKind::Float: track(ImGui::DragFloat(label, &v.x, 0.01f)); break;
@@ -1157,11 +1223,11 @@ void EditorSuite::DrawMaterialGraphWindow()
 			anyFree = true;
 			ImGui::PushID(pin.name.c_str());
 			const char* label = Tr(pin.name.c_str());
-			if (!pin.defaultExpr.empty()) {
-				ImGui::TextUnformatted(std::format("{}: {}", label, Tr(pin.defaultLabel.c_str())).c_str());
+			if (!PinDefaultExpr(pin, domain).empty()) {
+				ImGui::TextUnformatted(std::format("{}: {}", label, Tr(PinDefaultLabel(pin, domain).c_str())).c_str());
 				ImGui::SetItemTooltip("%s", Tr("Connect a node to this input to change it."));
 			} else {
-				Vector4& v = node->values[pin.name];
+				Vector4& v = node->values.try_emplace(pin.name, pin.defaultValue).first->second;
 				switch (pin.type) {
 				case PinType::Float2: track(ImGui::DragFloat2(label, &v.x, 0.01f)); break;
 				case PinType::Float3: track(ImGui::DragFloat3(label, &v.x, 0.01f)); break;

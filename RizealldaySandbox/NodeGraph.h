@@ -6,9 +6,10 @@
 #include <string>
 #include <vector>
 
-// Node graphs of the effect system (pure: no GPU, no editor). One model for two kinds of graph:
+// Node graphs of the effect system (pure: no GPU, no editor). One model for three kinds of graph:
 //   * Material graphs  -> the pixel shader of particles and trails (colour and opacity of every pixel)
 //   * Particle graphs  -> the compute shader of an emitter (what new particles start with, how they move)
+//   * Mesh graphs      -> the surface of a 3D object (Mesh-domain Material Graph, lit by the engine)
 // A graph is nodes + links between their pins; GenerateGraphCode turns the part that reaches the output node
 // into HLSL statements. NodeLibrary::Effects() holds the node types (GraphNodes.cpp).
 
@@ -19,12 +20,15 @@ const char* HlslTypeName(PinType type);
 /// A Float spreads over every channel, a wider value gives its first channels; nothing else converts
 bool CanConvert(PinType from, PinType to);
 
-enum class GraphKind : uint8_t { Material, Particle };
+enum class GraphKind : uint8_t { Material, Particle, Mesh };
 /// Where a node may be used (NodeDef::domains)
 inline constexpr uint32_t kDomainMaterial = 1u;
 inline constexpr uint32_t kDomainParticleSpawn = 2u;
 inline constexpr uint32_t kDomainParticleUpdate = 4u;
-inline constexpr uint32_t kDomainAll = kDomainMaterial | kDomainParticleSpawn | kDomainParticleUpdate;
+inline constexpr uint32_t kDomainMesh = 8u; // the surface of a 3D object (pixel stage)
+inline constexpr uint32_t kDomainAll = kDomainMaterial | kDomainParticleSpawn | kDomainParticleUpdate | kDomainMesh;
+/// Particles and trails only: nodes that read what a particle knows
+inline constexpr uint32_t kDomainEffects = kDomainMaterial | kDomainParticleSpawn | kDomainParticleUpdate;
 
 struct PinDef {
 	std::string name;
@@ -33,7 +37,12 @@ struct PinDef {
 	std::string tooltip;
 	std::string defaultExpr; // when set, an unconnected pin reads this HLSL instead of a value (e.g. "uv", "gTime")
 	std::string defaultLabel; // what the editor shows for it ("Particle UV")
+	std::string meshExpr;     // in a Mesh graph, read this instead of defaultExpr (empty = the same)
+	std::string meshLabel;
 };
+/// What an unconnected pin reads in `domain` (empty = its value) and what the editor calls it
+const std::string& PinDefaultExpr(const PinDef& pin, uint32_t domain);
+const std::string& PinDefaultLabel(const PinDef& pin, uint32_t domain);
 
 /// Curve / Gradient: keys over 0..1 (value.x of a Curve, rgba of a Gradient). Parameter: the name of one of the graph's parameters.
 enum class ParamKind : uint8_t { Float, Vector3, Color, Choice, Texture, Curve, Gradient, Parameter };
@@ -54,6 +63,16 @@ struct GraphNode {
 	std::map<std::string, Vector4> values; // parameters and the values of unconnected inputs, by name
 	std::map<std::string, std::string> texts; // texture paths etc.
 };
+
+/// Blend Mode of a Mesh Output node (the order of its choices)
+enum class MeshBlend : uint8_t { Opaque, Masked, AlphaBlend, Additive };
+MeshBlend MeshOutputBlend(const GraphNode& meshOutput);
+/// Masked: the graph cuts holes (its shadow and outline run it too)
+bool MeshOutputIsMasked(const GraphNode& meshOutput);
+/// Alpha Blend and Additive draw after the opaque objects without writing depth
+inline bool IsTranslucent(MeshBlend blend) { return blend == MeshBlend::AlphaBlend || blend == MeshBlend::Additive; }
+/// Translucent graphs: Shadow = Full (cast like a Masked object) or None
+bool MeshOutputCastsShadow(const GraphNode& meshOutput);
 
 /// One key of a Curve or Gradient parameter
 struct GraphKey {

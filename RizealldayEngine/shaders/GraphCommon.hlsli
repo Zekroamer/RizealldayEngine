@@ -1,4 +1,4 @@
-﻿// Helper functions used by the code that effect node graphs generate (RizealldaySandbox/GraphNodes.cpp)
+// Helper functions used by the code that effect node graphs generate (RizealldaySandbox/GraphNodes.cpp)
 
 float GraphHash21(float2 p)
 {
@@ -139,4 +139,12 @@ float3 GraphCurlNoise(float3 p)
     const float dBdx = GraphValueNoise3(p + o1 + dx) - GraphValueNoise3(p + o1 - dx);
     const float dAdy = GraphValueNoise3(p + dy) - GraphValueNoise3(p - dy);
     return float3(dCdy - dBdz, dAdz - dCdx, dBdx - dAdy) / (2.0f * e);
+}
+
+// Ordered (Bayer 4x4) dither threshold of a pixel, 1/32 .. 31/32: fades without blending (Dither Fade)
+float GraphDither4(float2 pixel)
+{
+    const uint2 p = uint2(pixel) % 4u;
+    const uint bayer[16] = { 0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u };
+    return (float(bayer[p.y * 4u + p.x]) + 0.5) / 16.0;
 }

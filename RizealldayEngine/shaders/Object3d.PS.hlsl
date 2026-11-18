@@ -73,7 +73,7 @@ cbuffer LightGroup : register(b1)
 struct CameraForGPU
 {
     float32_t3 worldPosition;
-    float32_t pad;
+    float32_t time; // Mesh-domain Material Graphs: Game time in Play, Wall clock in Edit
 };
 
 ConstantBuffer<CameraForGPU> gCamera : register(b2);
@@ -202,16 +202,10 @@ float32_t SpecularTerm(float32_t3 lightDir, float32_t3 N, float32_t3 toEye, floa
     return 0.0f;
 }
 
-// Tangent frame from screen-space derivatives: works for every mesh, skinned or not, without vertex tangents
-float32_t3 ApplyNormalMap(float32_t3 N, float32_t3 worldPos, float32_t2 uv)
+// Tangent frame from screen-space derivatives: works for every mesh, skinned or not, without vertex tangents.
+// `tilt` is the tangent-space x/y of the new normal, `z` its tangent-space z.
+float32_t3 TiltNormal(float32_t3 N, float32_t3 dp1, float32_t3 dp2, float32_t2 duv1, float32_t2 duv2, float32_t2 tilt, float32_t z)
 {
-    const float32_t3 dp1 = ddx(worldPos);
-    const float32_t3 dp2 = ddy(worldPos);
-    const float32_t2 duv1 = ddx(uv);
-    const float32_t2 duv2 = ddy(uv);
-    const float32_t2 sampled = gNormalMap.Sample(gSampler, uv).xy;
-    // 8-bit 128 is exactly flat, so meshes without a normal map are not bent at all
-    const float32_t2 tilt = (sampled * 255.0f - 128.0f) / 127.0f * gMaterial.normalStrength;
     if (tilt.x == 0.0f && tilt.y == 0.0f)
     {
         return N;
@@ -232,8 +226,30 @@ float32_t3 ApplyNormalMap(float32_t3 N, float32_t3 worldPos, float32_t2 uv)
         return N;
     }
     // Green points up in the image, and image up is -v
-    const float32_t z = sqrt(saturate(1.0f - dot(tilt, tilt)));
     return normalize(T / lenT * tilt.x - B / lenB * tilt.y + N * max(z, 0.001f));
+}
+
+float32_t3 ApplyNormalMap(float32_t3 N, float32_t3 worldPos, float32_t2 uv)
+{
+    const float32_t3 dp1 = ddx(worldPos);
+    const float32_t3 dp2 = ddy(worldPos);
+    const float32_t2 duv1 = ddx(uv);
+    const float32_t2 duv2 = ddy(uv);
+    const float32_t2 sampled = gNormalMap.Sample(gSampler, uv).xy;
+    // 8-bit 128 is exactly flat, so meshes without a normal map are not bent at all
+    const float32_t2 tilt = (sampled * 255.0f - 128.0f) / 127.0f * gMaterial.normalStrength;
+    return TiltNormal(N, dp1, dp2, duv1, duv2, tilt, sqrt(saturate(1.0f - dot(tilt, tilt))));
+}
+
+// A tangent-space normal from a Mesh-domain Material Graph ((0, 0, 1) = unchanged)
+float32_t3 ApplyTangentNormal(float32_t3 N, float32_t3 worldPos, float32_t2 uv, float32_t3 tangentNormal)
+{
+    const float32_t3 dp1 = ddx(worldPos);
+    const float32_t3 dp2 = ddy(worldPos);
+    const float32_t2 duv1 = ddx(uv);
+    const float32_t2 duv2 = ddy(uv);
+    const float32_t3 n = normalize(tangentNormal + float32_t3(0.0f, 0.0f, 1e-6f));
+    return TiltNormal(N, dp1, dp2, duv1, duv2, n.xy, n.z);
 }
 
 // Cook-Torrance GGX for one light. Lights are in the same units as the older models: a white Lambert surface
@@ -269,6 +285,23 @@ float32_t3 EnvironmentBrdf(float32_t3 F0, float32_t roughness, float32_t NdotV)
     return F0 * ab.x + ab.y;
 }
 
+#ifdef RIZE_MESH_GRAPH
+// A Mesh-domain Material Graph (Surface graph): the editor puts the generated function after this file
+struct MeshSurface
+{
+    float32_t3 baseColor;
+    float32_t alpha;
+    float32_t3 normal;    // tangent space, (0, 0, 1) = the mesh's own normal
+    float32_t roughness;
+    float32_t metallic;
+    float32_t occlusion;  // multiplies ambient and environment light
+    float32_t3 emissive;
+    int32_t unlit;        // 1 = base color + emissive is the final colour
+};
+MeshSurface MeshGraphSurface(VertexShaderOutput input);
+#endif
+
+#ifndef RIZE_MESH_GRAPH_NO_MAIN // a mesh graph's shadow / outline shader brings its own main
 PixelShaderOutput main(VertexShaderOutput input)
 {
     // UV transformation: Tiling, Rotation, Offset
@@ -285,26 +318,51 @@ PixelShaderOutput main(VertexShaderOutput input)
     float32_t4 texColor = gTexture.Sample(gSampler, uv);
     PixelShaderOutput output;
 
+    // The surface: Mesh Renderer colour x texture, or what a Mesh-domain Material Graph says
+    float32_t4 surfaceColor = gMaterial.color * texColor;
+    float32_t3 surfaceEmissive = float32_t3(0.0f, 0.0f, 0.0f);
+#ifdef RIZE_MESH_GRAPH
+    const MeshSurface surface = MeshGraphSurface(input);
+    surfaceColor = float32_t4(surface.baseColor, surface.alpha);
+    surfaceEmissive = surface.emissive;
+    if (surface.unlit != 0)
+    {
+        output.color = surfaceColor + float32_t4(surfaceEmissive, 0.0f);
+        return output;
+    }
+#endif
+
     if (gMaterial.enableLighting == 0 || gMaterial.lightingType == 0)
     {
-        output.color = gMaterial.color * texColor;
+        output.color = surfaceColor + float32_t4(surfaceEmissive, 0.0f);
         return output;
     }
 
     float32_t3 worldPos = input.worldPosition;
+#ifdef RIZE_MESH_GRAPH
+    float32_t3 N = ApplyTangentNormal(normalize(input.normal), worldPos, input.texcoord, surface.normal);
+#else
     float32_t3 N = ApplyNormalMap(normalize(input.normal), worldPos, uv);
+#endif
     float32_t3 toEye = normalize(gCamera.worldPosition - worldPos);
     const float32_t viewDepth = dot(float32_t4(worldPos, 1.0f), viewDepthRow);
     const bool isPbr = gMaterial.lightingType == 6;
 
-    const float32_t3 albedo = gMaterial.color.rgb * texColor.rgb;
+    const float32_t3 albedo = surfaceColor.rgb;
+#ifdef RIZE_MESH_GRAPH
+    // The graph's texture slots use t2..t4: the object's own maps are not read
+    const float32_t4 orm = float32_t4(saturate(surface.occlusion), 1.0f, 1.0f, 1.0f);
+    const float32_t roughness = saturate(surface.roughness);
+    const float32_t metallic = saturate(surface.metallic);
+#else
     const float32_t4 orm = isPbr ? gOrmMap.Sample(gSampler, uv) : float32_t4(1.0f, 1.0f, 1.0f, 1.0f);
     const float32_t roughness = saturate(gMaterial.roughness * orm.g);
     const float32_t metallic = saturate(gMaterial.metallic * orm.b);
+#endif
     const float32_t3 diffuseColor = albedo * (1.0f - metallic);
     const float32_t3 F0 = lerp(float32_t3(0.04f, 0.04f, 0.04f), albedo, metallic);
 
-    float32_t3 totalDiffuse = ambientColor * ambientIntensity;
+    float32_t3 totalDiffuse = ambientColor * ambientIntensity * orm.r; // ambient occlusion (1 without PBR or a graph)
     float32_t3 totalSpecular = float32_t3(0.0f, 0.0f, 0.0f);
     float32_t3 pbrColor = float32_t3(0.0f, 0.0f, 0.0f);
 
@@ -382,12 +440,17 @@ PixelShaderOutput main(VertexShaderOutput input)
         const float32_t3 ambient = (irradiance + ambientColor * ambientIntensity) * diffuseColor
             + prefiltered * EnvironmentBrdf(F0, roughness, NdotV);
         pbrColor += ambient * environmentIntensity * orm.r;
+#ifdef RIZE_MESH_GRAPH
+        pbrColor += surfaceEmissive;
+#else
         pbrColor += gEmissiveMap.Sample(gSampler, uv).rgb * gMaterial.emissiveColor * gMaterial.emissiveStrength;
-        output.color = float32_t4(pbrColor, gMaterial.color.a * texColor.a);
+#endif
+        output.color = float32_t4(pbrColor, surfaceColor.a);
         return output;
     }
 
-    float32_t3 finalColor = albedo * totalDiffuse + totalSpecular;
-    output.color = float32_t4(finalColor, gMaterial.color.a * texColor.a);
+    float32_t3 finalColor = albedo * totalDiffuse + totalSpecular + surfaceEmissive;
+    output.color = float32_t4(finalColor, surfaceColor.a);
     return output;
 }
+#endif

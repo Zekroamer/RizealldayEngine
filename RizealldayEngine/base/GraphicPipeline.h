@@ -3,11 +3,22 @@
 #include <dxcapi.h>
 #include <wrl.h>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "base/BlendMode.h"
 #include "base/GeometryShaderMode.h"
 
 class DXCManager;
+class ShadowMap;
+
+/// Which shader of a Mesh-domain graph: the object pass, or the shadow / outline passes that only cut its holes
+enum class MeshGraphPass { Main, Shadow, Outline };
+/// How a Mesh-domain graph draws: its blend, and which passes run the graph to cut its holes
+struct MeshGraphOptions {
+    BlendMode blend = BlendMode::Opaque; // Opaque (also Masked), AlphaBlend or Add
+    bool outlineRunsGraph = false;       // Masked
+    bool shadowRunsGraph = false;        // Masked, and see-through graphs with a Full shadow
+};
 
 class GraphicPipeline
 {
@@ -27,6 +38,24 @@ public:
     /// shader and PSO succeeds (otherwise the old ones stay and `error` says why). Replaced PSOs go to `retired`
     /// for the caller to DeferRelease, because frames in flight may still use them.
     bool Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error);
+
+    // Mesh-domain Material Graphs: the object pixel shader with a generated surface function, one PSO per `key`
+    // (the hash of the generated code, so two files with the same graph share one)
+    static std::string MeshGraphShaderSource(const std::string& surfaceBody, MeshGraphPass pass = MeshGraphPass::Main);
+    /// The outline and the shadow (built through `shadowMap`) run the graph when `options` say so, to get the same holes
+    bool BuildMeshGraph(uint64_t key, const std::string& surfaceBody, const MeshGraphOptions& options, const ShadowMap* shadowMap, DXCManager* dxc, std::string* error);
+    bool HasMeshGraph(uint64_t key) const { return meshGraphs_.count(key) > 0; }
+    /// Replaced or dropped graphs go to `retired` for the caller to DeferRelease
+    void ReleaseMeshGraph(uint64_t key, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired);
+    /// Every graph (after a shader reload they are built from the new object shader)
+    void ReleaseAllMeshGraphs(std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired);
+    /// Binds the graph's PSO instead of Bind(); false when `key` is not built
+    bool BindMeshGraph(ID3D12GraphicsCommandList* commandList, uint64_t key);
+    bool BindMeshGraphInstanced(ID3D12GraphicsCommandList* commandList, uint64_t key);
+    /// After a mesh was drawn with BindMeshGraph; false = the graph keeps the plain outline (it cuts no holes)
+    bool BindMeshGraphOutline(ID3D12GraphicsCommandList* commandList, uint64_t key);
+    /// The shadow caster PSO of a graph that cuts holes; nullptr = cast with the plain shadow PSO
+    ID3D12PipelineState* MeshGraphShadowPso(uint64_t key) const;
 
 private:
     struct ShaderBlobs {
@@ -48,4 +77,9 @@ private:
     ID3D12Device* device = nullptr;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature;
     PsoSet psos_;
+    ShaderBlobs blobs_; // the object shaders the graph PSOs pair with (their pixel shader is replaced)
+    struct MeshGraphPsos {
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> main, instanced, shadow, outline;
+    };
+    std::unordered_map<uint64_t, MeshGraphPsos> meshGraphs_;
 };

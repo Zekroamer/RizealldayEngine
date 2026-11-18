@@ -2,6 +2,8 @@
 #include "render/TrailRenderer.h"
 #include "render/GpuParticles.h"
 #include "math/Matrix4x4.h"
+#include "NodeGraph.h"
+#include <array>
 #include <cmath>
 #include <map>
 #include <sstream>
@@ -37,6 +39,58 @@ struct TrailComponent {
 	int effectGate = kEffectGateNone; // runtime
 };
 
+/// Per-object values of particle graph parameters, saved as "Name=x y z w;Other=x y z w"
+inline std::map<std::string, Vector4> ParseEffectParameterValues(const char* text)
+{
+	std::map<std::string, Vector4> values;
+	std::stringstream all(text ? text : "");
+	std::string entry;
+	while (std::getline(all, entry, ';')) {
+		const size_t equals = entry.find('=');
+		if (equals == std::string::npos || equals == 0) continue;
+		Vector4 v{ 0.0f, 0.0f, 0.0f, 0.0f };
+		std::stringstream numbers(entry.substr(equals + 1));
+		numbers >> v.x >> v.y >> v.z >> v.w;
+		values[entry.substr(0, equals)] = v;
+	}
+	return values;
+}
+
+/// A component's parameter text parsed once and again only when the text changes (it is read every frame)
+struct ParsedGraphParameters {
+	const std::map<std::string, Vector4>& Get(const char* text)
+	{
+		if (!parsed || from != (text ? text : "")) {
+			from = text ? text : "";
+			values = ParseEffectParameterValues(text);
+			parsed = true;
+		}
+		return values;
+	}
+private:
+	bool parsed = false;
+	std::string from;
+	std::map<std::string, Vector4> values;
+};
+
+/// What a graph's parameters are set to, in the graph's slot order: the graph's default, replaced by the
+/// object's value, replaced by a script's (or a Timeline's). Slots past the graph's parameters stay 0.
+inline std::array<Vector4, kMaxGraphParameters> ResolveGraphParameterValues(const std::vector<GraphParameter>& graphParameters,
+	const std::map<std::string, Vector4>& objectValues, const std::map<std::string, Vector4>* overrides)
+{
+	std::array<Vector4, kMaxGraphParameters> result{};
+	for (size_t i = 0; i < graphParameters.size() && i < result.size(); ++i) {
+		const std::string& name = graphParameters[i].name;
+		Vector4 value = graphParameters[i].value;
+		if (const auto it = objectValues.find(name); it != objectValues.end()) value = it->second;
+		if (overrides) {
+			if (const auto it = overrides->find(name); it != overrides->end()) value = it->second;
+		}
+		result[i] = value;
+	}
+	return result;
+}
+
 inline constexpr const char* kGpuParticlesComponent = "GPU Particles";
 
 /// Many particles simulated on the GPU. Runs in Edit too, so effects can be tuned while watching them.
@@ -66,8 +120,9 @@ struct GpuParticlesComponent {
 	float bounce = 0.3f;
 	float intensity = 1.0f;
 	bool additive = true;
-	char texture[260] = {}; // empty = soft circle
-	int shape = 0;           // GpuParticleShape: 0 Point, 1 Sphere, 2 Box, 3 Cone, 4 Ring (rotates and scales with the object)
+	char texture[260] = {}; // empty = the built-in sprite below
+	int sprite = 0;          // ParticleSprite: the particle's shape while texture is empty (kParticleSpriteNames)
+	int shape = 0;          // GpuParticleShape: 0 Point, 1 Sphere, 2 Box, 3 Cone, 4 Ring (rotates and scales with the object)
 	int velocityMode = 0;    // GpuParticleVelocity: 0 Direction (cone around direction), 1 Radial (away from the centre)
 	float shapeRadius = 0.5f;
 	Vector3 boxExtents{ 0.5f, 0.5f, 0.5f };
@@ -79,27 +134,11 @@ struct GpuParticlesComponent {
 	char parameters[512] = {};     // this object's values of the graph's parameters (FormatEffectParameterValues)
 
 	// Runtime, not saved
+	ParsedGraphParameters parsedParameters;
 	float emitCarry = 0.0f;
 	double lastTime = -1.0;
 	int effectGate = kEffectGateNone;
 };
-
-/// Per-object values of particle graph parameters, saved as "Name=x y z w;Other=x y z w"
-inline std::map<std::string, Vector4> ParseEffectParameterValues(const char* text)
-{
-	std::map<std::string, Vector4> values;
-	std::stringstream all(text ? text : "");
-	std::string entry;
-	while (std::getline(all, entry, ';')) {
-		const size_t equals = entry.find('=');
-		if (equals == std::string::npos || equals == 0) continue;
-		Vector4 v{ 0.0f, 0.0f, 0.0f, 0.0f };
-		std::stringstream numbers(entry.substr(equals + 1));
-		numbers >> v.x >> v.y >> v.z >> v.w;
-		values[entry.substr(0, equals)] = v;
-	}
-	return values;
-}
 
 /// Names with '=' or ';' cannot be stored and are skipped
 inline std::string FormatEffectParameterValues(const std::map<std::string, Vector4>& values)

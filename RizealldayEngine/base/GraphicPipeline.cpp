@@ -2,7 +2,9 @@
 #include "base/DXCManager.h"
 #include "base/DirectXCommon.h"
 #include "base/Log.h"
+#include "3d/ShadowMap.h"
 #include <algorithm>
+#include <memory>
 
 void GraphicPipeline::Initialize(ID3D12Device* pDevice, DXCManager* dxc)
 {
@@ -21,6 +23,7 @@ void GraphicPipeline::Initialize(ID3D12Device* pDevice, DXCManager* dxc)
 	blobs.outlinePs = dxc->CompileShader(L"shaders/Object3d.Outline.PS.hlsl", L"ps_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
 	blobs.instancedVs = dxc->CompileShader(L"shaders/Object3d.Instanced.VS.hlsl", L"vs_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
 	assert(blobs.vs != nullptr && blobs.ps != nullptr);
+	blobs_ = blobs;
 	for (int i = 0; i < static_cast<int>(BlendMode::Count); i++) {
 		const bool created = CreatePso(static_cast<BlendMode>(i), blobs, psos_);
 		assert(created);
@@ -64,7 +67,158 @@ bool GraphicPipeline::Reload(DXCManager* dxc, const std::wstring& shaderDir, std
 	if (psos_.outline) retired.push_back(psos_.outline);
 	if (psos_.instanced) retired.push_back(psos_.instanced);
 	psos_ = std::move(fresh);
+	blobs_ = blobs;
+	ReleaseAllMeshGraphs(retired); // built from the old object shader
 	return true;
+}
+
+std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceBody, MeshGraphPass pass)
+{
+	// The object pixel shader first (its declarations), then the graph's surface function it calls. The shadow and
+	// outline passes only run the surface for its clip(): their own main() follows it.
+	std::string source = pass == MeshGraphPass::Main ? "#define RIZE_MESH_GRAPH 1\n" : "#define RIZE_MESH_GRAPH 1\n#define RIZE_MESH_GRAPH_NO_MAIN 1\n";
+	if (pass == MeshGraphPass::Shadow) source += "#define RIZE_MESH_GRAPH_SHADOW 1\n"; // see-through graphs clip only here
+	source += "#include \"Object3d.PS.hlsl\"\n"
+		"#include \"GraphCommon.hlsli\"\n"
+		// The object's transform (root parameter 1, visible to every stage) for Object Position
+		"struct MeshGraphObject { float4x4 WVP; float4x4 World; float4x4 WorldInverseTranspose; };\n"
+		"ConstantBuffer<MeshGraphObject> gMeshObject : register(b0);\n"
+		"SamplerState gMeshClampSampler : register(s2);\n"
+		"#define gTime gCamera.time\n"
+		// Graph texture slots: 0 = the object's texture (t0), 1..3 use the object's map slots t2..t4
+		"#define gTexture0 gTexture\n"
+		"#define gTexture1 gNormalMap\n"
+		"#define gTexture2 gOrmMap\n"
+		"#define gTexture3 gEmissiveMap\n"
+		"MeshSurface MeshGraphSurface(VertexShaderOutput input)\n"
+		"{\n"
+		"    const float2 uv = input.texcoord;\n"
+		"    const float2 screenPosition = input.position.xy;\n"
+		"    const float3 worldPosition = input.worldPosition;\n"
+		"    const float3 worldNormal = normalize(input.normal);\n"
+		"    const float3 viewDirection = normalize(gCamera.worldPosition - input.worldPosition);\n"
+		"    const float3 objectPosition = gMeshObject.World[3].xyz;\n"
+		"    float3 baseColor = float3(1.0, 1.0, 1.0);\n"
+		"    float alpha = 1.0;\n"
+		"    float3 normal = float3(0.0, 0.0, 1.0);\n"
+		"    float roughness = 0.5;\n"
+		"    float metallic = 0.0;\n"
+		"    float occlusion = 1.0;\n"
+		"    float3 emissive = float3(0.0, 0.0, 0.0);\n"
+		"    int unlit = 0;\n"
+		"    {\n" + surfaceBody + "\n    }\n"
+		"    MeshSurface surface;\n"
+		"    surface.baseColor = baseColor;\n"
+		"    surface.alpha = alpha;\n"
+		"    surface.normal = normal;\n"
+		"    surface.roughness = roughness;\n"
+		"    surface.metallic = metallic;\n"
+		"    surface.occlusion = occlusion;\n"
+		"    surface.emissive = emissive;\n"
+		"    surface.unlit = unlit;\n"
+		"    return surface;\n"
+		"}\n";
+	if (pass == MeshGraphPass::Shadow) source += "void main(VertexShaderOutput input) { MeshGraphSurface(input); }\n";
+	if (pass == MeshGraphPass::Outline) source += "float4 main(VertexShaderOutput input) : SV_TARGET { MeshGraphSurface(input); return gMaterial.outlineColor; }\n";
+	return source;
+}
+
+bool GraphicPipeline::BuildMeshGraph(uint64_t key, const std::string& surfaceBody, const MeshGraphOptions& options, const ShadowMap* shadowMap, DXCManager* dxc, std::string* error)
+{
+	if (meshGraphs_.count(key)) return true;
+	if (!dxc || !device || !rootSignature || !blobs_.vs) {
+		if (error) *error = "Pipeline is not initialised.";
+		return false;
+	}
+	const auto compile = [&](MeshGraphPass pass, const wchar_t* name) {
+		return dxc->TryCompileShaderSource(MeshGraphShaderSource(surfaceBody, pass), name, L"ps_6_0", error);
+	};
+	ShaderBlobs blobs = blobs_;
+	blobs.gs = nullptr;
+	blobs.explode = nullptr;
+	blobs.ps = compile(MeshGraphPass::Main, L"MeshGraph.PS.hlsl");
+	if (!blobs.ps) return false;
+	// Opaque graphs keep the plain outline and shadow; a graph that cuts holes needs them to cut the same holes
+	Microsoft::WRL::ComPtr<IDxcBlob> shadowPs;
+	if (options.outlineRunsGraph) {
+		blobs.outlinePs = compile(MeshGraphPass::Outline, L"MeshGraph.Outline.PS.hlsl");
+		if (!blobs.outlinePs) return false;
+	} else {
+		blobs.outlineVs = nullptr;
+		blobs.outlinePs = nullptr;
+	}
+	if (options.shadowRunsGraph) {
+		shadowPs = compile(MeshGraphPass::Shadow, L"MeshGraph.Shadow.PS.hlsl");
+		if (!shadowPs) return false;
+	}
+	// See-through graphs: blended, depth read but not written (CreatePso), never instanced or outlined
+	const BlendMode blend = options.blend;
+	if (blend != BlendMode::Opaque) blobs.instancedVs = nullptr;
+	PsoSet set;
+	if (!CreatePso(blend, blobs, set)) {
+		if (error) *error = "CreateGraphicsPipelineState failed for the mesh graph.";
+		return false;
+	}
+	MeshGraphPsos psos;
+	psos.main = set.standard[static_cast<int>(blend)];
+	psos.instanced = set.instanced;
+	psos.outline = set.outline;
+	if (options.shadowRunsGraph && shadowMap) {
+		psos.shadow = shadowMap->CreateCasterPso(blobs_.vs.Get(), shadowPs.Get());
+		if (!psos.shadow) {
+			if (error) *error = "CreateGraphicsPipelineState failed for the mesh graph's shadow.";
+			return false;
+		}
+	}
+	meshGraphs_[key] = std::move(psos);
+	return true;
+}
+
+void GraphicPipeline::ReleaseMeshGraph(uint64_t key, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired)
+{
+	const auto it = meshGraphs_.find(key);
+	if (it == meshGraphs_.end()) return;
+	for (auto* pso : { std::addressof(it->second.main), std::addressof(it->second.instanced), std::addressof(it->second.shadow), std::addressof(it->second.outline) }) {
+		if (*pso) retired.push_back(*pso);
+	}
+	meshGraphs_.erase(it);
+}
+
+void GraphicPipeline::ReleaseAllMeshGraphs(std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired)
+{
+	while (!meshGraphs_.empty()) ReleaseMeshGraph(meshGraphs_.begin()->first, retired);
+}
+
+bool GraphicPipeline::BindMeshGraph(ID3D12GraphicsCommandList* commandList, uint64_t key)
+{
+	const auto it = meshGraphs_.find(key);
+	if (it == meshGraphs_.end()) return false;
+	commandList->SetGraphicsRootSignature(rootSignature.Get());
+	commandList->SetPipelineState(it->second.main.Get());
+	return true;
+}
+
+bool GraphicPipeline::BindMeshGraphInstanced(ID3D12GraphicsCommandList* commandList, uint64_t key)
+{
+	const auto it = meshGraphs_.find(key);
+	if (it == meshGraphs_.end() || !it->second.instanced) return false;
+	commandList->SetGraphicsRootSignature(rootSignature.Get());
+	commandList->SetPipelineState(it->second.instanced.Get());
+	return true;
+}
+
+bool GraphicPipeline::BindMeshGraphOutline(ID3D12GraphicsCommandList* commandList, uint64_t key)
+{
+	const auto it = meshGraphs_.find(key);
+	if (it == meshGraphs_.end() || !it->second.outline) return false;
+	commandList->SetPipelineState(it->second.outline.Get());
+	return true;
+}
+
+ID3D12PipelineState* GraphicPipeline::MeshGraphShadowPso(uint64_t key) const
+{
+	const auto it = meshGraphs_.find(key);
+	return it != meshGraphs_.end() ? it->second.shadow.Get() : nullptr;
 }
 
 void GraphicPipeline::Bind(ID3D12GraphicsCommandList* commandList, BlendMode mode, GeometryShaderMode gsMode)
@@ -188,7 +342,7 @@ void GraphicPipeline::CreateRootSignature()
 	rootParamaters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 	rootParamaters[0].Descriptor.ShaderRegister = 3;
 	rootParamaters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-	rootParamaters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+	rootParamaters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL; // Mesh-domain graphs read the object's position in the pixel shader
 	rootParamaters[1].Descriptor.ShaderRegister = 0;
 	rootParamaters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 	rootParamaters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -208,7 +362,7 @@ void GraphicPipeline::CreateRootSignature()
 	rootParamaters[6].DescriptorTable.pDescriptorRanges = shadowRange;
 	rootParamaters[6].DescriptorTable.NumDescriptorRanges = _countof(shadowRange);
 
-	D3D12_STATIC_SAMPLER_DESC staticSamplers[2] = {};
+	D3D12_STATIC_SAMPLER_DESC staticSamplers[3] = {};
 	staticSamplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
 	staticSamplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
 	staticSamplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -227,6 +381,13 @@ void GraphicPipeline::CreateRootSignature()
 	staticSamplers[1].MaxLOD = D3D12_FLOAT32_MAX;
 	staticSamplers[1].ShaderRegister = 1; // s1
 	staticSamplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+	// s2: clamped, for the Clamp choice of a Mesh-domain graph's Texture Sample
+	staticSamplers[2] = staticSamplers[0];
+	staticSamplers[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+	staticSamplers[2].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+	staticSamplers[2].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+	staticSamplers[2].ShaderRegister = 2;
 
 	descriptionRootSignature.pStaticSamplers = staticSamplers;
 	descriptionRootSignature.NumStaticSamplers = _countof(staticSamplers);

@@ -1,20 +1,8 @@
 #include "Object3d.hlsli"
+#include "Object3d.Vertex.hlsli"
 
 // Inverted-hull outline: the mesh pushed out along its normals by outlineWidth (world units), drawn with
-// front faces culled after the normal pass. Skinning must match Object3d.VS.hlsl.
-
-struct TransformationMatrix
-{
-    float32_t4x4 WVP;
-    float32_t4x4 World;
-    float32_t4x4 WorldInverseTranspose;
-};
-ConstantBuffer<TransformationMatrix> gTransformationMatrix : register(b0);
-
-cbuffer BonePalette : register(b1)
-{
-    float32_t4x4 gBones[128];
-};
+// front faces culled after the normal pass. Skinning comes from Object3d.Vertex.hlsli.
 
 // Same layout as Material in math/VertexData.h
 struct Material
@@ -35,32 +23,13 @@ struct Material
 };
 ConstantBuffer<Material> gMaterial : register(b3);
 
-struct VertexShaderInput
-{
-    float32_t4 position : POSITION0;
-    float32_t2 texcoord : TEXCOORD0;
-    float32_t3 normal : NORMAL0;
-    uint4 boneIndices : BLENDINDICES0;
-    float4 boneWeights : BLENDWEIGHT0;
-};
-
 VertexShaderOutput main(VertexShaderInput input)
 {
     VertexShaderOutput output;
 
-    float32_t4 skinnedPos = input.position;
-    float32_t3 skinnedNormal = input.normal;
-    float32_t totalWeight = input.boneWeights.x + input.boneWeights.y + input.boneWeights.z + input.boneWeights.w;
-    if (totalWeight > 0.0001f)
-    {
-        float32_t4x4 skinMatrix =
-            gBones[input.boneIndices.x] * input.boneWeights.x +
-            gBones[input.boneIndices.y] * input.boneWeights.y +
-            gBones[input.boneIndices.z] * input.boneWeights.z +
-            gBones[input.boneIndices.w] * input.boneWeights.w;
-        skinnedPos = mul(float32_t4(input.position.xyz, 1.0f), skinMatrix);
-        skinnedNormal = mul(input.normal, (float32_t3x3)skinMatrix);
-    }
+    const ObjectVertex v = SkinVertex(input);
+    float32_t4 skinnedPos = v.position;
+    float32_t3 skinnedNormal = v.normal;
 
     // World-space push, taken back to object space (inverse(World) = transpose(WorldInverseTranspose)),
     // so the outline keeps its width on scaled models (e.g. 0.01 Mixamo characters)

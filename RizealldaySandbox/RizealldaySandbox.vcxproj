@@ -205,6 +205,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClCompile Include="EditorSuite_EffectGraphs.cpp" />
     <ClCompile Include="EditorSuite_MaterialGraph.cpp" />
     <ClCompile Include="GraphEditorModel.cpp" />
+    <ClCompile Include="GraphDomain.cpp" />
     <ClCompile Include="Timeline.cpp" />
     <ClCompile Include="AutoSave.cpp" />
     <ClCompile Include="SceneMerge.cpp" />
@@ -270,6 +271,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClInclude Include="PhysicsComponents.h" />
     <ClInclude Include="PbrMaterial.h" />
     <ClInclude Include="VfxComponents.h" />
+    <ClInclude Include="ParticleSprites.h" />
     <ClInclude Include="UIComponents.h" />
     <ClInclude Include="UILayout.h" />
     <ClInclude Include="UIEditing.h" />
@@ -277,6 +279,9 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClInclude Include="EffectTiming.h" />
     <ClInclude Include="NodeGraph.h" />
     <ClInclude Include="GraphEditorModel.h" />
+    <ClInclude Include="GraphDomain.h" />
+    <ClInclude Include="PreviewPanel.h" />
+    <ClInclude Include="MeshMaterial.h" />
     <ClInclude Include="Timeline.h" />
     <ClInclude Include="AutoSave.h" />
     <ClInclude Include="SceneMerge.h" />

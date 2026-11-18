@@ -29,7 +29,7 @@ struct EffectTimingComponent {
 };
 
 /// Starting points of the Effect Editor and GameObject > Visual Effects
-inline constexpr const char* kEffectTemplates[] = { "Hit Spark", "Explosion", "Magic Aura", "Slash Trail" };
+inline constexpr const char* kEffectTemplates[] = { "Blank", "Hit Spark", "Explosion", "Magic Aura", "Slash Trail" };
 
 enum class EffectPhase { Waiting, Emitting, Done };
 
@@ -56,6 +56,12 @@ inline float EffectLength(const std::vector<EffectLayerWindow>& layers, bool inc
 		length = (std::max)(length, layer.startDelay + layer.duration + (includeTail ? (std::max)(layer.tail, 0.0f) : 0.0f));
 	}
 	return length;
+}
+
+/// A looping effect starts over only when every layer stopped: one layer with Duration 0 keeps it from ever restarting
+inline bool EffectLoopNeverRestarts(const std::vector<EffectLayerWindow>& layers, bool loop)
+{
+	return loop && std::isinf(EffectLength(layers, false));
 }
 
 struct EffectClock {

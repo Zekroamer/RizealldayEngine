@@ -31,6 +31,49 @@ void CopyValues(const PbrMaterialComponent& from, PbrMaterialComponent& to)
 void EditorSuite::RegisterMaterialComponent()
 {
 	if (ComponentRegistry::Get().Find(kPbrMaterialComponent)) return;
+	ComponentInfo& mesh = RegisterDataComponent<MeshMaterialComponent>(kMeshMaterialComponent, "Rendering", {
+		RIZE_FIELD(MeshMaterialComponent, graph, ComponentFieldType::Asset, 0.0f, 0.0f) });
+	mesh.fields[0].tooltip = "A mesh graph (.vfxmesh.json) that draws this object's surface.\nThe Mesh Renderer and PBR Material values stay saved: remove the graph to get them back.";
+	mesh.drawExtra = [](EditorSuite& s, GameObject& obj, ComponentData& data) {
+#ifdef USE_IMGUI
+		auto& meshMaterial = *static_cast<MeshMaterialComponent*>(data.Data());
+		ImGui::PushID("MeshMaterialRows");
+		if (meshMaterial.graph[0] != '\0') {
+			if (ImGui::Button(TrId("Edit Graph"))) {
+				s.OpenMaterialGraph(meshMaterial.graph);
+				s.showMaterialGraph_ = true;
+			}
+			ImGui::SetItemTooltip("%s", Tr("Opens this mesh graph in the graph window"));
+			ImGui::SameLine();
+			const EffectMaterialEntry* entry = s.GetMeshMaterial(meshMaterial.graph);
+			if (entry && !entry->ok) {
+				ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s", Tr("Mesh graph has problems: the normal look is shown"));
+				if (!entry->errors.empty()) ImGui::SetItemTooltip("%s", entry->errors.front().message.c_str());
+				ImGui::SameLine();
+			}
+		}
+		ImGui::SetNextItemWidth(170.0f);
+		if (ImGui::BeginCombo(TrId("##NewMeshMaterial"), Tr("New Mesh Material..."))) {
+			for (const char* t : kMeshTemplates) {
+				if (!ImGui::Selectable(Tr(t))) continue;
+				const std::string path = s.CreateGraphFile(GraphKind::Mesh, obj.name, t);
+				if (path.empty()) continue;
+				strncpy_s(meshMaterial.graph, path.c_str(), _TRUNCATE);
+				s.isSceneDirty_ = true;
+				s.PushUndoSnapshot();
+				s.OpenMaterialGraph(path);
+				s.showMaterialGraph_ = true;
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetItemTooltip("%s", Tr("Makes a mesh graph from a template, gives it to this object and opens it in the graph window"));
+		ImGui::PopID();
+#else
+		(void)s;
+		(void)obj;
+		(void)data;
+#endif
+	};
 	const auto asset = [](const char* name, size_t offset, const char* tooltip) {
 		return ComponentField{ name, ComponentFieldType::Asset, offset, 260, 0.0f, 0.0f, tooltip };
 	};

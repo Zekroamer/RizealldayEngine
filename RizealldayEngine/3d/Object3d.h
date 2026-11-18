@@ -77,6 +77,9 @@ public:
 	void SetMaterialMaps(const MaterialMaps& maps) { materialMaps_ = maps; }
 	const MaterialMaps& GetMaterialMaps() const { return materialMaps_; }
 	uint32_t GetTextureHandle() const { return textureHandle_; }
+	/// A Mesh-domain Material Graph PSO (GraphicPipeline::BuildMeshGraph key); 0 = the normal object shader
+	void SetMeshGraph(uint64_t key) { meshGraphKey_ = key; }
+	uint64_t GetMeshGraph() const { return meshGraphKey_; }
 
 	/// Access material to modify color/alpha
 	/// (CPU copy; uploaded for each draw, so changes apply to the next Draw call)
@@ -95,6 +98,7 @@ private:
 	Model* model_ = nullptr;
 	Camera* camera_ = nullptr;
 	uint32_t textureHandle_ = 0;
+	uint64_t meshGraphKey_ = 0;
 	// Per-draw constants are kept on the CPU and uploaded through DirectXCommon's per-frame allocator
 	Material material_{};
 

@@ -192,58 +192,77 @@ namespace {
 		def.type = type;
 		def.category = category;
 		def.tooltip = tooltip;
-		def.domains = kDomainMaterial;
+		def.domains = kDomainMaterial | kDomainMesh;
 		return def;
+	}
+
+	/// On a mesh, the particle's UV is the mesh's first UV set and particle age means nothing: time stands in
+	void MeshDefaults(NodeDef& def)
+	{
+		for (PinDef& pin : def.inputs) {
+			if (pin.defaultExpr == "uv") pin.meshLabel = "Mesh UV";
+			if (pin.defaultExpr == "particleAge") {
+				pin.meshExpr = "frac(gTime)";
+				pin.meshLabel = "Time (repeats every second)";
+			}
+		}
 	}
 
 	void RegisterMaterialNodes(NodeLibrary& lib)
 	{
+		const auto registerNode = [&lib](NodeDef def) {
+			if (def.domains & kDomainMesh) MeshDefaults(def);
+			lib.Register(std::move(def));
+		};
 		// ---- What the pixel knows ----
 		{
 			NodeDef def = MaterialNode("UV", "Particle", "Where the pixel is on the particle: (0,0) top left, (1,1) bottom right.");
+			def.domains = kDomainMaterial; // meshes have Mesh UV
 			def.outputs = { Out("UV", PinType::Float2) };
 			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "uv;"; };
-			lib.Register(def);
+			registerNode(def);
 		}
 		{
 			NodeDef def = MaterialNode("Particle Color", "Particle", "The particle's colour from its GPU Particles settings (Color Start to Color End).");
-			def.domains = kDomainAll;
+			def.domains = kDomainEffects;
 			def.outputs = { Out("RGB", PinType::Float3), Out("A", PinType::Float), Out("RGBA", PinType::Float4) };
 			def.emit = [](const NodeEmitContext& c) {
 				const char* v = c.domain == kDomainMaterial ? "vertexColor" : "color";
 				return c.Declare(0) + std::format("{}.rgb;\n", v) + c.Declare(1) + std::format("{}.a;\n", v) + c.Declare(2) + v + ";";
 			};
-			lib.Register(def);
+			registerNode(def);
 		}
 		{
 			NodeDef def = MaterialNode("Particle Age", "Particle", "0 when the particle is born, 1 when it dies.");
-			def.domains = kDomainAll;
+			def.domains = kDomainEffects;
 			def.outputs = { Out("Age", PinType::Float) };
 			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "particleAge;"; };
-			lib.Register(def);
+			registerNode(def);
 		}
 		{
 			NodeDef def = MaterialNode("Particle Random", "Particle", "A number from 0 to 1, different for every particle. Use it so they do not all look the same.");
-			def.domains = kDomainAll;
+			def.domains = kDomainEffects;
 			def.outputs = { Out("Random", PinType::Float) };
 			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "particleRandom;"; };
-			lib.Register(def);
+			registerNode(def);
 		}
 
 		// ---- Textures and UV ----
 		{
-			NodeDef def = MaterialNode("Texture Sample", "Texture", "Reads a texture. No texture chosen = the GPU Particles' own Texture.");
-			def.params = { { "Texture", ParamKind::Texture, {}, 0.0f, 0.0f, {}, "The picture to read. Empty = the emitter's own texture." },
+			NodeDef def = MaterialNode("Texture Sample", "Texture", "Reads a texture. No texture chosen = the GPU Particles' own Texture (on a mesh: the object's texture).");
+			def.params = { { "Texture", ParamKind::Texture, {}, 0.0f, 0.0f, {}, "The picture to read. Empty = the emitter's own texture (on a mesh: the object's texture)." },
 				{ "Wrap", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Clamp", "Repeat" }, "Repeat when the UV scrolls (Panner) or tiles." } };
 			def.inputs = { Auto("UV", PinType::Float2, "uv", "Particle UV") };
 			def.outputs = { Out("RGB", PinType::Float3), Out("A", PinType::Float), Out("RGBA", PinType::Float4) };
 			def.emit = [](const NodeEmitContext& c) {
 				const int slot = c.AddTexture(c.Text("Texture"));
-				const char* sampler = c.Value("Wrap").x >= 0.5f ? "gWrapSampler" : "gSampler";
+				const bool wrap = c.Value("Wrap").x >= 0.5f;
+				// Objects sample with wrap on s0 (gSampler) and clamp on s2; particles clamp on gSampler
+				const char* sampler = c.domain == kDomainMesh ? (wrap ? "gSampler" : "gMeshClampSampler") : (wrap ? "gWrapSampler" : "gSampler");
 				return c.Declare(2) + std::format("gTexture{}.Sample({}, {});\n", (std::min)(slot, 3), sampler, c.in[0]) +
 					c.Declare(0) + c.Out(2) + ".rgb;\n" + c.Declare(1) + c.Out(2) + ".a;";
 			};
-			lib.Register(def);
+			registerNode(def);
 		}
 		{
 			NodeDef def = MaterialNode("Panner", "Texture", "Slides the UV over time: scrolling fire, flowing energy. Set the texture to Repeat.");
@@ -251,7 +270,7 @@ namespace {
 				Auto("Time", PinType::Float, "gTime", "Game Time") };
 			def.outputs = { Out("UV", PinType::Float2) };
 			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + c.in[0] + " + " + c.in[1] + " * " + c.in[2] + ";"; };
-			lib.Register(def);
+			registerNode(def);
 		}
 		{
 			NodeDef def = MaterialNode("Rotator", "Texture", "Turns the UV around Center over time: spinning rings and portals.");
@@ -259,7 +278,7 @@ namespace {
 				In("Turns per Second", PinType::Float, F(0.25f)), Auto("Time", PinType::Float, "gTime", "Game Time") };
 			def.outputs = { Out("UV", PinType::Float2) };
 			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "GraphRotate(" + c.in[0] + ", " + c.in[1] + ", " + c.in[2] + " * " + c.in[3] + " * 6.2831853);"; };
-			lib.Register(def);
+			registerNode(def);
 		}
 		{
 			NodeDef def = MaterialNode("Flipbook", "Texture", "Plays a sprite sheet (Columns x Rows pictures) over the particle's life.");
@@ -269,7 +288,7 @@ namespace {
 			def.emit = [](const NodeEmitContext& c) {
 				return c.Declare(0) + "GraphFlipbook(" + c.in[0] + ", " + c.in[1] + ", " + c.in[2] + ", " + c.in[3] + " * max(floor(" + c.in[1] + "), 1) * max(floor(" + c.in[2] + "), 1));";
 			};
-			lib.Register(def);
+			registerNode(def);
 		}
 		{
 			NodeDef def = MaterialNode("Polar Coordinates", "Texture", "Turns the square UV into a circle: Angle goes around, Distance goes out from the centre.");
@@ -278,7 +297,7 @@ namespace {
 			def.emit = [](const NodeEmitContext& c) {
 				return c.Declare(0) + "GraphPolar(" + c.in[0] + ", " + c.in[1] + ");\n" + c.Declare(1) + c.Out(0) + ".x;\n" + c.Declare(2) + c.Out(0) + ".y;";
 			};
-			lib.Register(def);
+			registerNode(def);
 		}
 
 		// ---- Shapes and masks ----
@@ -287,7 +306,7 @@ namespace {
 			def.inputs = { Auto("UV", PinType::Float2, "uv", "Particle UV"), In("Scale", PinType::Float, F(6.0f)) };
 			def.outputs = { Out("Noise", PinType::Float) };
 			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "GraphFractalNoise(" + c.in[0] + " * " + c.in[1] + ");"; };
-			lib.Register(def);
+			registerNode(def);
 		}
 		{
 			NodeDef def = MaterialNode("Radial Gradient", "Shape", "1 in the middle, fading to 0 at Radius. Softness 0 = a hard circle.");
@@ -297,7 +316,7 @@ namespace {
 			def.emit = [](const NodeEmitContext& c) {
 				return c.Declare(0) + "1.0 - smoothstep(" + c.in[2] + " * (1.0 - saturate(" + c.in[3] + ")) - 1e-4, " + c.in[2] + ", distance(" + c.in[0] + ", " + c.in[1] + "));";
 			};
-			lib.Register(def);
+			registerNode(def);
 		}
 		{
 			NodeDef def = MaterialNode("Dissolve", "Shape", "Eats the particle away where Mask is below Amount (feed it Noise). Edge is a thin band to make glow.");
@@ -309,7 +328,7 @@ namespace {
 				return c.Declare(0) + "step(" + c.in[1] + ", " + c.in[0] + ");\n" +
 					c.Declare(1) + c.Out(0) + " - step(" + c.in[1] + " + " + c.in[2] + ", " + c.in[0] + ");";
 			};
-			lib.Register(def);
+			registerNode(def);
 		}
 	}
 
@@ -521,7 +540,7 @@ namespace {
 
 		// ---- Over the particle's life ----
 		{
-			NodeDef def = ParticleNode("Curve", "Over Life", "A value that changes over the particle's life, drawn as keys (size over life, fade out).", kDomainAll);
+			NodeDef def = ParticleNode("Curve", "Over Life", "A value that changes over the particle's life, drawn as keys (size over life, fade out).", kDomainEffects);
 			def.params = { { "Curve", ParamKind::Curve, { 1.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, {}, "Time 0 = born, 1 = dies. Add keys to shape it." } };
 			def.inputs = { Auto("Time", PinType::Float, "particleAge", "Particle Age") };
 			def.outputs = { Out("Value", PinType::Float) };
@@ -529,7 +548,7 @@ namespace {
 			lib.Register(def);
 		}
 		{
-			NodeDef def = ParticleNode("Gradient", "Over Life", "A colour that changes over the particle's life (fire: yellow, red, smoke).", kDomainAll);
+			NodeDef def = ParticleNode("Gradient", "Over Life", "A colour that changes over the particle's life (fire: yellow, red, smoke).", kDomainEffects);
 			def.params = { { "Gradient", ParamKind::Gradient, { 1.0f, 1.0f, 1.0f, 1.0f }, 0.0f, 0.0f, {}, "Time 0 = born, 1 = dies. Add keys for more colours." } };
 			def.inputs = { Auto("Time", PinType::Float, "particleAge", "Particle Age") };
 			def.outputs = { Out("RGBA", PinType::Float4), Out("RGB", PinType::Float3), Out("A", PinType::Float) };
@@ -588,6 +607,84 @@ namespace {
 		def.emit = [](const NodeEmitContext& c) { return "emissive = " + c.in[0] + ";\nopacity = " + c.in[1] + ";"; };
 		lib.Register(def);
 	}
+
+	void RegisterMeshNodes(NodeLibrary& lib)
+	{
+		const auto input = [&lib](const char* type, const char* tooltip, PinType type2, const char* expr) {
+			NodeDef def;
+			def.type = type;
+			def.category = "Mesh";
+			def.tooltip = tooltip;
+			def.domains = kDomainMesh;
+			def.outputs = { Out(type, type2) };
+			const std::string e = expr;
+			def.emit = [e](const NodeEmitContext& c) { return c.Declare(0) + e + ";"; };
+			lib.Register(def);
+		};
+		input("Mesh UV", "Where the pixel is on the model's texture: its first UV set.", PinType::Float2, "uv");
+		input("World Position", "Where the pixel is in the world. Use it for effects that stay put while the object moves (height fog, world-aligned stripes).", PinType::Float3, "worldPosition");
+		input("World Normal", "Which way the surface faces, in the world (length 1).", PinType::Float3, "worldNormal");
+		input("View Direction", "From the surface towards the camera (length 1).", PinType::Float3, "viewDirection");
+		input("Object Position", "Where the object itself is in the world (its pivot).", PinType::Float3, "objectPosition");
+		{
+			NodeDef def;
+			def.type = "Fresnel";
+			def.category = "Mesh";
+			def.tooltip = "1 at the edges, where the surface turns away from the camera, 0 where it faces it. Rim light, shields, holograms.";
+			def.domains = kDomainMesh;
+			def.inputs = { In("Power", PinType::Float, F(3.0f), "Higher = a thinner rim."), Auto("Normal", PinType::Float3, "worldNormal", "World Normal") };
+			def.outputs = { Out("Rim", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				return c.Declare(0) + "pow(1.0 - saturate(dot(normalize(" + c.in[1] + "), viewDirection)), max(" + c.in[0] + ", 0.01));";
+			};
+			lib.Register(def);
+		}
+	}
+
+	void RegisterMeshOutput(NodeLibrary& lib)
+	{
+		{
+			NodeDef def;
+			def.type = "Dither Fade";
+			def.category = "Mesh";
+			def.tooltip = "Fades an object in or out without blending: a fine pattern of pixels is cut away. Connect it to Opacity and set Blend Mode to Masked.";
+			def.domains = kDomainMesh;
+			def.inputs = { In("Fade", PinType::Float, F(1.0f), "1 = fully there, 0 = gone.") };
+			def.outputs = { Out("Opacity", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "step(GraphDither4(screenPosition), " + c.in[0] + ");"; };
+			lib.Register(def);
+		}
+		NodeDef def;
+		def.type = "Mesh Output";
+		def.category = "Output";
+		def.tooltip = "The surface of the 3D object. The scene's lights, shadows and fog still light it.";
+		def.domains = kDomainMesh;
+		def.isOutput = true;
+		def.inputs = { In("Base Color", PinType::Float3, F(1.0f), "The colour of the surface that the lights shine on."),
+			In("Normal", PinType::Float3, { 0.0f, 0.0f, 1.0f, 0.0f }, "A normal map's value in tangent space: (0, 0, 1) keeps the model's own normal. Decode a texture with x 2 - 1 first."),
+			In("Roughness", PinType::Float, F(0.5f), "0 = a mirror-sharp highlight, 1 = matte. Used by PBR lighting (PBR Material)."),
+			In("Metallic", PinType::Float, F(0.0f), "1 = metal: the base colour tints the reflections. Used by PBR lighting (PBR Material)."),
+			In("Ambient Occlusion", PinType::Float, F(1.0f), "Darkens ambient and sky light in creases: 1 = none."),
+			In("Emissive", PinType::Float3, F(0.0f), "Light the surface gives off itself, also in the dark. Values above 1 glow."),
+			In("Opacity", PinType::Float, F(1.0f), "How solid the surface is. Masked cuts away pixels below Alpha Clip; Opaque ignores it."),
+			In("Alpha Clip", PinType::Float, F(0.5f), "Masked: pixels whose Opacity is below this are cut away (the shadow and the outline too).") };
+		def.params = { { "Lighting", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Lit", "Unlit" },
+			"Unlit: Base Color + Emissive is the final colour; lights, shadows and the toon look are ignored (holograms, signs)." },
+			{ "Blend Mode", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Opaque", "Masked", "Alpha Blend", "Additive" },
+			"Masked: Opacity below Alpha Clip cuts holes (dissolve, leaves, fences). Alpha Blend: see-through by Opacity (glass, water, ghosts). Additive: adds light (glows, energy). Opaque: always solid." },
+			{ "Shadow", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Full", "None" },
+			"Alpha Blend and Additive only: Full casts a solid shadow (with Alpha Clip holes), None casts nothing (a window, a glow)." } };
+		def.emit = [](const NodeEmitContext& c) {
+			std::string code = std::format("baseColor = {};\nnormal = {};\nroughness = {};\nmetallic = {};\nocclusion = {};\nemissive = {};\nalpha = {};\nunlit = {};",
+				c.in[0], c.in[1], c.in[2], c.in[3], c.in[4], c.in[5], c.in[6], c.Value("Lighting").x >= 0.5f ? 1 : 0);
+			const MeshBlend blend = MeshOutputBlend(*c.node);
+			if (blend == MeshBlend::Masked) code += std::format("\nclip(alpha - ({}));", c.in[7]);
+			// See-through surfaces blend instead; a Full shadow still gets the Alpha Clip holes
+			else if (IsTranslucent(blend)) code += std::format("\n#ifdef RIZE_MESH_GRAPH_SHADOW\nclip(alpha - ({}));\n#endif", c.in[7]);
+			return code;
+		};
+		lib.Register(def);
+	}
 }
 
 const NodeLibrary& NodeLibrary::Effects()
@@ -597,6 +694,8 @@ const NodeLibrary& NodeLibrary::Effects()
 		RegisterCommonNodes(lib);
 		RegisterMaterialNodes(lib);
 		RegisterMaterialOutput(lib);
+		RegisterMeshNodes(lib);
+		RegisterMeshOutput(lib);
 		RegisterParticleNodes(lib);
 		RegisterParticleOutputs(lib);
 		return lib;

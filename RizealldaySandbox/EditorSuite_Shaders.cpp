@@ -27,6 +27,7 @@ bool EditorSuite::ReloadShaders(const fs::path& dir)
 		return false;
 	}
 	for (auto& pso : retired) dxCommon_->DeferRelease(pso); // frames in flight may still use them
+	graphCaches_[static_cast<size_t>(GraphKind::Mesh)].clear(); // their pipelines went with the old object shader: rebuild
 	++shaderReloadCount_;
 	LogMessage("[Shaders] Object3d shaders reloaded.", 0);
 	return true;

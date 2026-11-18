@@ -1,4 +1,5 @@
 ﻿#include "EditorSuiteInternal.h"
+#include "GraphDomain.h"
 
 void EditorSuite::DrawEditorUI(float deltaTime)
 {
@@ -646,6 +647,14 @@ void EditorSuite::DrawHierarchyPanel()
 					}
 					if (ImGui::BeginDragDropTarget()) {
 						acceptReparentDrop(static_cast<int>(obj.id));
+						// A mesh graph from the Project panel becomes this object's Mesh Material (other files are not taken)
+						if (const ImGuiPayload* peek = ImGui::AcceptDragDropPayload("RIZE_ASSET_PATH", ImGuiDragDropFlags_AcceptPeekOnly)) {
+							const std::string path = static_cast<const char*>(peek->Data);
+							const GraphDomainInfo* graphDomain = GraphDomainForFile(path);
+							if (obj.hasMesh && graphDomain && graphDomain->kind == GraphKind::Mesh && ImGui::AcceptDragDropPayload("RIZE_ASSET_PATH")) {
+								AssignMeshGraph(obj.id, path);
+							}
+						}
 						ImGui::EndDragDropTarget();
 					}
 
@@ -850,7 +859,7 @@ void EditorSuite::DrawHierarchyCreationMenu()
 		}
 		if (ImGui::BeginMenu(TrId("Effect"))) {
 			for (const char* name : kEffectTemplates) {
-				if (ImGui::MenuItem(Tr(name)) && CreateEffectFromTemplate(name, { 0.0f, 1.0f, 0.0f }) != 0) showEffectEditor_ = true;
+				if (ImGui::MenuItem(Tr(name)) && CreateEffectFromTemplate(name, NewEffectPosition()) != 0) showEffectEditor_ = true;
 			}
 			ImGui::EndMenu();
 		}

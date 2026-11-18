@@ -2,6 +2,7 @@
 #include "render/GpuParticles.h"
 #include "render/DecalRenderer.h"
 #include "base/TextureManager.h"
+#include "ParticleSprites.h"
 #include <chrono>
 #include <map>
 
@@ -26,6 +27,23 @@ namespace {
 		handle = TextureManager::GetInstance()->CreateTextureFromRGBA("__SoftCircle", rgba.data(), kSize, kSize);
 		return handle;
 	}
+
+	/// A GPU Particles emitter's built-in shape (used while its Texture is empty)
+	uint32_t ParticleSpriteTexture(int sprite)
+	{
+		if (sprite <= 0 || sprite >= static_cast<int>(ParticleSprite::Count)) return SoftCircleTexture();
+		static uint32_t handles[static_cast<size_t>(ParticleSprite::Count)] = {}; // built once each
+		uint32_t& handle = handles[static_cast<size_t>(sprite)];
+		if (handle == 0) {
+			constexpr uint32_t kSize = 64;
+			const std::vector<uint8_t> rgba = ParticleSprites::Pixels(static_cast<ParticleSprite>(sprite), kSize);
+			handle = TextureManager::GetInstance()->CreateTextureFromRGBA("__ParticleSprite" + std::to_string(sprite), rgba.data(), kSize, kSize);
+		}
+		return handle;
+	}
+
+	constexpr const char* kEmitterShapeNames[] = { "Point", "Sphere", "Box", "Cone", "Ring" };
+	constexpr const char* kVelocityModeNames[] = { "Direction", "Radial" };
 
 	TrailStyle StyleOf(const TrailComponent& trail)
 	{
@@ -99,6 +117,7 @@ void EditorSuite::RegisterVfxComponents()
 		RIZE_FIELD(GpuParticlesComponent, intensity, ComponentFieldType::Float, 0.0f, 100.0f),
 		RIZE_FIELD(GpuParticlesComponent, additive, ComponentFieldType::Bool, 0.0f, 0.0f),
 		RIZE_FIELD(GpuParticlesComponent, texture, ComponentFieldType::Asset, 0.0f, 0.0f),
+		RIZE_FIELD(GpuParticlesComponent, sprite, ComponentFieldType::Int, 0.0f, static_cast<float>(static_cast<int>(ParticleSprite::Count) - 1)),
 		RIZE_FIELD(GpuParticlesComponent, shape, ComponentFieldType::Int, 0.0f, 4.0f),
 		RIZE_FIELD(GpuParticlesComponent, velocityMode, ComponentFieldType::Int, 0.0f, 1.0f),
 		RIZE_FIELD(GpuParticlesComponent, shapeRadius, ComponentFieldType::Float, 0.0f, 1000.0f),
@@ -111,8 +130,20 @@ void EditorSuite::RegisterVfxComponents()
 		RIZE_FIELD(GpuParticlesComponent, parameters, ComponentFieldType::Text, 0.0f, 0.0f) });
 	for (ComponentField& field : particles.fields) {
 		const std::string_view name = field.name;
-		if (name == "shape") field.tooltip = "0 Point, 1 Sphere, 2 Box, 3 Cone (base disc), 4 Ring. Turns and scales with the object.";
-		else if (name == "velocityMode") field.tooltip = "0 Direction: a cone around Direction. 1 Radial: away from the centre of the shape.";
+		const auto choose = [&](const char* const* names, size_t count) {
+			field.choices = names;
+			field.choiceCount = static_cast<int>(count);
+		};
+		if (name == "shape") {
+			field.tooltip = "Where particles are born. Cone = its base disc. Turns and scales with the object.";
+			choose(kEmitterShapeNames, std::size(kEmitterShapeNames));
+		} else if (name == "velocityMode") {
+			field.tooltip = "Direction: a cone around Direction. Radial: away from the centre of the shape.";
+			choose(kVelocityModeNames, std::size(kVelocityModeNames));
+		} else if (name == "sprite") {
+			field.tooltip = "The shape of each particle while Texture is empty.";
+			choose(kParticleSpriteNames, std::size(kParticleSpriteNames));
+		}
 		else if (name == "stretchFactor") field.tooltip = "0 = round. Above 0 particles stretch along their velocity (sparks, rain).";
 		else if (name == "uprightBillboard") field.tooltip = "Quads stand on the world Y axis and only turn around it (flames, grass).";
 		else if (name == "material") field.tooltip = "A material graph (.vfxmat.json) that decides the colour of every pixel. Empty = Texture x Color.";
@@ -127,9 +158,10 @@ void EditorSuite::RegisterVfxComponents()
 		const auto any = [&](std::initializer_list<std::string_view> names) { return std::find(names.begin(), names.end(), name) != names.end(); };
 		// Size and colour keys are edited as a curve and a gradient below the fields
 		if (any({ "sizeStart", "sizeMiddle", "sizeEnd", "colorStart", "colorMiddle", "colorEnd", "middleTime", "useMiddleKey" })) return false;
+		if (name == "sprite" && p->texture[0] != '\0') return false; // a texture decides the shape
 		if (p->graph[0] == '\0') return true;
 		// A graph decides start, motion, size and colour: only emission and the look stay
-		return any({ "capacity", "emitRate", "burst", "emitting", "spawnBurst", "additive", "texture", "material", "stretchFactor",
+		return any({ "capacity", "emitRate", "burst", "emitting", "spawnBurst", "additive", "texture", "sprite", "material", "stretchFactor",
 			"uprightBillboard", "graph", "direction" });
 	};
 #ifdef USE_IMGUI
@@ -232,7 +264,8 @@ void EditorSuite::UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList)
 	const bool inPlay = sceneState_ != EditorSceneState::Edit || IsStandaloneMode();
 	const double wallClock = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 	const double now = inPlay ? gameTime_ : wallClock;
-	GpuParticles::GetInstance()->SetTime(static_cast<float>(std::fmod(now, 3600.0))); // materials that move (an hour keeps float precision)
+	graphShaderTime_ = static_cast<float>(std::fmod(now, 3600.0)); // materials that move (an hour keeps float precision)
+	GpuParticles::GetInstance()->SetTime(graphShaderTime_);
 	TrailRenderer::GetInstance()->SetTime(static_cast<float>(std::fmod(now, 3600.0)));
 	for (GameObject& obj : gameObjects_) {
 		auto* p = obj.isActive ? obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent) : nullptr;
@@ -275,7 +308,7 @@ void EditorSuite::UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList)
 		settings.bounce = p->bounce;
 		settings.additive = p->additive;
 		ApplyGpuParticleShape(*p, obj.worldMatrix, settings);
-		settings.textureHandle = p->texture[0] != '\0' ? TextureManager::GetInstance()->LoadTexture(ResolveAssetPath(p->texture)) : SoftCircleTexture();
+		settings.textureHandle = p->texture[0] != '\0' ? TextureManager::GetInstance()->LoadTexture(ResolveAssetPath(p->texture)) : ParticleSpriteTexture(p->sprite);
 		if (p->material[0] != '\0') {
 			if (const EffectMaterialEntry* material = GetEffectMaterial(p->material); material && material->ok) {
 				settings.material = material->key;
@@ -287,25 +320,16 @@ void EditorSuite::UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList)
 		if (p->graph[0] != '\0') {
 			if (const EffectMaterialEntry* graph = GetParticleGraph(p->graph); graph && graph->ok) {
 				settings.graph = graph->key;
-				// The graph's default, then this object's value, then what a script set
-				const std::map<std::string, Vector4> values = ParseEffectParameterValues(p->parameters);
-				const auto overrides = effectParameterOverrides_.find(obj.id);
-				for (size_t i = 0; i < graph->parameters.size() && i < GpuParticles::kGraphParameters; ++i) {
-					const std::string& name = graph->parameters[i].name;
-					Vector4 value = graph->parameters[i].value;
-					if (const auto it = values.find(name); it != values.end()) value = it->second;
-					if (overrides != effectParameterOverrides_.end()) {
-						if (const auto it = overrides->second.find(name); it != overrides->second.end()) value = it->second;
-					}
-					settings.graphParams[i] = value;
-				}
+				const auto values = ResolveGraphParameterValues(graph->parameters, p->parsedParameters.Get(p->parameters),
+					GraphParameterOverrides(obj.id, kGpuParticlesComponent));
+				for (size_t i = 0; i < GpuParticles::kGraphParameters && i < values.size(); ++i) settings.graphParams[i] = values[i];
 			}
 		}
 
 		const Vector3 origin{ obj.worldMatrix.m[3][0], obj.worldMatrix.m[3][1], obj.worldMatrix.m[3][2] };
 		GpuParticles::GetInstance()->Simulate(cmdList, obj.id, origin, deltaTime, emit, settings);
 	}
-	if (MaterialPreviewActive()) SimulateMaterialPreview(cmdList, wallClock);
+	if (MaterialPreviewActive() && materialEditor_.graph.kind != GraphKind::Mesh) SimulateMaterialPreview(cmdList, wallClock); // mesh graphs draw a model instead
 	GpuParticles::GetInstance()->EndFrame();
 }
 
@@ -314,13 +338,45 @@ namespace {
 	const Vector3 kMaterialPreviewOrigin{ 0.0f, -10000.0f, 0.0f };
 }
 
-bool EditorSuite::MaterialPreviewActive() const
+PreviewClaimant EditorSuite::PreviewOwner() const
 {
 #ifdef USE_IMGUI
-	// The asset preview of a 3D model uses the same target: that one wins while it is open
-	return showMaterialGraph_ && !materialEditorPath_.empty() && !(previewModel_ && previewObject3d_) && modelPreviewRT_.IsInitialized();
+	if (!modelPreviewRT_.IsInitialized()) return PreviewClaimant::None;
+	PreviewWants wants;
+	wants.model = previewModel_ && previewObject3d_;
+	wants.graph = showMaterialGraph_ && !materialEditorPath_.empty();
+	wants.effect = showEffectEditor_ && effectPreviewRoot_ != 0 && sceneState_ == EditorSceneState::Edit;
+	return PickPreviewOwner(wants, previewLastUsed_);
 #else
-	return false;
+	return PreviewClaimant::None;
+#endif
+}
+
+bool EditorSuite::MaterialPreviewActive() const
+{
+	return PreviewOwner() == PreviewClaimant::GraphWindow;
+}
+
+void EditorSuite::DrawOrbitPreviewImage(const char* id, float side, OrbitView& view, const char* tooltip)
+{
+#ifdef USE_IMGUI
+	// A button under the picture owns the mouse: dragging turns the camera instead of moving the window
+	const ImVec2 at = ImGui::GetCursorScreenPos();
+	ImGui::InvisibleButton(id, ImVec2(side, side));
+	ImGui::GetWindowDrawList()->AddImage(ImTextureRef((ImTextureID)modelPreviewRT_.GetSrvGPUHandle().ptr), at, ImVec2(at.x + side, at.y + side));
+	const ImVec2 drag = ImGui::IsItemActive() ? ImGui::GetIO().MouseDelta : ImVec2(0.0f, 0.0f);
+	float wheel = 0.0f;
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY); // the wheel zooms instead of scrolling the window
+		wheel = ImGui::GetIO().MouseWheel;
+	}
+	OrbitInput(view, drag.x, drag.y, wheel);
+	ImGui::SetItemTooltip("%s", tooltip);
+#else
+	(void)id;
+	(void)side;
+	(void)view;
+	(void)tooltip;
 #endif
 }
 
@@ -412,22 +468,87 @@ void EditorSuite::DrawDecals(ID3D12GraphicsCommandList* cmdList, const Camera& c
 	// Not in the depth the decals read: drawn over the marks like anything else in front of the floor
 	for (Object3d* held : decalExcluded_) held->Draw(cmdList);
 	decalExcluded_.clear();
+	// See-through mesh graphs last, before particles: Alpha Blend far to near, then Additive (order does not matter)
+	std::stable_sort(translucent_.begin(), translucent_.end(), [](const TranslucentDraw& a, const TranslucentDraw& b) {
+		if (a.sorted != b.sorted) return a.sorted;
+		return a.sorted && a.distance > b.distance;
+	});
+	for (const TranslucentDraw& draw : translucent_) draw.object->Draw(cmdList);
+	translucent_.clear();
 }
 
 bool EditorSuite::EffectPanelPreviewActive() const
 {
+	return PreviewOwner() == PreviewClaimant::EffectEditor;
+}
+
+void EditorSuite::DrawMeshGraphPreview(ID3D12GraphicsCommandList* cmdList, Camera& camera)
+{
 #ifdef USE_IMGUI
-	return showEffectEditor_ && effectPreviewRoot_ != 0 && sceneState_ == EditorSceneState::Edit && !MaterialPreviewActive() &&
-		!(previewModel_ && previewObject3d_) && modelPreviewRT_.IsInitialized();
+	// The open mesh graph on a sphere, a cube or the selected object's model, at the preview origin, PBR-lit by the preview light
+	const GameObject* selected = (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) ? &gameObjects_[selectedObjectIndex_] : nullptr;
+	Model* model = meshPreviewShape_ == 1 ? Model::CreateCube() : Model::CreateSphere();
+	if (meshPreviewShape_ == 2 && selected && selected->hasMesh) {
+		if (Model* own = ResolveMeshModel(*selected)) model = own;
+	}
+	if (!model) return;
+	if (!meshPreviewObject_) {
+		meshPreviewObject_ = std::make_unique<Object3d>();
+		meshPreviewObject_->Initialize();
+	}
+	Object3d& preview = *meshPreviewObject_;
+	if (preview.GetModel() != model) preview.SetModel(model);
+	Vector3 center{};
+	float extent = 1.0f;
+	model->GetBounds(center, extent);
+	const float scale = 1.6f / (std::max)(extent, 0.001f); // every model about as big as the sphere
+	preview.worldTransform.scale = { scale, scale, scale };
+	preview.worldTransform.rotation = { 0.0f, 0.0f, 0.0f };
+	preview.worldTransform.rotationQuat = Quaternion::Identity();
+	preview.worldTransform.translation = { kMaterialPreviewOrigin.x - center.x * scale, kMaterialPreviewOrigin.y - center.y * scale, kMaterialPreviewOrigin.z - center.z * scale };
+	if (Material* mat = preview.GetMaterial()) {
+		*mat = Material{};
+		mat->color = { 1.0f, 1.0f, 1.0f, 1.0f };
+		mat->enableLighting = 1;
+		mat->lightingType = 6; // PBR: roughness and metallic show
+		mat->roughness = 0.5f;
+		mat->uvTiling = { 1.0f, 1.0f };
+	}
+	uint32_t albedo = meshPreviewShape_ == 2 && selected ? selected->textureHandle : 0;
+	MaterialMaps maps;
+	uint64_t key = 0;
+	if (const EffectMaterialEntry* entry = GetMeshMaterial(materialEditorPath_); entry && entry->ok) {
+		key = entry->key;
+		const std::vector<uint32_t>& slots = entry->textureHandles;
+		if (!slots.empty() && slots[0] != 0) albedo = slots[0];
+		maps.normal = slots.size() > 1 ? slots[1] : 0;
+		maps.orm = slots.size() > 2 ? slots[2] : 0;
+		maps.emissive = slots.size() > 3 ? slots[3] : 0;
+	}
+	preview.SetMeshGraph(key);
+	preview.SetTextureHandle(albedo);
+	preview.SetMaterialMaps(maps);
+	camera.shaderTime = graphShaderTime_;
+	camera.Update();
+	preview.SetCamera(&camera);
+	preview.Update(0.0f);
+	if (previewLights_) {
+		previewLights_->SetCameraPosition(camera.translation);
+		previewLights_->SetView(camera, previewSceneRT_.GetWidth(), previewSceneRT_.GetHeight());
+		Object3d::StaticSetLightGroup(previewLights_.get());
+	}
+	preview.Draw(cmdList);
+	if (lights_) Object3d::StaticSetLightGroup(lights_);
 #else
-	return false;
+	(void)cmdList;
+	(void)camera;
 #endif
 }
 
 void EditorSuite::RenderPreviewPanel(ID3D12GraphicsCommandList* cmdList)
 {
 #ifdef USE_IMGUI
-	// Graph windows first: their preview emitter on a fixed camera. Else the Effect Editor's effect on its orbit camera.
+	// The graph window's preview emitter or the Effect Editor's effect, each on its own orbit camera
 	const bool graph = MaterialPreviewActive();
 	const GameObject* root = graph ? nullptr : FindGameObjectById(effectPreviewRoot_, false);
 	if (!graph && !root) return;
@@ -435,26 +556,17 @@ void EditorSuite::RenderPreviewPanel(ID3D12GraphicsCommandList* cmdList)
 	camera.aspectRatio = 1.0f;
 	camera.nearClip = 0.05f;
 	camera.orthographic = false;
-	if (graph) {
-		camera.fovY = 0.6f;
-		camera.farClip = 100.0f;
-		camera.translation = { kMaterialPreviewOrigin.x, kMaterialPreviewOrigin.y, kMaterialPreviewOrigin.z - 4.0f };
-		camera.rotation = { 0.0f, 0.0f, 0.0f };
-	} else {
-		// Orbit around the root (its preview motion included): the panel keeps the effect in view wherever it is
-		const Vector3 target{ root->worldMatrix.m[3][0], root->worldMatrix.m[3][1], root->worldMatrix.m[3][2] };
-		const float pitch = std::clamp(effectPanelPitch_, -1.4f, 1.4f);
-		const float distance = std::clamp(effectPanelDistance_, 0.5f, 200.0f);
-		camera.fovY = 0.7f;
-		camera.farClip = 1000.0f;
-		// Rotation (pitch, yaw) looks along +Z turned by yaw and tilted down by pitch: step back along that line
-		const Vector3 forward{ std::sin(effectPanelYaw_) * std::cos(pitch), -std::sin(pitch), std::cos(effectPanelYaw_) * std::cos(pitch) };
-		camera.translation = { target.x - forward.x * distance, target.y - forward.y * distance, target.z - forward.z * distance };
-		camera.rotation = { pitch, effectPanelYaw_, 0.0f };
-	}
+	// The effect's root moves with its preview motion: orbiting it keeps the effect in view wherever it is
+	const Vector3 target = graph ? kMaterialPreviewOrigin : Vector3{ root->worldMatrix.m[3][0], root->worldMatrix.m[3][1], root->worldMatrix.m[3][2] };
+	const OrbitPose pose = OrbitAround(target, graph ? materialPreviewView_ : effectPanelView_);
+	camera.fovY = graph ? 0.6f : 0.7f;
+	camera.farClip = graph ? 100.0f : 1000.0f;
+	camera.translation = pose.translation;
+	camera.rotation = pose.rotation;
 	camera.Update();
 	previewSceneRT_.BeginRender();
-	if (graph) GpuParticles::GetInstance()->DrawEmitter(cmdList, camera, GpuParticles::kPreviewEmitterId);
+	if (graph && materialEditor_.graph.kind == GraphKind::Mesh) DrawMeshGraphPreview(cmdList, camera);
+	else if (graph) GpuParticles::GetInstance()->DrawEmitter(cmdList, camera, GpuParticles::kPreviewEmitterId);
 	else DrawEffects(cmdList, camera, previewSceneRT_, effectPreviewRoot_);
 	previewSceneRT_.EndRender();
 	modelPreviewRT_.BeginRender(false);

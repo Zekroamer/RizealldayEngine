@@ -37,6 +37,8 @@ struct ComponentField {
 	float maxValue = 0.0f;
 	const char* tooltip = nullptr;
 	bool hidden = false;   // saved and reachable from scripts, but the Inspector leaves it to drawExtra
+	const char* const* choices = nullptr; // Int only: the Inspector shows a list of these names (value = index)
+	int choiceCount = 0;
 };
 
 #define RIZE_FIELD(Type, member, fieldType, minV, maxV) \

@@ -279,7 +279,7 @@ std::string NodeGraph::ToJson() const
 {
 	using SceneJson::Json;
 	Json root;
-	root["kind"] = kind == GraphKind::Particle ? "particle" : "material";
+	root["kind"] = kind == GraphKind::Particle ? "particle" : kind == GraphKind::Mesh ? "mesh" : "material";
 	root["nextId"] = nextId;
 	Json nodeArray = Json::array();
 	for (const GraphNode& n : nodes) {
@@ -322,7 +322,12 @@ bool NodeGraph::FromJson(const std::string& text, NodeGraph& out, std::string* w
 	NodeGraph g;
 	std::string kind;
 	SceneJson::Read(root, "kind", kind);
-	g.kind = kind == "particle" ? GraphKind::Particle : GraphKind::Material;
+	if (!kind.empty() && kind != "material" && kind != "particle" && kind != "mesh") {
+		// Made by a newer engine (e.g. a Mesh graph): reading it as a material would save it back as one
+		if (why) *why = "This is a \"" + kind + "\" graph from a newer engine version. It is not opened, so it is not overwritten. Update the engine to edit it.";
+		return false;
+	}
+	g.kind = kind == "particle" ? GraphKind::Particle : kind == "mesh" ? GraphKind::Mesh : GraphKind::Material;
 	SceneJson::Read(root, "nextId", g.nextId);
 	std::set<uint32_t> ids;
 	if (const Json* nodes = SceneJson::Find(root, "nodes"); nodes && nodes->is_array()) {
@@ -412,6 +417,34 @@ std::string NodeEmitContext::Declare(size_t i) const
 	return std::string(HlslTypeName(outTypes.at(i))) + " " + out.at(i) + " = ";
 }
 
+MeshBlend MeshOutputBlend(const GraphNode& meshOutput)
+{
+	const auto it = meshOutput.values.find("Blend Mode");
+	if (meshOutput.type != "Mesh Output" || it == meshOutput.values.end()) return MeshBlend::Opaque;
+	return static_cast<MeshBlend>(std::clamp(static_cast<int>(it->second.x + 0.5f), 0, 3));
+}
+
+bool MeshOutputIsMasked(const GraphNode& meshOutput)
+{
+	return MeshOutputBlend(meshOutput) == MeshBlend::Masked;
+}
+
+bool MeshOutputCastsShadow(const GraphNode& meshOutput)
+{
+	const auto it = meshOutput.values.find("Shadow");
+	return it == meshOutput.values.end() || it->second.x < 0.5f; // choice 0 = Full
+}
+
+const std::string& PinDefaultExpr(const PinDef& pin, uint32_t domain)
+{
+	return (domain & kDomainMesh) && !pin.meshExpr.empty() ? pin.meshExpr : pin.defaultExpr;
+}
+
+const std::string& PinDefaultLabel(const PinDef& pin, uint32_t domain)
+{
+	return (domain & kDomainMesh) && !pin.meshLabel.empty() ? pin.meshLabel : pin.defaultLabel;
+}
+
 int NodeEmitContext::AddTexture(const std::string& path) const
 {
 	if (!textures) return 0;
@@ -426,7 +459,7 @@ GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& 
 {
 	GeneratedGraphCode code;
 	const auto error = [&](uint32_t node, std::string message) { code.errors.push_back({ node, std::move(message) }); };
-	if (domain & kDomainMaterial) code.textures.push_back(""); // slot 0: the emitter's own texture
+	if (domain & (kDomainMaterial | kDomainMesh)) code.textures.push_back(""); // slot 0: the emitter's / object's own texture
 
 	// The output node of this domain
 	const GraphNode* output = nullptr;
@@ -504,8 +537,8 @@ GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& 
 					inputsOk = false;
 				}
 				ctx.in.push_back(Convert(source->second.first, source->second.second, wanted));
-			} else if (!pin.defaultExpr.empty()) {
-				ctx.in.push_back(Convert(pin.defaultExpr, pin.type == PinType::Any ? PinType::Float : pin.type, wanted));
+			} else if (const std::string& expr = PinDefaultExpr(pin, domain); !expr.empty()) {
+				ctx.in.push_back(Convert(expr, pin.type == PinType::Any ? PinType::Float : pin.type, wanted));
 			} else {
 				const auto it = node->values.find(pin.name);
 				const Vector4 value = it != node->values.end() ? it->second : pin.defaultValue;

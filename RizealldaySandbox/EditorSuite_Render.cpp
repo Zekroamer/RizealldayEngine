@@ -265,13 +265,22 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 		GameObject* obj = nullptr;
 		Model* model = nullptr;
 		AABB bounds{};
+		const EffectMaterialEntry* holes = nullptr; // a Masked mesh graph: the shadow runs it to cut the same holes
 	};
+	GraphicPipeline* pipeline = RizeEngine::GetGraphicPipeline();
 	std::vector<Caster> casters;
 	casters.reserve(gameObjects_.size());
 	for (auto& obj : gameObjects_) {
 		if (!obj.isActive || !obj.hasMesh || !obj.meshEnabled || !obj.castShadow) continue;
 		Model* model = ResolveMeshModel(obj);
-		if (model) casters.push_back({ &obj, model, CullingBounds(obj, *model, obj.worldMatrix, false) });
+		if (!model) continue;
+		const EffectMaterialEntry* holes = nullptr;
+		if (const auto* m = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); m && m->graph[0] != '\0' && pipeline) {
+			const EffectMaterialEntry* entry = GetMeshMaterial(m->graph);
+			if (entry && entry->ok && !entry->castsShadow) continue; // a see-through graph with Shadow None
+			if (entry && entry->ok && pipeline->MeshGraphShadowPso(entry->key)) holes = entry;
+		}
+		casters.push_back({ &obj, model, CullingBounds(obj, *model, obj.worldMatrix, false), holes });
 	}
 
 	shadowMap_.BeginShadowPass(cmdList);
@@ -285,7 +294,7 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 		cmdList->SetPipelineState(shadowMap_.GetPipelineState());
 		for (const Caster& caster : casters) {
 			if (enableFrustumCulling_ && !frustum.IsAABBVisible(caster.bounds)) continue;
-			if (enableInstancing_ && !caster.model->HasBones()) {
+			if (enableInstancing_ && !caster.model->HasBones() && !caster.holes) {
 				instances[caster.model].push_back(Mathematics::Multiply(caster.obj->worldMatrix, lightViewProjection));
 				continue;
 			}
@@ -312,7 +321,21 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 			const D3D12_GPU_VIRTUAL_ADDRESS boneAddr = paletteSource ? paletteSource->UploadBonePalette() : 0;
 			if (boneAddr == 0) continue; // first frame of this object: drawing without a palette would read a null constant buffer
 			cmdList->SetGraphicsRootConstantBufferView(4, boneAddr);
-			caster.model->DrawGeometry(cmdList);
+			if (!caster.holes) {
+				caster.model->DrawGeometry(cmdList);
+				continue;
+			}
+			// The graph's clip runs in the shadow too: it reads the graph time, the material and the texture slots
+			Object3d* look = obj.editObject3d ? obj.editObject3d.get() : obj.gameObject3d.get();
+			const D3D12_GPU_VIRTUAL_ADDRESS materialAddr = look ? dxCommon_->UploadConstants(*look->GetMaterial()) : dxCommon_->UploadConstants(Material{});
+			const D3D12_GPU_VIRTUAL_ADDRESS cameraAddr = camera.GetGPUVirtualAddress();
+			if (materialAddr == 0 || cameraAddr == 0) continue;
+			cmdList->SetPipelineState(pipeline->MeshGraphShadowPso(caster.holes->key));
+			cmdList->SetGraphicsRootConstantBufferView(0, materialAddr);
+			cmdList->SetGraphicsRootConstantBufferView(5, cameraAddr);
+			MaterialMaps maps = look ? look->GetMaterialMaps() : MaterialMaps{};
+			caster.model->Draw(cmdList, look ? look->GetTextureHandle() : obj.textureHandle, &maps, 1, nullptr);
+			cmdList->SetPipelineState(shadowMap_.GetPipelineState());
 		}
 
 		cmdList->SetPipelineState(shadowMap_.GetInstancedPipelineState());
@@ -330,6 +353,7 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 
 void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& camera, bool isEditView)
 {
+	camera.shaderTime = graphShaderTime_;
 	camera.Update();
 	if (lights_) {
 		lights_->SetCameraPosition(camera.translation);
@@ -348,6 +372,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 	std::vector<InstanceGroup> groups;
 	std::vector<Object3d*> singles;
 	decalExcluded_.clear();
+	translucent_.clear();
 	bool sceneHasDecals = false;
 	for (const auto& obj : gameObjects_) {
 		if (obj.isActive && obj.components.Has(kDecalComponent)) { sceneHasDecals = true; break; }
@@ -390,6 +415,25 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		MaterialMaps maps;
 		uint32_t albedoHandle = obj.textureHandle;
 		if (mat) ApplyPbrMaterial(obj, *mat, maps, albedoHandle);
+		// A Mesh Material that compiles replaces the look (Mesh Renderer / PBR values stay as they are)
+		uint64_t meshGraph = 0;
+		bool meshGraphInstanced = true; // Object Position reads the object's own transform, which instanced draws do not bind
+		MeshBlend meshBlend = MeshBlend::Opaque;
+		if (const auto* meshMaterial = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); meshMaterial && meshMaterial->graph[0] != '\0') {
+			if (const EffectMaterialEntry* entry = GetMeshMaterial(meshMaterial->graph); entry && entry->ok) {
+				meshGraph = entry->key;
+				meshGraphInstanced = entry->body.find("objectPosition") == std::string::npos;
+				meshBlend = entry->blend;
+				if (IsTranslucent(meshBlend) && mat) mat->outlineWidth = 0.0f; // see-through objects have no outline
+				// Graph texture slots: 0 = the object's texture unless the graph picks one, 1..3 go into the map slots
+				const std::vector<uint32_t>& slots = entry->textureHandles;
+				if (!slots.empty() && slots[0] != 0) albedoHandle = slots[0];
+				maps.normal = slots.size() > 1 ? slots[1] : 0;
+				maps.orm = slots.size() > 2 ? slots[2] : 0;
+				maps.emissive = slots.size() > 3 ? slots[3] : 0;
+			}
+		}
+		obj3d->SetMeshGraph(meshGraph);
 		obj3d->SetMaterialMaps(maps);
 		obj3d->SetTextureHandle(albedoHandle);
 		GeometryShaderMode gsMode = static_cast<GeometryShaderMode>(obj.geometryShaderEffect);
@@ -429,11 +473,17 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		}
 
 		visibleCount++;
+		if (IsTranslucent(meshBlend)) {
+			const Vector3& p = obj3d->worldTransform.translation;
+			const float dx = p.x - camera.translation.x, dy = p.y - camera.translation.y, dz = p.z - camera.translation.z;
+			translucent_.push_back({ obj3d.get(), meshBlend == MeshBlend::AlphaBlend, dx * dx + dy * dy + dz * dz });
+			continue;
+		}
 		if (sceneHasDecals && !ReceivesDecals(obj, model)) {
 			decalExcluded_.push_back(obj3d.get());
 			continue;
 		}
-		if (enableInstancing_ && model && mat && !model->HasBones() && gsMode == GeometryShaderMode::None && !obj.useGeometryShader &&
+		if (enableInstancing_ && model && mat && meshGraphInstanced && !model->HasBones() && gsMode == GeometryShaderMode::None && !obj.useGeometryShader &&
 			obj3d->GetBlendMode() == BlendMode::Opaque && mat->outlineWidth <= 0.0f) {
 			// FNV-1a over everything that must match. A 64-bit collision would only give one object the other's material.
 			uint64_t hash = 14695981039346656037ull;
@@ -442,6 +492,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 				for (size_t i = 0; i < size; ++i) { hash ^= bytes[i]; hash *= 1099511628211ull; }
 			};
 			mix(&model, sizeof(model));
+			mix(&meshGraph, sizeof(meshGraph));
 			mix(&albedoHandle, sizeof(albedoHandle));
 			mix(&maps, sizeof(maps));
 			mix(mat, sizeof(Material));
@@ -463,7 +514,8 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		const D3D12_GPU_VIRTUAL_ADDRESS materialAddr = dxCommon_->UploadConstants(*group.first->GetMaterial());
 		const D3D12_GPU_VIRTUAL_ADDRESS instanceAddr = dxCommon_->UploadData(group.matrices.data(), group.matrices.size() * sizeof(TransformationMatrix));
 		if (materialAddr == 0 || instanceAddr == 0) continue;
-		pipeline->BindInstanced(cmdList);
+		const uint64_t groupGraph = group.first->GetMeshGraph();
+		if (groupGraph == 0 || !pipeline->BindMeshGraphInstanced(cmdList, groupGraph)) pipeline->BindInstanced(cmdList);
 		cmdList->SetGraphicsRootConstantBufferView(0, materialAddr);
 		cmdList->SetGraphicsRootShaderResourceView(14, instanceAddr);
 		Object3d::BindSceneData(cmdList, &camera);

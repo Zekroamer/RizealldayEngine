@@ -8,10 +8,12 @@
 #include "render/EnvironmentProbe.h"
 #include "PbrMaterial.h"
 #include "VfxComponents.h"
+#include "MeshMaterial.h"
 #include "PostLooks.h"
 #include "EffectTiming.h"
 #include "NodeGraph.h"
 #include "GraphEditorModel.h"
+#include "PreviewPanel.h"
 #include "Timeline.h"
 #include "Terrain.h"
 #include "MapchipTileSet.h"
@@ -315,6 +317,9 @@ struct EffectMaterialEntry {
 	std::vector<GraphError> errors;      // why it is not ok (shown on the nodes in the graph editor)
 	std::string body;                    // the generated HLSL (trails build their own pipeline from it on first use)
 	std::vector<GraphParameter> parameters; // particle graphs: their parameters, in slot order
+	bool masked = false;                 // mesh graphs: cut holes, so shadows and outlines run the graph too
+	MeshBlend blend = MeshBlend::Opaque; // mesh graphs: Alpha Blend / Additive draw in the see-through pass
+	bool castsShadow = true;             // mesh graphs: see-through ones may cast nothing
 	bool loaded = false;
 	std::filesystem::file_time_type writeTime{};
 	double lastCheck = -1.0;
@@ -488,17 +493,42 @@ public:
 	void UpdateEffectPreview(float realDeltaTime);
 	void SetEffectPreviewMotion(EffectPreviewMotion motion, float radius, float cyclesPerSecond);
 	void DrawEffectEditorWindow();
+	// Effect Editor layer list (selected, undoable). Layers are children of the effect root.
+	enum class EffectLayerKind { Particles, Trail };
+	/// A new child of the effect root with GPU Particles or a Trail; 0 when rootId is not an effect root
+	uint32_t AddEffectLayer(uint32_t rootId, EffectLayerKind kind);
+	/// A copy of the layer (and its children) next to it, at the same place; 0 when it is not a layer below a root
+	uint32_t DuplicateEffectLayer(uint32_t layerId);
+	/// Removes one layer (with its children) at the end of the frame; the effect's root becomes the selection, so the
+	/// Effect Editor and its preview stay on the effect. The root itself is refused.
+	bool DeleteEffectLayer(uint32_t layerId);
+	/// Preview only (never saved, ignored in Play): a muted layer does not emit, a solo layer is the only one that does
+	void SetEffectLayerMuted(uint32_t layerId, bool muted);
+	void SetEffectLayerSolo(uint32_t layerId); // 0 = no solo
+	bool EffectLayerSilenced(uint32_t layerId) const;
+	/// Where a new effect appears: in front of the Scene camera
+	Vector3 NewEffectPosition() const;
 	/// Trails and GPU particles; onlyEffectRoot != 0 draws just that effect's layers (the Effect Editor's preview panel)
 	void DrawEffects(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target, uint32_t onlyEffectRoot = 0);
 	/// The Effect Editor shows the effect it previews in its own panel (shares the asset preview target, which a model
 	/// preview or the Material Graph's preview take first)
 	bool EffectPanelPreviewActive() const;
+	/// Which window shows the shared preview picture now (PickPreviewOwner over what each window wants)
+	PreviewClaimant PreviewOwner() const;
+	/// The preview picture with orbit controls: drag turns the camera, the wheel moves it closer
+	void DrawOrbitPreviewImage(const char* id, float side, OrbitView& view, const char* tooltip);
 	void RenderPreviewPanel(ID3D12GraphicsCommandList* cmdList); // graph window or Effect Editor preview, into modelPreviewRT_
 	/// Decals, then the objects RenderScene3D held back (decalExcluded_). Call right after RenderScene3D.
 	void DrawDecals(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target);
 	/// Moving things (Rigidbody, skinned models) are drawn after the decals, so a mark on the floor never paints a character
 	static bool ReceivesDecals(const GameObject& obj, const Model* model);
 	std::vector<Object3d*> decalExcluded_; // filled by RenderScene3D, drawn by DrawDecals
+	struct TranslucentDraw {
+		Object3d* object = nullptr;
+		bool sorted = false;  // Alpha Blend: back to front. Additive: any order.
+		float distance = 0.0f; // squared, from the camera
+	};
+	std::vector<TranslucentDraw> translucent_; // see-through mesh graphs: filled by RenderScene3D, drawn last by DrawDecals
 	/// Once per RenderViewports, outside any render pass
 	void UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList);
 	/// Moves skeletal animation time: Animator state machines when `runStateMachines` (Play), else the Inspector clip
@@ -763,6 +793,8 @@ public:
 	const EffectMaterialEntry* GetEffectMaterial(const std::string& assetPath);
 	/// A particle graph (.vfxparticle.json) built into a compute shader, checked again twice a second like materials
 	const EffectMaterialEntry* GetParticleGraph(const std::string& assetPath);
+	/// A Mesh-domain Material Graph file turned into an object pipeline (entry.key = GraphicPipeline mesh graph key)
+	const EffectMaterialEntry* GetMeshMaterial(const std::string& assetPath);
 	/// The first material or particle graph used in the scene that is missing or does not compile ("" = all fine)
 	std::string EffectGraphProblem();
 	/// A script's value for one parameter of the object's particle graph (until Stop / scene load). False when the
@@ -781,13 +813,21 @@ public:
 	/// Commits a value still being typed and saves unsaved changes (before another file opens or the window closes)
 	void FlushMaterialGraph();
 	/// An edit builds a new shader: drops the pipelines of `oldKey` unless another file still uses them
-	void ReleaseReplacedGraph(uint64_t oldKey, uint64_t newKey, bool particleGraph);
+	void ReleaseReplacedGraph(uint64_t oldKey, uint64_t newKey, GraphKind kind);
+	/// The cached graph of either kind (GetEffectMaterial / GetParticleGraph)
+	const EffectMaterialEntry* GetGraph(GraphKind kind, const std::string& assetPath);
+	/// A new graph file of `kind` from one of its templates in Assets/Effects ("Fire 1" when "Fire" exists); "" without a project
+	std::string CreateGraphFile(GraphKind kind, const std::string& name, const std::string& templateName);
 	/// Puts the material on the selected object's GPU Particles (undoable)
 	bool AssignMaterialToSelection(const std::string& assetPath);
+	/// Gives the object a Mesh Material with this mesh graph (adds the component when missing); false for objects without a mesh
+	bool AssignMeshGraph(uint32_t objectId, const std::string& assetPath);
 	/// Sets a texture setting of a graph node and its GUID ("<param> Guid"), so a rename or move keeps it
 	void SetMaterialTexture(GraphNode& node, const std::string& param, const std::string& assetPath);
 	/// Texture settings follow their GUID to where the file is now (the graph file itself is not rewritten)
 	void ResolveGraphTextures(NodeGraph& graph);
+	/// Texture handles of a graph's slots (0 = the emitter's / object's own texture, or a file that was not found)
+	std::vector<uint32_t> LoadGraphTextures(const std::vector<std::string>& textures, const char* label, const std::string& assetPath);
 	void DrawMaterialGraphWindow();
 	/// Particle graphs: the list of their parameters (name, type, default) in the graph window
 	void DrawGraphParametersPanel();
@@ -797,6 +837,8 @@ public:
 	/// The Material Graph shows its material on a small cloud of particles (shares the asset preview target)
 	bool MaterialPreviewActive() const;
 	void SimulateMaterialPreview(ID3D12GraphicsCommandList* cmdList, double wallClock);
+	/// The open mesh graph on the preview model (inside RenderPreviewPanel's target)
+	void DrawMeshGraphPreview(ID3D12GraphicsCommandList* cmdList, Camera& camera);
 	const PostProcess& PostEffects() const { return postProcess_; }
 	// Script entry point: hidden instances go into the pool in ProcessPendingSpawns (no Initialize until they are spawned)
 	bool QueuePrefabPrewarm(const char* prefabName, int count);
@@ -1267,9 +1309,12 @@ private:
 		bool failed = false;
 	};
 	std::unordered_map<std::string, MaterialAssetEntry> materialAssets_; // by asset path; every object using one follows it
-	std::unordered_map<std::string, EffectMaterialEntry> effectMaterials_; // material graphs by asset path
-	std::unordered_map<std::string, EffectMaterialEntry> particleGraphs_;  // particle graphs by asset path
-	std::unordered_map<uint32_t, std::map<std::string, Vector4>> effectParameterOverrides_; // object id -> script values
+	std::unordered_map<std::string, EffectMaterialEntry> graphCaches_[3]; // by GraphKind, then asset path
+	float graphShaderTime_ = 0.0f; // what graphs read as time this frame: Game time in Play, Wall clock in Edit
+	// Script (and Timeline) values of graph parameters: object id -> component name -> parameter name -> value
+	std::unordered_map<uint32_t, std::map<std::string, std::map<std::string, Vector4>>> effectParameterOverrides_;
+	/// The script values for one component of an object, nullptr when there are none
+	const std::map<std::string, Vector4>* GraphParameterOverrides(uint32_t objectId, const char* component) const;
 	/// Reads a graph file when it changed since the last look; false = nothing new (entry keeps its state or says why)
 	bool ReloadGraphFile(EffectMaterialEntry& entry, const std::string& assetPath, const char* label, NodeGraph& graph);
 	std::unordered_map<std::string, uint32_t> materialTextures_;
@@ -1717,10 +1762,15 @@ private:
 	bool materialNodeDrag_ = false;
 	bool materialNodeMoved_ = false;
 	bool materialAddFocus_ = false;
+	uint32_t materialMenuLinkNode_ = 0;     // the link a right-click picked: its input end
+	std::string materialMenuLinkPin_;
+	std::string materialCanvasNotice_;      // shown on the canvas for a few seconds (e.g. why a node could not connect)
+	double materialCanvasNoticeUntil_ = 0.0;
 	bool materialValueEditing_ = false;
 	bool materialSaveFailed_ = false; // the open file could not be written (read-only or held by another program)
 	Vector2 materialAddAt_{ 0.0f, 0.0f };
 	char materialPaletteSearch_[64] = {};
+	char materialNewName_[64] = {}; // start page: name of a new graph ("" = the template's name)
 	char materialAddSearch_[64] = {};
 	uint64_t materialCodeRevision_ = ~0ull;
 	uint64_t materialPreviewKey_ = 1; // material shown by the preview; a change restarts it with a burst
@@ -1737,10 +1787,14 @@ private:
 	EffectPreviewMotion effectPreviewMotion_ = EffectPreviewMotion::None;
 	float effectPreviewRadius_ = 2.0f;
 	float effectPreviewCycles_ = 0.5f;
+	std::unordered_set<uint32_t> effectMutedLayers_; // preview only
+	uint32_t effectSoloLayer_ = 0;                   // preview only, 0 = none
 	// Effect Editor preview panel: a camera orbiting the previewed effect (drag = turn, wheel = closer / farther)
-	float effectPanelYaw_ = 0.5f;
-	float effectPanelPitch_ = 0.3f;
-	float effectPanelDistance_ = 5.0f;
+	OrbitView effectPanelView_{ 0.5f, 0.3f, 5.0f };
+	OrbitView materialPreviewView_{}; // the graph window's preview, orbiting its preview emitter
+	int meshPreviewShape_ = 0;        // mesh graphs: 0 sphere, 1 cube, 2 the selected object's model
+	std::unique_ptr<Object3d> meshPreviewObject_;
+	PreviewClaimant previewLastUsed_ = PreviewClaimant::None; // graph window or Effect Editor, whichever was focused last
 	Camera effectPanelCamera_{};
 	void AdvanceEffectRoot(GameObject& root, float deltaTime, bool inPlay);
 	// Auto-save (EditorSuite_AutoSave.cpp)

@@ -2,7 +2,9 @@
 #include "base/DirectXCommon.h"
 #include "base/DXCManager.h"
 #include "base/Log.h"
+#include <algorithm>
 #include <cassert>
+#include <iterator>
 
 ShadowMap::~ShadowMap()
 {
@@ -181,6 +183,9 @@ void ShadowMap::CreatePipeline(DXCManager* dxc, ID3D12RootSignature* rootSignatu
 
 	HRESULT hr = device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&pipelineState_));
 	assert(SUCCEEDED(hr));
+	std::copy(std::begin(inputElementDescs), std::end(inputElementDescs), std::begin(inputElements_));
+	casterDesc_ = psoDesc;
+	casterDesc_.InputLayout = { inputElements_, _countof(inputElements_) };
 
 	Microsoft::WRL::ComPtr<IDxcBlob> instancedBlob = dxc->CompileShader(L"shaders/Shadow.Instanced.VS.hlsl", L"vs_6_0",
 		dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
@@ -188,6 +193,17 @@ void ShadowMap::CreatePipeline(DXCManager* dxc, ID3D12RootSignature* rootSignatu
 	psoDesc.VS = { instancedBlob->GetBufferPointer(), instancedBlob->GetBufferSize() };
 	hr = device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&instancedPipelineState_));
 	assert(SUCCEEDED(hr));
+}
+
+Microsoft::WRL::ComPtr<ID3D12PipelineState> ShadowMap::CreateCasterPso(IDxcBlob* vs, IDxcBlob* ps) const
+{
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
+	if (!dxCommon_ || !vs || !ps || !casterDesc_.pRootSignature) return pso;
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = casterDesc_;
+	desc.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+	desc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+	if (FAILED(dxCommon_->GetDevice()->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pso)))) pso.Reset();
+	return pso;
 }
 
 void ShadowMap::BeginShadowPass(ID3D12GraphicsCommandList* cmdList)

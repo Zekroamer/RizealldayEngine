@@ -28,6 +28,9 @@
 #include "MergeDriver.h"
 #include "NodeGraph.h"
 #include "GraphEditorModel.h"
+#include "ParticleSprites.h"
+#include "GraphDomain.h"
+#include "PreviewPanel.h"
 #include "base/DXCManager.h"
 #include <random>
 #include <set>
@@ -147,7 +150,9 @@ struct EditorSuiteTestAccess {
 	static void RecordGameViewRect(EditorSuite& s, float w, float h) { s.RecordGameViewRect(0.0f, 0.0f, w, h); }
 	static RenderTexture& EditViewRT(EditorSuite& s) { return s.editViewRT_; }
 	static GraphEditorModel& MaterialEditor(EditorSuite& s) { return s.materialEditor_; }
-	static void ForgetEffectMaterials(EditorSuite& s) { s.effectMaterials_.clear(); } // as after a restart
+	static void ForgetEffectMaterials(EditorSuite& s) { s.graphCaches_[static_cast<size_t>(GraphKind::Material)].clear(); } // as after a restart
+	static int& MeshPreviewShape(EditorSuite& s) { return s.meshPreviewShape_; }
+	static void ForgetMeshMaterials(EditorSuite& s) { s.graphCaches_[static_cast<size_t>(GraphKind::Mesh)].clear(); } // what saving in the graph window does
 	static RenderTexture& PreviewRT(EditorSuite& s) { return s.modelPreviewRT_; }
 	static void CloseMaterialGraph(EditorSuite& s) { s.materialEditorPath_.clear(); s.showMaterialGraph_ = false; }
 	static const std::string& MaterialEditorPath(EditorSuite& s) { return s.materialEditorPath_; }
@@ -5357,6 +5362,382 @@ float SignatureCell(const std::vector<float>& signature, int column, int row, in
 
 } // namespace
 
+TEST_CASE(Render, MeshMaterialDrawsTheGraphOrTheNormalLook)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	A::ProjectRoot(s) = A::TempRoot() / "MeshMaterialProject";
+	const fs::path dir = A::ProjectRoot(s) / "Assets" / "Effects";
+	fs::create_directories(dir);
+	const auto write = [&](const char* name, const NodeGraph& graph) {
+		std::ofstream(dir / (std::string(name) + ".vfxmesh.json")) << graph.ToJson();
+		return "Assets/Effects/" + std::string(name) + ".vfxmesh.json";
+	};
+	NodeGraph green = MakeMeshTemplate("Solid Color");
+	for (GraphNode& n : green.nodes) {
+		if (n.type == "Color") n.values["Color"] = { 0.0f, 1.0f, 0.0f, 1.0f };
+	}
+	const std::string greenPath = write("Green", green);
+	// A node this build does not know feeds the Base Color: the graph cannot be generated
+	NodeGraph broken = MakeMeshTemplate("Blank");
+	const uint32_t future = broken.AddNode("Color", -200.0f, 0.0f, lib);
+	broken.Connect(future, "RGB", broken.nodes.front().id, "Base Color", lib, nullptr);
+	broken.FindMutable(future)->type = "FutureNode";
+	const std::string brokenPath = write("Broken", broken);
+	A::ForgetMeshMaterials(s);
+
+	BuildBaselineScene(s);
+	A::State(s) = EditorSceneState::Play;
+	const std::vector<float> plain = CaptureGameViewSignature(s);
+	REQUIRE(plain.size() == kSignatureColumns * kSignatureRows * 3);
+	GameObject* cube = s.FindGameObjectByName("Unlit", false);
+	REQUIRE(cube != nullptr);
+	const uint32_t cubeId = cube->id;
+	REQUIRE(s.AddComponentByName(*cube, kMeshMaterialComponent));
+	const auto setGraph = [&](const std::string& path) {
+		auto* m = s.FindGameObjectById(cubeId, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+		strncpy_s(m->graph, path.c_str(), _TRUNCATE);
+	};
+
+	// The red Unlit cube turns green where it is on screen
+	setGraph(greenPath);
+	const EffectMaterialEntry* entry = s.GetMeshMaterial(greenPath);
+	REQUIRE(entry != nullptr);
+	CHECK_MSG(entry->ok, entry->errors.empty() ? std::string("no error") : entry->errors.front().message);
+	const std::vector<float> shaded = CaptureGameViewSignature(s);
+	REQUIRE(shaded.size() == plain.size());
+	size_t cell = 0;
+	float rise = 0.0f;
+	for (size_t i = 0; i < plain.size() / 3; ++i) {
+		if (shaded[i * 3 + 1] - plain[i * 3 + 1] > rise) { rise = shaded[i * 3 + 1] - plain[i * 3 + 1]; cell = i; }
+	}
+	CHECK_MSG(rise > 30.0f && shaded[cell * 3 + 1] > shaded[cell * 3] + 30.0f,
+		std::format("green rise {:.0f} at cell {}: {:.0f},{:.0f},{:.0f}", rise, cell, shaded[cell * 3], shaded[cell * 3 + 1], shaded[cell * 3 + 2]));
+
+	// A broken graph names its node and leaves the normal look
+	setGraph(brokenPath);
+	const EffectMaterialEntry* bad = s.GetMeshMaterial(brokenPath);
+	REQUIRE(bad != nullptr);
+	CHECK(!bad->ok);
+	REQUIRE(!bad->errors.empty());
+	CHECK(bad->errors.front().nodeId == future);
+	CHECK(s.EffectGraphProblem().find("Broken") != std::string::npos);
+	CHECK_NEAR(LargestSignatureDifference(plain, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+
+	// A saved edit shows at once; a material file is refused
+	setGraph(greenPath);
+	for (GraphNode& n : green.nodes) {
+		if (n.type == "Color") n.values["Color"] = { 0.0f, 0.0f, 1.0f, 1.0f };
+	}
+	write("Green", green);
+	A::ForgetMeshMaterials(s);
+	const std::vector<float> blue = CaptureGameViewSignature(s);
+	CHECK_MSG(blue[cell * 3 + 2] > blue[cell * 3 + 1] + 30.0f, std::format("after the edit {:.0f},{:.0f},{:.0f}", blue[cell * 3], blue[cell * 3 + 1], blue[cell * 3 + 2]));
+	std::ofstream(dir / "Particle.vfxmesh.json") << MakeMaterialTemplate("Blank").ToJson();
+	CHECK(!s.GetMeshMaterial("Assets/Effects/Particle.vfxmesh.json")->ok);
+
+	// Saved and loaded with the scene; removing it brings the old look back
+	const std::string json = s.SerializeSceneToString();
+	CHECK(json.find("Green.vfxmesh.json") != std::string::npos);
+	REQUIRE(s.RemoveComponentByName(*s.FindGameObjectById(cubeId, false), kMeshMaterialComponent));
+	CHECK_NEAR(LargestSignatureDifference(plain, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Render, MeshSurfaceIsLitUnlessUnlit)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	A::ProjectRoot(s) = A::TempRoot() / "MeshSurfaceProject";
+	const fs::path dir = A::ProjectRoot(s) / "Assets" / "Effects";
+	fs::create_directories(dir);
+	const auto write = [&](const char* name, const NodeGraph& graph) {
+		std::ofstream(dir / (std::string(name) + ".vfxmesh.json")) << graph.ToJson();
+		return "Assets/Effects/" + std::string(name) + ".vfxmesh.json";
+	};
+	const auto output = [](NodeGraph& g) -> GraphNode& { return g.nodes.front(); };
+	NodeGraph lit = MakeMeshTemplate("Blank");
+	output(lit).values["Base Color"] = { 0.6f, 0.6f, 0.6f, 0.0f };
+	const std::string litPath = write("Lit", lit);
+	NodeGraph unlit = lit;
+	output(unlit).values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	const std::string unlitPath = write("Unlit", unlit);
+	NodeGraph tilted = lit;
+	output(tilted).values["Normal"] = { 0.8f, 0.0f, 0.6f, 0.0f };
+	const std::string tiltedPath = write("Tilted", tilted);
+	NodeGraph marker = MakeMeshTemplate("Blank");
+	output(marker).values["Emissive"] = { 0.0f, 4.0f, 0.0f, 0.0f };
+	output(marker).values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	const std::string markerPath = write("Marker", marker);
+	A::ForgetMeshMaterials(s);
+
+	BuildBaselineScene(s);
+	A::State(s) = EditorSceneState::Play;
+	GameObject* sun = nullptr;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.hasLight && obj.lightType == GameObject::LightType::Directional) sun = &obj;
+	}
+	REQUIRE(sun != nullptr);
+	const uint32_t sunId = sun->id;
+	const uint32_t cubeId = s.FindGameObjectByName("Lambert", false)->id;
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(cubeId, false), kMeshMaterialComponent));
+	const auto capture = [&](const std::string& graph, float sunIntensity) {
+		strncpy_s(s.FindGameObjectById(cubeId, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent)->graph, graph.c_str(), _TRUNCATE);
+		s.FindGameObjectById(sunId, false)->lightIntensity = sunIntensity;
+		s.Update(0.0f, RizeEngine::GetInput());
+		return CaptureGameViewSignature(s);
+	};
+	// Find the cube's cell with a bright green unlit graph
+	const std::vector<float> plain = capture("", 1.0f);
+	const std::vector<float> marked = capture(markerPath, 1.0f);
+	REQUIRE(marked.size() == plain.size());
+	size_t cell = 0;
+	float rise = 0.0f;
+	for (size_t i = 0; i < plain.size() / 3; ++i) {
+		if (marked[i * 3 + 1] - plain[i * 3 + 1] > rise) { rise = marked[i * 3 + 1] - plain[i * 3 + 1]; cell = i; }
+	}
+	REQUIRE(rise > 30.0f);
+	const auto brightness = [&](const std::vector<float>& v) { return v[cell * 3] + v[cell * 3 + 1] + v[cell * 3 + 2]; };
+
+	// The cell also holds some lit ground: the unlit marker shows how much of the cell the sun changes without the cube
+	const float around = brightness(capture(markerPath, 2.0f)) - brightness(capture(markerPath, 0.5f));
+	// Lit: a stronger sun makes the cube brighter. Unlit: the sun does not matter.
+	const float litChange = brightness(capture(litPath, 2.0f)) - brightness(capture(litPath, 0.5f));
+	CHECK_MSG(litChange > around + 20.0f, std::format("lit +{:.0f}, around +{:.0f}", litChange, around));
+	const float unlitChange = brightness(capture(unlitPath, 2.0f)) - brightness(capture(unlitPath, 0.5f));
+	CHECK_MSG(std::abs(unlitChange - around) < 3.0f, std::format("unlit +{:.0f}, around +{:.0f}", unlitChange, around));
+	// A tilted normal changes how the light falls on it
+	const float flat = brightness(capture(litPath, 1.0f));
+	const float bent = brightness(capture(tiltedPath, 1.0f));
+	CHECK_MSG(std::abs(bent - flat) > 6.0f, std::format("normal {:.0f} vs {:.0f}", flat, bent));
+	s.FindGameObjectById(sunId, false)->lightIntensity = 1.0f;
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+	(void)lib;
+}
+
+TEST_CASE(Render, MaskedMeshGraphCutsTheObjectItsShadowAndOutline)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	A::ProjectRoot(s) = A::TempRoot() / "MeshMaskedProject";
+	const fs::path dir = A::ProjectRoot(s) / "Assets" / "Effects";
+	fs::create_directories(dir);
+	const auto write = [&](const char* name, const NodeGraph& graph) {
+		std::ofstream(dir / (std::string(name) + ".vfxmesh.json")) << graph.ToJson();
+		return "Assets/Effects/" + std::string(name) + ".vfxmesh.json";
+	};
+	const auto graph = [&](bool masked, float opacity) {
+		NodeGraph g = MakeMeshTemplate("Blank");
+		g.nodes.front().values["Base Color"] = { 0.1f, 0.9f, 0.1f, 0.0f };
+		g.nodes.front().values["Opacity"] = { opacity, 0.0f, 0.0f, 0.0f };
+		g.nodes.front().values["Blend Mode"] = { masked ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f };
+		return g;
+	};
+	const std::string cutPath = write("Cut", graph(true, 0.0f));
+	const std::string solidCutPath = write("SolidCut", graph(false, 0.0f));
+	const std::string keptPath = write("Kept", graph(true, 1.0f));
+	NodeGraph dither = graph(true, 1.0f);
+	const uint32_t fade = dither.AddNode("Dither Fade", -200.0f, 0.0f, lib);
+	dither.FindMutable(fade)->values["Fade"] = { 0.5f, 0.0f, 0.0f, 0.0f };
+	REQUIRE(dither.Connect(fade, "Opacity", dither.nodes.front().id, "Opacity", lib, nullptr));
+	const std::string ditherPath = write("Dither", dither);
+	A::ForgetMeshMaterials(s);
+
+	BuildBaselineScene(s);
+	A::State(s) = EditorSceneState::Play;
+	const uint32_t toonId = s.FindGameObjectByName("Toon", false)->id; // outlined, casts a shadow on the ground
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(toonId, false), kMeshMaterialComponent));
+	const auto setGraph = [&](uint32_t id, const std::string& path) {
+		strncpy_s(s.FindGameObjectById(id, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent)->graph, path.c_str(), _TRUNCATE);
+	};
+	const auto capture = [&] {
+		CaptureGameViewSignature(s); // the shadow pass runs before the objects pick up a new graph: settle one frame
+		return CaptureGameViewSignature(s);
+	};
+	s.FindGameObjectById(toonId, false)->isActive = false;
+	const std::vector<float> gone = capture();
+	s.FindGameObjectById(toonId, false)->isActive = true;
+	REQUIRE(!gone.empty());
+
+	// Masked with Opacity 0: the object, its shadow and its outline all disappear
+	setGraph(toonId, cutPath);
+	const EffectMaterialEntry* cut = s.GetMeshMaterial(cutPath);
+	REQUIRE(cut != nullptr);
+	CHECK_MSG(cut->ok && cut->masked, cut->errors.empty() ? std::string("not masked") : cut->errors.front().message);
+	CHECK_MSG(LargestSignatureDifference(gone, capture()) < 2.0f, "a fully cut object still shows (body, shadow or outline)");
+	// The same Opacity in Opaque mode, or Masked with Opacity 1: the object is there
+	setGraph(toonId, solidCutPath);
+	CHECK(LargestSignatureDifference(gone, capture()) > 20.0f);
+	setGraph(toonId, keptPath);
+	const std::vector<float> kept = capture();
+	CHECK(LargestSignatureDifference(gone, kept) > 20.0f);
+	// Its shadow is on screen (else the cut check above would not see a shadow that stayed)
+	s.FindGameObjectById(toonId, false)->castShadow = false;
+	CHECK_MSG(LargestSignatureDifference(kept, capture()) > 3.0f, "the Toon object's shadow is not in view");
+	s.FindGameObjectById(toonId, false)->castShadow = true;
+
+	// Dither Fade: two identical cubes with the same graph look the same instanced and drawn one by one
+	const uint32_t a = s.CreateCube("Dither A", { -1.0f, 3.5f, 0.0f }).id;
+	const uint32_t c = s.CreateCube("Dither B", { 1.0f, 3.5f, 0.0f }).id;
+	for (uint32_t id : { a, c }) {
+		REQUIRE(s.AddComponentByName(*s.FindGameObjectById(id, false), kMeshMaterialComponent));
+		setGraph(id, ditherPath);
+	}
+	const std::vector<float> instanced = capture();
+	A::Instancing(s) = false;
+	const std::vector<float> single = capture();
+	A::Instancing(s) = true;
+	CHECK_MSG(LargestSignatureDifference(instanced, single) < 2.0f, std::format("instanced vs single {:.1f}", LargestSignatureDifference(instanced, single)));
+	s.FindGameObjectById(a, false)->isActive = false;
+	s.FindGameObjectById(c, false)->isActive = false;
+	CHECK(LargestSignatureDifference(capture(), instanced) > 5.0f); // the half-faded cubes were drawn
+
+	// The Dissolve template is a Masked graph that compiles
+	const std::string dissolvePath = write("Dissolve", MakeMeshTemplate("Dissolve"));
+	const EffectMaterialEntry* dissolve = s.GetMeshMaterial(dissolvePath);
+	REQUIRE(dissolve != nullptr);
+	CHECK_MSG(dissolve->ok && dissolve->masked, dissolve->errors.empty() ? std::string("not masked") : dissolve->errors.front().message);
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Render, TranslucentMeshGraphsBlendInOrder)
+{
+	namespace fs = std::filesystem;
+	A::ProjectRoot(s) = A::TempRoot() / "MeshTranslucentProject";
+	const fs::path dir = A::ProjectRoot(s) / "Assets" / "Effects";
+	fs::create_directories(dir);
+	// blend: 2 = Alpha Blend, 3 = Additive; shadow: 0 = Full, 1 = None
+	const auto write = [&](const char* name, Vector4 color, float blend, float opacity, float shadow) {
+		NodeGraph g = MakeMeshTemplate("Blank");
+		GraphNode& o = g.nodes.front();
+		o.values["Base Color"] = color;
+		o.values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+		o.values["Blend Mode"] = { blend, 0.0f, 0.0f, 0.0f };
+		o.values["Opacity"] = { opacity, 0.0f, 0.0f, 0.0f };
+		o.values["Shadow"] = { shadow, 0.0f, 0.0f, 0.0f };
+		std::ofstream(dir / (std::string(name) + ".vfxmesh.json")) << g.ToJson();
+		return "Assets/Effects/" + std::string(name) + ".vfxmesh.json";
+	};
+	const std::string clearNone = write("ClearNone", { 0.1f, 0.9f, 0.1f, 0.0f }, 2.0f, 0.0f, 1.0f);
+	const std::string halfNone = write("HalfNone", { 0.1f, 0.9f, 0.1f, 0.0f }, 2.0f, 0.6f, 1.0f);
+	const std::string halfFull = write("HalfFull", { 0.1f, 0.9f, 0.1f, 0.0f }, 2.0f, 0.6f, 0.0f);
+	const std::string red = write("Red", { 1.0f, 0.0f, 0.0f, 0.0f }, 2.0f, 0.5f, 1.0f);
+	const std::string blue = write("Blue", { 0.0f, 0.0f, 1.0f, 0.0f }, 2.0f, 0.5f, 1.0f);
+	const std::string addRed = write("AddRed", { 0.6f, 0.0f, 0.0f, 0.0f }, 3.0f, 1.0f, 1.0f);
+	const std::string addBlue = write("AddBlue", { 0.0f, 0.0f, 0.6f, 0.0f }, 3.0f, 1.0f, 1.0f);
+	A::ForgetMeshMaterials(s);
+
+	BuildBaselineScene(s);
+	A::State(s) = EditorSceneState::Play;
+	const auto setGraph = [&](uint32_t id, const std::string& path) {
+		GameObject* obj = s.FindGameObjectById(id, false);
+		if (!obj->components.Has(kMeshMaterialComponent)) s.AddComponentByName(*obj, kMeshMaterialComponent);
+		strncpy_s(s.FindGameObjectById(id, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent)->graph, path.c_str(), _TRUNCATE);
+	};
+	const auto capture = [&] {
+		CaptureGameViewSignature(s); // the shadow pass uses the previous frame's look: settle one frame
+		return CaptureGameViewSignature(s);
+	};
+
+	// The Toon object (outlined, casting a shadow): see-through with Opacity 0 and no shadow = not there at all
+	const uint32_t toonId = s.FindGameObjectByName("Toon", false)->id;
+	GameObject* toon = s.FindGameObjectById(toonId, false);
+	toon->isActive = false;
+	const std::vector<float> gone = capture();
+	s.FindGameObjectById(toonId, false)->isActive = true;
+	setGraph(toonId, clearNone);
+	const EffectMaterialEntry* entry = s.GetMeshMaterial(clearNone);
+	REQUIRE(entry != nullptr);
+	CHECK_MSG(entry->ok && entry->blend == MeshBlend::AlphaBlend && !entry->castsShadow, entry->errors.empty() ? std::string("wrong mode") : entry->errors.front().message);
+	CHECK_MSG(LargestSignatureDifference(gone, capture()) < 2.0f, "a clear see-through object still shows (body, outline or shadow)");
+	// Shadow None casts nothing; Full casts
+	const auto shadowMatters = [&](const std::string& path) {
+		setGraph(toonId, path);
+		const std::vector<float> with = capture();
+		s.FindGameObjectById(toonId, false)->castShadow = false;
+		const std::vector<float> without = capture();
+		s.FindGameObjectById(toonId, false)->castShadow = true;
+		return LargestSignatureDifference(with, without);
+	};
+	CHECK_MSG(shadowMatters(halfNone) < 1.0f, "Shadow None still casts");
+	CHECK_MSG(shadowMatters(halfFull) > 3.0f, "Shadow Full casts nothing");
+	s.FindGameObjectById(toonId, false)->isActive = false;
+
+	// Two see-through boards high above the scene, the camera looks at them from both sides
+	const uint32_t nearBoard = s.CreateCube("Board Near", { 100.0f, 10.0f, 100.0f }).id;
+	const uint32_t farBoard = s.CreateCube("Board Far", { 100.0f, 10.0f, 101.0f }).id;
+	for (uint32_t id : { nearBoard, farBoard }) s.FindGameObjectById(id, false)->scale = { 4.0f, 4.0f, 0.2f };
+	const auto look = [&](bool fromFront) {
+		A::AimAudioListener(s, { 100.0f, 10.0f, fromFront ? 95.0f : 106.0f }, fromFront ? 0.0f : 3.14159265f);
+		const std::vector<float> v = capture();
+		return std::array<float, 3>{ SignatureCell(v, 8, 4, 0), SignatureCell(v, 8, 4, 1), SignatureCell(v, 8, 4, 2) };
+	};
+	for (uint32_t id : { nearBoard, farBoard }) s.FindGameObjectById(id, false)->isActive = false;
+	const auto sky = look(true);
+	for (uint32_t id : { nearBoard, farBoard }) s.FindGameObjectById(id, false)->isActive = true;
+	// One half-clear red board mixes with the sky: redder, but the sky still shows through
+	setGraph(nearBoard, red);
+	s.FindGameObjectById(farBoard, false)->isActive = false;
+	const auto mixed = look(true);
+	CHECK_MSG(mixed[0] > sky[0] + 8.0f && mixed[2] < sky[2] - 30.0f && mixed[2] > 60.0f, // the sky is bright: red can only rise a little
+		std::format("red over sky {:.0f},{:.0f},{:.0f} (sky {:.0f},{:.0f},{:.0f})", mixed[0], mixed[1], mixed[2], sky[0], sky[1], sky[2]));
+	// Red in front, blue behind: whichever is nearer the camera wins, from both sides
+	s.FindGameObjectById(farBoard, false)->isActive = true;
+	setGraph(farBoard, blue);
+	const auto front = look(true);
+	const auto back = look(false);
+	CHECK_MSG(front[0] > front[2] + 15.0f, std::format("from the red side {:.0f},{:.0f},{:.0f}", front[0], front[1], front[2]));
+	CHECK_MSG(back[2] > back[0] + 15.0f, std::format("from the blue side {:.0f},{:.0f},{:.0f}", back[0], back[1], back[2]));
+	// Additive: brighter than the sky, the same from both sides
+	setGraph(nearBoard, addRed);
+	setGraph(farBoard, addBlue);
+	const auto addFront = look(true);
+	const auto addBack = look(false);
+	CHECK(addFront[0] > sky[0] + 20.0f && addFront[2] >= sky[2]);
+	CHECK_MSG(std::abs(addFront[0] - addBack[0]) < 2.0f && std::abs(addFront[2] - addBack[2]) < 2.0f,
+		std::format("additive {:.0f},{:.0f} vs {:.0f},{:.0f}", addFront[0], addFront[2], addBack[0], addBack[2]));
+
+	// The Glass template is see-through without a shadow
+	std::ofstream(dir / "Glass.vfxmesh.json") << MakeMeshTemplate("Glass").ToJson();
+	const EffectMaterialEntry* glass = s.GetMeshMaterial("Assets/Effects/Glass.vfxmesh.json");
+	REQUIRE(glass != nullptr);
+	CHECK_MSG(glass->ok && glass->blend == MeshBlend::AlphaBlend && !glass->castsShadow, glass->errors.empty() ? std::string("wrong mode") : glass->errors.front().message);
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Render, MeshGraphTexturesSurviveAMove)
+{
+	const std::filesystem::path root = A::TempRoot() / "MeshTextureProject";
+	std::filesystem::remove_all(root);
+	A::ProjectRoot(s) = root;
+	REQUIRE(PlaceTestTexture(root, "Assets/Textures/stone.png"));
+	s.AssetDb().Refresh();
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	NodeGraph g = MakeMeshTemplate("Blank");
+	const uint32_t sample = g.AddNode("Texture Sample", -200.0f, 0.0f, lib);
+	REQUIRE(g.Connect(sample, "RGB", g.nodes.front().id, "Base Color", lib, nullptr));
+	s.SetMaterialTexture(*g.FindMutable(sample), "Texture", "Assets/Textures/stone.png");
+	std::filesystem::create_directories(root / "Assets" / "Effects");
+	std::ofstream(root / "Assets" / "Effects" / "Stone.vfxmesh.json") << g.ToJson();
+	const std::string path = "Assets/Effects/Stone.vfxmesh.json";
+	A::ForgetMeshMaterials(s);
+	const EffectMaterialEntry* before = s.GetMeshMaterial(path);
+	REQUIRE(before != nullptr);
+	CHECK_MSG(before->ok, before->errors.empty() ? std::string() : before->errors.front().message);
+	REQUIRE(before->textureHandles.size() == 2u);
+	CHECK(before->textureHandles[1] != 0u);
+	REQUIRE(s.MoveAssetAndUpdateReferences("Assets/Textures/stone.png", "Assets/Textures/rock.png"));
+	A::ForgetMeshMaterials(s);
+	const EffectMaterialEntry* after = s.GetMeshMaterial(path);
+	REQUIRE(after != nullptr && after->ok);
+	REQUIRE(after->textureHandles.size() == 2u);
+	CHECK(after->textureHandles[1] != 0u);
+}
+
 TEST_CASE(Post, LookSettingsChangeTheViewButNotTheHud)
 {
 	BuildBaselineScene(s);
@@ -8244,6 +8625,137 @@ TEST_CASE(Effects, ScriptsCanStopAnEffectLayer)
 	s.ProcessPendingDeletes();
 }
 
+TEST_CASE(Effects, ParticleSpritesHaveTheirShapes)
+{
+	// Alpha of one pixel of a 64 x 64 sprite: column, row from the top-left corner
+	constexpr uint32_t kSize = 64;
+	const auto alpha = [&](ParticleSprite sprite, uint32_t column, uint32_t row) {
+		return ParticleSprites::Pixels(sprite, kSize)[(static_cast<size_t>(row) * kSize + column) * 4 + 3];
+	};
+	for (int i = 0; i < static_cast<int>(ParticleSprite::Count); ++i) {
+		const auto sprite = static_cast<ParticleSprite>(i);
+		CHECK_MSG(ParticleSprites::Pixels(sprite, kSize).size() == kSize * kSize * 4, kParticleSpriteNames[i]);
+		CHECK_MSG(alpha(sprite, 0, 0) == 0, kParticleSpriteNames[i]); // nothing reaches the very corner
+	}
+	// Filled shapes are solid in the middle; the ring is hollow
+	for (ParticleSprite sprite : { ParticleSprite::SoftCircle, ParticleSprite::Circle, ParticleSprite::Square, ParticleSprite::Triangle, ParticleSprite::Diamond, ParticleSprite::Star }) {
+		CHECK(alpha(sprite, 32, 32) > 200);
+	}
+	CHECK(alpha(ParticleSprite::Ring, 32, 32) == 0);
+	CHECK(alpha(ParticleSprite::Ring, 55, 32) == 255); // on the band (radius 0.72)
+	// Near a corner of the picture (x = y = 0.73): only the square reaches it
+	CHECK(alpha(ParticleSprite::Square, 8, 8) == 255);
+	CHECK(alpha(ParticleSprite::Circle, 8, 8) == 0);
+	CHECK(alpha(ParticleSprite::Diamond, 8, 8) == 0);
+	CHECK(alpha(ParticleSprite::Triangle, 8, 8) == 0);
+	// The triangle points up: wide at the bottom, empty beside its tip
+	CHECK(alpha(ParticleSprite::Triangle, 12, 56) == 255);
+	CHECK(alpha(ParticleSprite::Triangle, 12, 10) == 0);
+	CHECK(alpha(ParticleSprite::Triangle, 32, 3) == 0);
+	// The diamond reaches the top middle, the star has a tip there and a notch between two tips
+	CHECK(alpha(ParticleSprite::Diamond, 32, 6) == 255);
+	CHECK(alpha(ParticleSprite::Star, 32, 7) == 255);
+	CHECK(alpha(ParticleSprite::Star, 47, 11) == 0);
+
+	// The Inspector lists the shapes by name
+	const ComponentInfo* info = ComponentRegistry::Get().Find(kGpuParticlesComponent);
+	REQUIRE(info != nullptr);
+	const auto field = std::find_if(info->fields.begin(), info->fields.end(), [](const ComponentField& f) { return std::string_view(f.name) == "sprite"; });
+	REQUIRE(field != info->fields.end());
+	CHECK(field->choiceCount == static_cast<int>(ParticleSprite::Count));
+}
+
+TEST_CASE(Effects, DeletingOneLayerKeepsTheOthers)
+{
+	for (const char* name : { "Blank", "Explosion", "Hit Spark" }) {
+		const uint32_t root = s.CreateEffectFromTemplate(name, { 0.0f, 0.0f, 0.0f });
+		REQUIRE(root != 0);
+		const uint32_t added = s.AddEffectLayer(root, EditorSuite::EffectLayerKind::Particles);
+		REQUIRE(added != 0);
+		const uint32_t copy = s.DuplicateEffectLayer(added);
+		REQUIRE(copy != 0);
+		std::vector<uint32_t> layers = s.FindGameObjectById(root, false)->childrenIds;
+		REQUIRE(layers.size() >= 3);
+		const uint32_t victim = layers[layers.size() / 2];
+		// The Effect Editor's Delete: the layer goes, the effect and its other layers stay, and the effect stays selected
+		CHECK(!s.DeleteEffectLayer(root));
+		A::Select(s, victim);
+		REQUIRE(s.DeleteEffectLayer(victim));
+		s.ProcessPendingDeletes();
+		CHECK_MSG(A::Primary(s) == s.FindGameObjectIndexById(root), name);
+		CHECK_MSG(s.FindGameObjectById(victim, false) == nullptr, name);
+		CHECK_MSG(s.FindGameObjectById(root, false) != nullptr, name);
+		for (uint32_t id : layers) {
+			if (id != victim) CHECK_MSG(s.FindGameObjectById(id, false) != nullptr, name);
+		}
+		s.QueueDeleteGameObjectById(root);
+		s.ProcessPendingDeletes();
+	}
+}
+
+TEST_CASE(Effects, LayerListBuildsAnEffectFromBlank)
+{
+	const Vector3 spawn = s.NewEffectPosition();
+	CHECK(std::isfinite(spawn.x) && std::isfinite(spawn.y) && std::isfinite(spawn.z));
+
+	const uint32_t root = s.CreateEffectFromTemplate("Blank", spawn);
+	REQUIRE(root != 0);
+	const uint32_t first = ChildNamed(s, root, "Particles");
+	REQUIRE(Particles(s, first) != nullptr);
+
+	// Add Layer: unique names, the chosen component, only below an effect root
+	const uint32_t second = s.AddEffectLayer(root, EditorSuite::EffectLayerKind::Particles);
+	REQUIRE(second != 0);
+	CHECK(s.FindGameObjectById(second, false)->name == "Particles 2");
+	CHECK(s.FindGameObjectById(second, false)->parentId == static_cast<int>(root));
+	const uint32_t trail = s.AddEffectLayer(root, EditorSuite::EffectLayerKind::Trail);
+	REQUIRE(trail != 0);
+	CHECK(s.FindGameObjectById(trail, false)->components.Has(kTrailComponent));
+	CHECK(s.AddEffectLayer(second, EditorSuite::EffectLayerKind::Particles) == 0);
+
+	// Duplicate: next to the original, at the same place, with its own emitter; the root itself is not a layer copy
+	s.FindGameObjectById(second, false)->translation = { 0.5f, 0.25f, 0.0f };
+	const uint32_t copy = s.DuplicateEffectLayer(second);
+	REQUIRE(copy != 0);
+	const GameObject* copied = s.FindGameObjectById(copy, false);
+	CHECK(copied->parentId == static_cast<int>(root));
+	CHECK_NEAR(copied->translation.x, 0.5f, 1e-5f);
+	CHECK_NEAR(copied->translation.y, 0.25f, 1e-5f);
+	CHECK(Particles(s, copy) != nullptr);
+	CHECK(s.DuplicateEffectLayer(root) == 0);
+
+	// Mute and solo silence layers in the Edit preview only
+	s.SetEffectLayerMuted(second, true);
+	s.StartEffectPreview(root);
+	s.UpdateEffectPreview(0.05f);
+	CHECK(Particles(s, first)->effectGate == kEffectGateOn);
+	CHECK(Particles(s, second)->effectGate == kEffectGateOff);
+	s.SetEffectLayerSolo(first);
+	s.UpdateEffectPreview(0.05f);
+	CHECK(Particles(s, first)->effectGate == kEffectGateOn);
+	CHECK(Particles(s, copy)->effectGate == kEffectGateOff);
+	CHECK(s.EffectLayerSilenced(trail));
+	s.StopEffectPreview();
+	A::State(s) = EditorSceneState::Play;
+	s.UpdateEffects(0.05f);
+	CHECK(Particles(s, second)->effectGate == kEffectGateOn); // the game never hears the preview's mute
+	A::State(s) = EditorSceneState::Edit;
+	s.SetEffectLayerSolo(0);
+	s.SetEffectLayerMuted(second, false);
+	CHECK(!s.EffectLayerSilenced(second));
+	s.ResetEffects();
+
+	// Move: the layer list follows the sibling order
+	REQUIRE(s.MoveGameObjectAmongSiblings(trail, -1));
+	const auto& children = s.FindGameObjectById(root, false)->childrenIds;
+	const auto at = [&](uint32_t id) { return std::find(children.begin(), children.end(), id) - children.begin(); };
+	CHECK(at(trail) < at(copy));
+
+	s.QueueDeleteGameObjectById(root);
+	s.ProcessPendingDeletes();
+	CHECK(s.FindGameObjectById(first, false) == nullptr);
+}
+
 TEST_CASE(Vfx, PooledEmittersKeepTheirBuffer)
 {
 	A::AimAudioListener(s, { 0.0f, 0.0f, -20.0f }, 0.0f);
@@ -8406,6 +8918,137 @@ TEST_CASE(Graph, JsonRoundTripAndBadFiles)
 	CHECK(cleaned.links.empty());
 }
 
+TEST_CASE(Graph, NewerGraphKindsAreNotOpened)
+{
+	// A graph kind this build does not know (a graph from a newer engine) must not load as a material:
+	// the window would save it back as one and the teammate's file would be lost
+	NodeGraph g;
+	std::string why;
+	CHECK(!NodeGraph::FromJson("{ \"kind\": \"terrain\", \"nextId\": 2, \"nodes\": [] }", g, &why));
+	CHECK(why.find("terrain") != std::string::npos);
+	// Files without a kind are old material graphs; the known kinds load as before
+	why.clear();
+	CHECK(NodeGraph::FromJson("{ \"nextId\": 1, \"nodes\": [] }", g, &why));
+	CHECK(g.kind == GraphKind::Material);
+	CHECK(NodeGraph::FromJson("{ \"kind\": \"particle\", \"nextId\": 1, \"nodes\": [] }", g, &why));
+	CHECK(g.kind == GraphKind::Particle);
+}
+
+TEST_CASE(Graph, TemplateKeepsTheGraphParameters)
+{
+	// Objects store values for a graph's parameters by name: replacing the graph with a template keeps them
+	GraphEditorModel m;
+	NodeGraph start = MakeParticleTemplate("Blank");
+	start.parameters.push_back({ "Strength", PinType::Float, { 2.5f, 0.0f, 0.0f, 0.0f } });
+	m.Reset(start);
+	const NodeGraph swirl = MakeParticleTemplate("Magic Swirl");
+	m.ReplaceWithTemplate(swirl);
+	CHECK(m.graph.nodes.size() == swirl.nodes.size());
+	REQUIRE(m.graph.FindParameter("Strength") >= 0);
+	CHECK_NEAR(m.graph.parameters[static_cast<size_t>(m.graph.FindParameter("Strength"))].value.x, 2.5f, 1e-6f);
+	// The template's own parameters keep their slots (Parameter nodes read them by position)
+	for (size_t i = 0; i < swirl.parameters.size(); ++i) CHECK(m.graph.parameters[i].name == swirl.parameters[i].name);
+	CHECK(m.Undo());
+	CHECK(m.graph.nodes.size() == start.nodes.size());
+}
+
+TEST_CASE(Effects, LoopWithAnEndlessLayerIsReported)
+{
+	const std::vector<EffectLayerWindow> timed = { { 0.0f, 1.0f, 0.5f }, { 0.2f, 0.5f, 0.0f } };
+	const std::vector<EffectLayerWindow> endless = { { 0.0f, 1.0f, 0.5f }, { 0.0f, 0.0f, 0.0f } };
+	CHECK(!EffectLoopNeverRestarts(timed, true));
+	CHECK(EffectLoopNeverRestarts(endless, true));
+	CHECK(!EffectLoopNeverRestarts(endless, false)); // without Loop an endless layer is what the user wants
+}
+
+TEST_CASE(Graph, DomainsDescribeEveryKind)
+{
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	// Files are told apart by their ending; anything else is not a graph
+	REQUIRE(GraphDomainForFile("Assets/Effects/Fire.vfxmat.json") != nullptr);
+	CHECK(GraphDomainForFile("Assets/Effects/Fire.vfxmat.json")->kind == GraphKind::Material);
+	REQUIRE(GraphDomainForFile("Assets/Effects/Fountain.vfxparticle.json") != nullptr);
+	CHECK(GraphDomainForFile("Assets/Effects/Fountain.vfxparticle.json")->kind == GraphKind::Particle);
+	CHECK(GraphDomainForFile("Assets/Prefabs/Fire.prefab.json") == nullptr);
+	for (const GraphDomainInfo& d : GraphDomains()) {
+		CHECK(&GraphDomainFor(d.kind) == &d);
+		REQUIRE(!d.stages.empty());
+		CHECK(!d.stages.front().optional); // the first stage is what the graph is for
+		CHECK(d.NodeDomains() != 0);
+		REQUIRE(!d.templates.empty());
+		// Every template makes a graph of this kind whose stages generate without problems
+		for (const char* name : d.templates) {
+			const NodeGraph g = d.makeTemplate(name);
+			CHECK_MSG(g.kind == d.kind, name);
+			const GraphStagesCode code = GenerateGraphStages(g, lib);
+			CHECK_MSG(code.ok && code.stages.size() == d.stages.size(), name);
+		}
+	}
+	// An optional stage without its output node is skipped, not reported
+	NodeGraph spawnOnly = GraphDomainFor(GraphKind::Particle).makeTemplate("Blank");
+	std::erase_if(spawnOnly.nodes, [](const GraphNode& n) { return n.type == "Update Output"; });
+	const GraphStagesCode code = GenerateGraphStages(spawnOnly, lib);
+	CHECK(code.ok);
+	REQUIRE(code.stages.size() == 2);
+	CHECK(code.stages[1].body.empty());
+}
+
+TEST_CASE(Graph, ParameterValuesFollowOneOrder)
+{
+	// Graph default < the object's value < a script's
+	const std::vector<GraphParameter> graph = {
+		{ "Strength", PinType::Float, { 1.0f, 0.0f, 0.0f, 0.0f } },
+		{ "Tint", PinType::Float4, { 1.0f, 1.0f, 1.0f, 1.0f } },
+		{ "Wind", PinType::Float3, { 0.0f, 0.0f, 0.0f, 0.0f } },
+	};
+	ParsedGraphParameters parsed;
+	const std::map<std::string, Vector4>& objectValues = parsed.Get("Strength=2 0 0 0;Tint=1 0 0 1;Unknown=9 9 9 9");
+	const std::map<std::string, Vector4> script = { { "Strength", { 5.0f, 0.0f, 0.0f, 0.0f } } };
+	const auto values = ResolveGraphParameterValues(graph, objectValues, &script);
+	CHECK_NEAR(values[0].x, 5.0f, 1e-6f); // the script wins
+	CHECK_NEAR(values[1].y, 0.0f, 1e-6f); // the object's red tint
+	CHECK_NEAR(values[2].x, 0.0f, 1e-6f); // the graph's default
+	CHECK_NEAR(values[3].x, 0.0f, 1e-6f); // past the graph's parameters
+	const auto noScript = ResolveGraphParameterValues(graph, objectValues, nullptr);
+	CHECK_NEAR(noScript[0].x, 2.0f, 1e-6f);
+	// The text is parsed again only when it changes
+	CHECK(parsed.Get("Strength=3 0 0 0").at("Strength").x == 3.0f);
+	CHECK(parsed.Get("").empty());
+}
+
+TEST_CASE(Effects, PreviewPictureGoesToTheWindowUsedLast)
+{
+	PreviewWants both;
+	both.graph = true;
+	both.effect = true;
+	// The graph window and the Effect Editor take turns: whichever was used last shows its picture
+	CHECK(PickPreviewOwner(both, PreviewClaimant::GraphWindow) == PreviewClaimant::GraphWindow);
+	CHECK(PickPreviewOwner(both, PreviewClaimant::EffectEditor) == PreviewClaimant::EffectEditor);
+	CHECK(PickPreviewOwner(both, PreviewClaimant::None) == PreviewClaimant::GraphWindow);
+	// Alone, each gets it whatever was used last; a model preview always wins
+	PreviewWants effectOnly;
+	effectOnly.effect = true;
+	CHECK(PickPreviewOwner(effectOnly, PreviewClaimant::GraphWindow) == PreviewClaimant::EffectEditor);
+	PreviewWants all = both;
+	all.model = true;
+	CHECK(PickPreviewOwner(all, PreviewClaimant::EffectEditor) == PreviewClaimant::ModelPreview);
+	CHECK(PickPreviewOwner(PreviewWants{}, PreviewClaimant::EffectEditor) == PreviewClaimant::None);
+	CHECK(std::string(PreviewPausedReason(PreviewClaimant::GraphWindow)).size() > 0);
+
+	// The default orbit is the graph window's old fixed camera: 4 units in front, looking along +Z
+	const OrbitPose pose = OrbitAround({ 0.0f, -10000.0f, 0.0f }, OrbitView{});
+	CHECK_NEAR(pose.translation.x, 0.0f, 1e-4f);
+	CHECK_NEAR(pose.translation.y, -10000.0f, 1e-2f);
+	CHECK_NEAR(pose.translation.z, -4.0f, 1e-4f);
+	CHECK_NEAR(pose.rotation.x, 0.0f, 1e-6f);
+	// Dragging and the wheel stay inside their limits
+	OrbitView view;
+	OrbitInput(view, 0.0f, 10000.0f, 0.0f);
+	CHECK_NEAR(view.pitch, kOrbitMaxPitch, 1e-6f);
+	OrbitInput(view, 0.0f, 0.0f, 100.0f);
+	CHECK_NEAR(view.distance, kOrbitMinDistance, 1e-6f);
+}
+
 TEST_CASE(Graph, CodegenOrdersNodesAndConvertsTypes)
 {
 	const NodeLibrary& lib = NodeLibrary::Effects();
@@ -8475,6 +9118,43 @@ TEST_CASE(Graph, EveryNodeCompilesToHlsl)
 		++checked;
 	}
 	CHECK(checked >= 20);
+
+	// Mesh domain: each node feeds the Mesh Output and the object pixel shader with the graph must compile
+	int meshChecked = 0;
+	for (const NodeDef& def : lib.All()) {
+		if (!(def.domains & kDomainMesh) || def.isOutput) continue;
+		NodeGraph g;
+		g.kind = GraphKind::Mesh;
+		const uint32_t node = g.AddNode(def.type, 0.0f, 0.0f, lib);
+		const uint32_t out = g.AddNode("Mesh Output", 200.0f, 0.0f, lib);
+		std::string why;
+		bool linked = false;
+		for (const PinDef& pin : def.outputs) {
+			if (g.Connect(node, pin.name, out, "Roughness", lib, &why) || g.Connect(node, pin.name, out, "Base Color", lib, &why)) {
+				linked = true;
+				break;
+			}
+		}
+		CHECK_MSG(linked, def.type + ": no output reaches the Mesh Output");
+		const GeneratedGraphCode code = GenerateGraphCode(g, lib, kDomainMesh);
+		CHECK_MSG(code.ok, def.type + " (mesh): " + (code.errors.empty() ? std::string() : code.errors.front().message));
+		std::string error;
+		const auto blob = dxc->TryCompileShaderSource(GraphicPipeline::MeshGraphShaderSource(code.body), L"GraphMeshTest.PS.hlsl", L"ps_6_0", &error);
+		CHECK_MSG(blob != nullptr, def.type + " (mesh): " + error);
+		++meshChecked;
+	}
+	CHECK(meshChecked >= 25);
+	// The full Mesh Output (every pin and Unlit) compiles too
+	NodeGraph full = MakeMeshTemplate("Blank");
+	full.nodes.front().values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	const GeneratedGraphCode fullCode = GenerateGraphCode(full, lib, kDomainMesh);
+	REQUIRE(fullCode.ok);
+	std::string fullError;
+	CHECK_MSG(dxc->TryCompileShaderSource(GraphicPipeline::MeshGraphShaderSource(fullCode.body), L"GraphMeshFull.PS.hlsl", L"ps_6_0", &fullError) != nullptr, fullError);
+	// Particle-only nodes are not offered on meshes
+	CHECK((lib.Find("Particle Age")->domains & kDomainMesh) == 0);
+	CHECK((lib.Find("UV")->domains & kDomainMesh) == 0);
+	CHECK((lib.Find("Noise")->domains & kDomainMesh) != 0);
 
 	// Broken HLSL: an error message and no crash
 	std::string error;
@@ -9609,6 +10289,89 @@ TEST_CASE(Vfx, MaterialPreviewShowsTheMaterial)
 	CHECK_MSG(lead(bluePicture, 0, 1) < 30.0f, "the red particles of the last material are gone");
 	A::CloseMaterialGraph(s);
 	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Vfx, MeshGraphPreviewShowsTheShapeAndTheGraph)
+{
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	A::ProjectRoot(s) = A::TempRoot() / "MeshPreviewProject";
+	const std::filesystem::path dir = A::ProjectRoot(s) / "Assets" / "Effects";
+	std::filesystem::create_directories(dir);
+	NodeGraph red = MakeMeshTemplate("Blank");
+	red.nodes.front().values["Base Color"] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	red.nodes.front().values["Emissive"] = { 3.0f, 0.0f, 0.0f, 0.0f };
+	red.nodes.front().values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	std::ofstream(dir / "PreviewRed.vfxmesh.json") << red.ToJson();
+	const std::string path = "Assets/Effects/PreviewRed.vfxmesh.json";
+	A::ForgetMeshMaterials(s);
+	const auto redLead = [](const std::vector<float>& picture) {
+		float best = -255.0f;
+		for (size_t i = 0; i + 2 < picture.size(); i += 3) best = (std::max)(best, picture[i] - picture[i + 1]);
+		return best;
+	};
+	const auto look = [&](int shape) {
+		A::MeshPreviewShape(s) = shape;
+		std::vector<float> picture;
+		for (int i = 0; i < 3; ++i) picture = CaptureViewSignature(s, A::PreviewRT(s));
+		return picture;
+	};
+	REQUIRE(s.OpenMaterialGraph(path));
+	CHECK(s.PreviewOwner() == PreviewClaimant::GraphWindow);
+	const std::vector<float> sphere = look(0);
+	REQUIRE(!sphere.empty());
+	CHECK_MSG(redLead(sphere) > 60.0f, std::format("sphere: red over green by {:.0f}", redLead(sphere)));
+	const std::vector<float> cube = look(1);
+	REQUIRE(cube.size() == sphere.size());
+	CHECK_MSG(redLead(cube) > 60.0f, std::format("cube: red over green by {:.0f}", redLead(cube)));
+	CHECK_MSG(LargestSignatureDifference(sphere, cube) > 20.0f, "a cube and a sphere have different outlines");
+	// The selected object's model (a quad here: a flat square, not a ball)
+	GameObject& plane = s.CreateQuad("Preview Quad");
+	A::Select(s, plane.id);
+	const std::vector<float> own = look(2);
+	CHECK_MSG(LargestSignatureDifference(own, sphere) > 20.0f, "the selected quad is shown, not the sphere");
+	A::MeshPreviewShape(s) = 0;
+	A::CloseMaterialGraph(s);
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+	(void)lib;
+}
+
+TEST_CASE(Graph, MeshDomainOffersOnlyMeshNodesAndAssignsToMeshes)
+{
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const auto has = [&](uint32_t domain, const char* type) {
+		for (const NodeDef* d : SearchNodes(lib, "", domain)) {
+			if (d->type == type) return true;
+		}
+		return false;
+	};
+	const uint32_t mesh = GraphDomainFor(GraphKind::Mesh).NodeDomains();
+	CHECK(has(mesh, "Fresnel"));
+	CHECK(has(mesh, "Noise"));
+	CHECK(has(mesh, "Mesh UV"));
+	CHECK(!has(mesh, "Particle Age"));
+	CHECK(!has(mesh, "Gravity"));
+	CHECK(!has(mesh, "Material Output"));
+	CHECK(!has(GraphDomainFor(GraphKind::Material).NodeDomains(), "Fresnel"));
+	CHECK(GraphDomainForFile("Assets/Effects/Rock.vfxmesh.json") != nullptr);
+	CHECK(std::string(GraphDomainForFile("Assets/Effects/Rock.vfxmesh.json")->projectTag) == "[MSH]");
+
+	// A mesh graph goes onto objects with a mesh only, and the step can be undone
+	A::ProjectRoot(s) = A::TempRoot() / "MeshAssignProject";
+	const std::string path = s.CreateGraphFile(GraphKind::Mesh, "Rock", "Solid Color");
+	REQUIRE(!path.empty());
+	CHECK(path.ends_with(".vfxmesh.json"));
+	const uint32_t empty = s.CreateGameObject("No Mesh", GameObjectType::Empty).id;
+	CHECK(!s.AssignMeshGraph(empty, path));
+	CHECK(!s.FindGameObjectById(empty, false)->components.Has(kMeshMaterialComponent));
+	const uint32_t cube = s.CreateCube("Rock").id;
+	s.PushUndoSnapshot();
+	CHECK(!s.AssignMeshGraph(cube, "Assets/Effects/Glow.vfxmat.json")); // not a mesh graph
+	REQUIRE(s.AssignMeshGraph(cube, path));
+	const auto* m = s.FindGameObjectById(cube, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	REQUIRE(m != nullptr);
+	CHECK(std::string(m->graph) == path);
+	s.Undo();
+	CHECK(!s.FindGameObjectById(cube, false)->components.Has(kMeshMaterialComponent));
 }
 
 TEST_CASE(Vfx, GpuParticlesInspectorShowsOnlyTheFieldsInUse)

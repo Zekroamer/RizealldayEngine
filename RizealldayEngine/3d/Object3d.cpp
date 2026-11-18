@@ -181,7 +181,7 @@ void Object3d::Draw(ID3D12GraphicsCommandList* cmdList) {
     }
 
     // Bind pipeline with matching blend mode for this object
-    if (sPipeline_) {
+    if (sPipeline_ && !(meshGraphKey_ != 0 && sPipeline_->BindMeshGraph(cmdList, meshGraphKey_))) {
         GeometryShaderMode gsMode = geometryShaderMode;
         if (gsMode == GeometryShaderMode::None && useGeometryShader) {
             gsMode = GeometryShaderMode::PassThrough;
@@ -199,7 +199,7 @@ void Object3d::Draw(ID3D12GraphicsCommandList* cmdList) {
         model_->Draw(cmdList, textureHandle_, &materialMaps_, 1, &material_);
         // Toon outline: the same mesh again, pushed out along its normals, back faces only
         if (material_.outlineWidth > 0.0f && sPipeline_ && sPipeline_->HasOutline()) {
-            sPipeline_->BindOutline(cmdList);
+            if (!(meshGraphKey_ != 0 && sPipeline_->BindMeshGraphOutline(cmdList, meshGraphKey_))) sPipeline_->BindOutline(cmdList);
             model_->Draw(cmdList, textureHandle_, &materialMaps_, 1, &material_);
         }
     }

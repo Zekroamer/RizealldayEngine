@@ -10,7 +10,7 @@ class DirectXCommon;
 
 struct CameraForGPU {
 	Vector3 worldPosition;
-	float pad = 0.0f;
+	float time = 0.0f; // seconds for Mesh-domain Material Graphs (Game time in Play, Wall clock in Edit)
 };
 
 class Camera {
@@ -38,6 +38,7 @@ public:
 	float nearClip = 0.1f;
 	float farClip = 1000.0f;
 	bool orthographic = false;
+	float shaderTime = 0.0f; // what Mesh-domain Material Graphs read as time (CameraForGPU::time), set before Update()
 	float orthoSize = 10.0f; // half the visible height in world units (orthographic only)
 
 private:

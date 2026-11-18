@@ -176,6 +176,18 @@ std::vector<uint32_t> GraphEditorModel::Duplicate()
 	return created;
 }
 
+void GraphEditorModel::ReplaceWithTemplate(const NodeGraph& templateGraph)
+{
+	const std::vector<GraphParameter> old = graph.parameters;
+	graph = templateGraph;
+	for (const GraphParameter& p : old) {
+		if (graph.parameters.size() >= kMaxGraphParameters) break;
+		if (graph.FindParameter(p.name) < 0) graph.parameters.push_back(p);
+	}
+	selection.clear();
+	Commit();
+}
+
 std::string GraphEditorModel::AddParameter(const std::string& name, PinType type)
 {
 	if (graph.parameters.size() >= kMaxGraphParameters) return {};
@@ -416,6 +428,52 @@ NodeGraph MakeParticleTemplate(const std::string& name)
 		link(wind, "Velocity", curl, "Velocity");
 		link(curl, "Velocity", update, "Velocity");
 		link(color, "RGBA", update, "Color");
+	}
+	return g;
+}
+
+NodeGraph MakeMeshTemplate(const std::string& name)
+{
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	NodeGraph g;
+	g.kind = GraphKind::Mesh;
+	const uint32_t out = g.AddNode("Mesh Output", 250.0f, 0.0f, lib);
+	if (name == "Solid Color") {
+		const uint32_t color = g.AddNode("Color", -150.0f, 0.0f, lib);
+		g.FindMutable(color)->values["Color"] = { 0.9f, 0.35f, 0.2f, 1.0f };
+		g.Connect(color, "RGB", out, "Base Color", lib, nullptr);
+	} else if (name == "Dissolve") {
+		// Noise decides where the surface goes first; the band just above the cut glows. Amount loops every second
+		// until something drives it (a Parameter, later); Masked cuts the holes in the shadow and outline too.
+		g.FindMutable(out)->values["Blend Mode"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+		const uint32_t noise = g.AddNode("Noise", -620.0f, 0.0f, lib);
+		const uint32_t dissolve = g.AddNode("Dissolve", -380.0f, 0.0f, lib);
+		g.FindMutable(dissolve)->values["Edge Width"] = { 0.08f, 0.0f, 0.0f, 0.0f };
+		const uint32_t glow = g.AddNode("Color", -380.0f, 220.0f, lib);
+		g.FindMutable(glow)->values["Color"] = { 4.0f, 1.4f, 0.3f, 1.0f };
+		const uint32_t edge = g.AddNode("Multiply", -120.0f, 160.0f, lib);
+		g.Connect(noise, "Noise", dissolve, "Mask", lib, nullptr);
+		g.Connect(dissolve, "Opacity", out, "Opacity", lib, nullptr);
+		g.Connect(dissolve, "Edge", edge, "A", lib, nullptr);
+		g.Connect(glow, "RGB", edge, "B", lib, nullptr);
+		g.Connect(edge, "Result", out, "Emissive", lib, nullptr);
+	} else if (name == "Glass") {
+		// See-through in the middle, more solid and a little bright at the edges, sharp highlight, no shadow
+		GraphNode& o = *g.FindMutable(out);
+		o.values["Blend Mode"] = { 2.0f, 0.0f, 0.0f, 0.0f };
+		o.values["Shadow"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+		o.values["Base Color"] = { 0.75f, 0.9f, 1.0f, 0.0f };
+		o.values["Roughness"] = { 0.05f, 0.0f, 0.0f, 0.0f };
+		const uint32_t fresnel = g.AddNode("Fresnel", -620.0f, 120.0f, lib);
+		const uint32_t opacity = g.AddNode("Lerp", -380.0f, 120.0f, lib);
+		g.FindMutable(opacity)->values["A"] = { 0.15f, 0.0f, 0.0f, 0.0f };
+		g.FindMutable(opacity)->values["B"] = { 0.85f, 0.0f, 0.0f, 0.0f };
+		const uint32_t rim = g.AddNode("Multiply", -380.0f, 300.0f, lib);
+		g.FindMutable(rim)->values["B"] = { 0.3f, 0.4f, 0.5f, 0.0f };
+		g.Connect(fresnel, "Rim", opacity, "Alpha", lib, nullptr);
+		g.Connect(opacity, "Result", out, "Opacity", lib, nullptr);
+		g.Connect(fresnel, "Rim", rim, "A", lib, nullptr);
+		g.Connect(rim, "Result", out, "Emissive", lib, nullptr);
 	}
 	return g;
 }

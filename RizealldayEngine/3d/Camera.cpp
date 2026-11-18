@@ -54,7 +54,7 @@ void Camera::Initialize() {
     matProjection_ = MakeProjection();
     matViewProjection_ = Mathematics::Multiply(matView_, matProjection_);
     data_.worldPosition = translation;
-    data_.pad = 0.0f;
+    data_.time = shaderTime;
     ++version_;
 }
 
@@ -64,6 +64,6 @@ void Camera::Update() {
     matProjection_ = MakeProjection();
     matViewProjection_ = Mathematics::Multiply(matView_, matProjection_);
     data_.worldPosition = translation;
-    data_.pad = 0.0f;
+    data_.time = shaderTime;
     ++version_;
 }

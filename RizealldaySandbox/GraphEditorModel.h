@@ -39,6 +39,9 @@ public:
 	void DeleteSelection();
 	/// Copies of the selected nodes with the links between them, placed next to them; they become the selection
 	std::vector<uint32_t> Duplicate();
+	/// "Start from template": the template's nodes replace the graph (one undo step). Parameters the old graph had
+	/// stay after the template's own, so objects keep the values they set for them.
+	void ReplaceWithTemplate(const NodeGraph& templateGraph);
 
 	// Parameters of a particle graph (each change is one undo step)
 	/// Adds a parameter called `name` ("name 1" when taken) and returns the name it got; "" when the graph is full
@@ -70,3 +73,6 @@ NodeGraph MakeMaterialTemplate(const std::string& name);
 /// Starting points of a new particle graph ("Blank" = only Spawn Output and Update Output)
 inline constexpr const char* kParticleTemplates[] = { "Fountain", "Magic Swirl", "Burst", "Rising Embers", "Blank" };
 NodeGraph MakeParticleTemplate(const std::string& name);
+/// Starting points of a Mesh-domain Material Graph (the surface of a 3D object); "Blank" = just the Mesh Output
+inline constexpr const char* kMeshTemplates[] = { "Solid Color", "Dissolve", "Glass", "Blank" };
+NodeGraph MakeMeshTemplate(const std::string& name);

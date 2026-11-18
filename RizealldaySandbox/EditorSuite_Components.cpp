@@ -191,6 +191,20 @@ void EditorSuite::DrawDataComponentInspector(GameObject& obj, const ComponentInf
 					limited ? ImGuiSliderFlags_AlwaysClamp : ImGuiSliderFlags_None);
 				break;
 			case ComponentFieldType::Int:
+				if (field.choiceCount > 0) {
+					int& value = *static_cast<int*>(ptr);
+					const int current = std::clamp(value, 0, field.choiceCount - 1);
+					if (ImGui::BeginCombo(label, Tr(field.choices[current]))) {
+						for (int i = 0; i < field.choiceCount; ++i) {
+							if (ImGui::Selectable(Tr(field.choices[i]), i == current) && i != value) {
+								value = i;
+								changed = commitNow = true;
+							}
+						}
+						ImGui::EndCombo();
+					}
+					break;
+				}
 				changed = ImGui::DragInt(label, static_cast<int*>(ptr), 0.2f,
 					limited ? static_cast<int>(field.minValue) : 0, limited ? static_cast<int>(field.maxValue) : 0, "%d",
 					limited ? ImGuiSliderFlags_AlwaysClamp : ImGuiSliderFlags_None);
