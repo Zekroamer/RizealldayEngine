@@ -286,7 +286,7 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 	std::vector<Caster> casters;
 	casters.reserve(gameObjects_.size());
 	for (auto& obj : gameObjects_) {
-		if (!obj.isActive || !obj.hasMesh || !obj.meshEnabled || !obj.castShadow) continue;
+		if (!obj.isActive || !obj.hasMesh || !obj.meshEnabled || !obj.castShadow || EffectLayerHidden(obj.id)) continue;
 		Model* model = ResolveMeshModel(obj);
 		if (!model) continue;
 		const EffectMaterialEntry* holes = nullptr;
@@ -399,7 +399,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 	}
 
 	for (auto& obj : gameObjects_) {
-		if (!obj.isActive || !obj.hasMesh || !obj.meshEnabled) {
+		if (!obj.isActive || !obj.hasMesh || !obj.meshEnabled || EffectLayerHidden(obj.id)) {
 			continue;
 		}
 

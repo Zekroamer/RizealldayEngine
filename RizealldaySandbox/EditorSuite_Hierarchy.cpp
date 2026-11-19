@@ -78,7 +78,10 @@ void EditorSuite::UpdateWorldMatrices()
 			}
 		}
 
-		const Matrix4x4 local = TransformUtil::ComposeTRS(obj.translation, obj.rotationQuat, obj.scale);
+		// Effect Curves scale a layer while its effect plays; the saved scale does not change
+		const float curveScale = effectLayerScale_.empty() ? 1.0f : EffectLayerScale(obj.id);
+		const Vector3 scale{ obj.scale.x * curveScale, obj.scale.y * curveScale, obj.scale.z * curveScale };
+		const Matrix4x4 local = TransformUtil::ComposeTRS(obj.translation, obj.rotationQuat, scale);
 		obj.worldMatrix = hasParent ? Mathematics::Multiply(local, parentWorld) : local;
 		if (previewMotion && obj.id == effectPreviewRoot_) { // its children follow through parentWorld
 			obj.worldMatrix.m[3][0] += previewOffset.x;

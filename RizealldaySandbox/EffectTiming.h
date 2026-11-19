@@ -87,6 +87,39 @@ inline EffectClock AdvanceEffect(float time, float deltaTime, float length, bool
 	return clock;
 }
 
+/// Which part of a lane in the Effect Editor the mouse holds
+enum class EffectLaneGrab { Body, Start, End };
+
+struct EffectLaneTiming {
+	float start = 0.0f;
+	float duration = 0.0f; // 0 = emits until the effect is removed
+};
+
+/// A lane dragged by `deltaSeconds` since the mouse went down (always from the lane as it was then, so snapping does
+/// not stick). Body moves it, Start / End move one edge. Times snap to 0.05 s; a lane is at least 0.05 s long.
+/// An open-ended lane (duration 0) is drawn `shownDuration` long: moving it keeps it open, an edge gives it a length.
+inline EffectLaneTiming DragEffectLane(EffectLaneTiming lane, EffectLaneGrab grab, float deltaSeconds, float shownDuration)
+{
+	constexpr float kSnap = 0.05f;
+	constexpr float kShortest = 0.05f;
+	const auto snap = [](float t) { return std::round(t / kSnap) * kSnap; };
+	if (!std::isfinite(deltaSeconds)) deltaSeconds = 0.0f;
+	float start = (std::max)(lane.start, 0.0f);
+	float end = start + (lane.duration > 0.0f ? lane.duration : (std::max)(shownDuration, kShortest));
+	switch (grab) {
+	case EffectLaneGrab::Body:
+		start = (std::max)(snap(start + deltaSeconds), 0.0f);
+		return { start, lane.duration > 0.0f ? lane.duration : 0.0f };
+	case EffectLaneGrab::Start:
+		start = std::clamp(snap(start + deltaSeconds), 0.0f, end - kShortest);
+		break;
+	case EffectLaneGrab::End:
+		end = (std::max)(snap(end + deltaSeconds), start + kShortest);
+		break;
+	}
+	return { start, end - start };
+}
+
 /// Edit-mode test movement of the previewed effect (the saved position does not change)
 enum class EffectPreviewMotion { None, Circle, FigureEight, Line, Count };
 inline constexpr const char* kEffectPreviewMotionNames[] = { "None", "Circle", "Figure Eight", "Line" };

@@ -276,7 +276,7 @@ void EditorSuite::UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList)
 		// In Edit an effect plays only in the Effect Editor's preview (slower, faster or paused); the others stay quiet
 		const uint32_t effectRoot = inPlay ? 0 : EffectRootOf(obj.id);
 		if (effectRoot != 0 && effectRoot == effectPreviewRoot_) {
-			deltaTime *= effectPreviewPlaying_ ? std::clamp(effectPreviewSpeed_, 0.05f, 4.0f) : 0.0f;
+			deltaTime = std::clamp(effectPreviewStep_, 0.0f, 0.1f); // the same step as the effect's clock (speed, pause, seek)
 		}
 		uint32_t emit = static_cast<uint32_t>((std::max)(p->burst, 0));
 		p->burst = 0;
@@ -344,8 +344,9 @@ PreviewClaimant EditorSuite::PreviewOwner() const
 	if (!modelPreviewRT_.IsInitialized()) return PreviewClaimant::None;
 	PreviewWants wants;
 	wants.model = previewModel_ && previewObject3d_;
-	wants.graph = showMaterialGraph_ && !materialEditorPath_.empty();
-	wants.effect = showEffectEditor_ && effectPreviewRoot_ != 0 && sceneState_ == EditorSceneState::Edit;
+	// One Effect Studio: the effect's preview while it shows an effect, else the open graph's
+	wants.graph = EffectStudioOpen() && !materialEditorPath_.empty() && !studioShowsEffect_;
+	wants.effect = EffectStudioOpen() && effectPreviewRoot_ != 0 && sceneState_ == EditorSceneState::Edit;
 	return PickPreviewOwner(wants, previewLastUsed_);
 #else
 	return PreviewClaimant::None;
@@ -451,10 +452,10 @@ void EditorSuite::DrawDecals(ID3D12GraphicsCommandList* cmdList, const Camera& c
 	std::vector<DecalDraw> decals;
 	for (GameObject& obj : gameObjects_) {
 		const DecalComponent* decal = obj.isActive ? obj.components.Get<DecalComponent>(kDecalComponent) : nullptr;
-		if (!decal) continue;
+		if (!decal || EffectLayerHidden(obj.id)) continue;
 		DecalDraw draw;
 		draw.world = obj.worldMatrix;
-		draw.color = { decal->color.x * decal->intensity, decal->color.y * decal->intensity, decal->color.z * decal->intensity, decal->color.w };
+		draw.color = { decal->color.x * decal->intensity, decal->color.y * decal->intensity, decal->color.z * decal->intensity, decal->color.w * EffectLayerOpacity(obj.id) };
 		draw.edgeFade = decal->edgeFade;
 		draw.additive = decal->additive;
 		draw.textureHandle = decal->texture[0] != '\0' ? TextureManager::GetInstance()->LoadTexture(ResolveAssetPath(decal->texture)) : SoftCircleTexture();

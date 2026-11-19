@@ -1,4 +1,6 @@
 ﻿#include "Localization.h"
+#include "StudioLayout.h"
+#include <cmath>
 #include <nlohmann/json.hpp>
 #include <cstdlib>
 #include <fstream>
@@ -178,6 +180,48 @@ void SetEditorSettingBool(const char* key, bool value)
 	std::ofstream out(file, std::ios::binary | std::ios::trunc);
 	if (out) out << j.dump(1, '\t') << '\n';
 }
+
+} // namespace Localization
+
+StudioLayout LoadStudioLayout()
+{
+	StudioLayout layout;
+	const fs::path file = SettingsFilePath();
+	const auto j = file.empty() ? std::nullopt : ReadJson(file);
+	if (!j) return layout;
+	const auto width = [&](const char* key, float& out) {
+		const auto it = j->find(key);
+		if (it == j->end() || !it->is_number()) return;
+		const float value = it->get<float>();
+		if (std::isfinite(value) && value > 0.0f) out = value;
+	};
+	const auto flag = [&](const char* key, bool& out) {
+		const auto it = j->find(key);
+		if (it != j->end() && it->is_boolean()) out = it->get<bool>();
+	};
+	width("studioLeft", layout.left);
+	width("studioRight", layout.right);
+	flag("studioLeftFolded", layout.leftFolded);
+	flag("studioRightFolded", layout.rightFolded);
+	return layout;
+}
+
+void SaveStudioLayout(const StudioLayout& layout)
+{
+	const fs::path file = SettingsFilePath();
+	if (file.empty()) return;
+	nlohmann::json j = ReadJson(file).value_or(nlohmann::json::object()); // keep the other settings
+	j["studioLeft"] = layout.left;
+	j["studioRight"] = layout.right;
+	j["studioLeftFolded"] = layout.leftFolded;
+	j["studioRightFolded"] = layout.rightFolded;
+	std::error_code ec;
+	fs::create_directories(file.parent_path(), ec);
+	std::ofstream out(file, std::ios::binary | std::ios::trunc);
+	if (out) out << j.dump(1, '\t') << '\n';
+}
+
+namespace Localization {
 
 void SetSettingsFileOverride(const std::filesystem::path& file)
 {

@@ -71,10 +71,12 @@ void EditorSuite::DrawEditorUI(float deltaTime)
 	if (showAnimatorWindow_) DrawAnimatorWindow();
 	if (showTimelineWindow_) DrawTimelineWindow();
 	if (showTileSetWindow_) DrawMapchipTileSetWindow();
-	if (showEffectEditor_) DrawEffectEditorWindow();
-	else if (effectPreviewRoot_ != 0) StopEffectPreview(); // closed with its X
-	if (showMaterialGraph_) DrawMaterialGraphWindow();
-	else if (materialValueEditing_ || (materialEditor_.dirty && !materialSaveFailed_)) FlushMaterialGraph(); // closed with its X
+	if (EffectStudioOpen()) {
+		DrawEffectStudioWindow();
+	} else { // closed with its X
+		if (effectPreviewRoot_ != 0) StopEffectPreview();
+		if (materialValueEditing_ || (materialEditor_.dirty && !materialSaveFailed_)) FlushMaterialGraph();
+	}
 	DrawAutoSaveRestoreModal();
 	if (showInputActionsWindow_) DrawInputActionsWindow();
 	if (showMergeConflictsWindow_) DrawMergeConflictsWindow();
@@ -251,11 +253,10 @@ void EditorSuite::DrawMainMenuBar()
 			if (ImGui::MenuItem(TrId("Tile Set Editor"), nullptr, showTileSetWindow_)) {
 				showTileSetWindow_ = !showTileSetWindow_;
 			}
-			if (ImGui::MenuItem(TrId("Effect Editor"), nullptr, showEffectEditor_)) {
-				showEffectEditor_ = !showEffectEditor_;
-			}
-			if (ImGui::MenuItem(TrId("Effect Graph"), nullptr, showMaterialGraph_)) {
-				showMaterialGraph_ = !showMaterialGraph_;
+			if (ImGui::MenuItem(TrId("Effect Studio"), nullptr, EffectStudioOpen())) {
+				const bool open = !EffectStudioOpen();
+				showEffectEditor_ = open; // from the menu: with the layer area
+				showMaterialGraph_ = false;
 			}
 			if (ImGui::MenuItem(TrId("Animator"), nullptr, showAnimatorWindow_)) {
 				showAnimatorWindow_ = !showAnimatorWindow_;

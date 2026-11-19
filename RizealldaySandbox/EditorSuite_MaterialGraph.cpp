@@ -1,6 +1,7 @@
 ﻿#include "EditorSuiteInternal.h"
 #include "GraphEditorModel.h"
 #include "GraphDomain.h"
+#include "CurveKeyEditor.h"
 #include <fstream>
 #include <sstream>
 
@@ -190,6 +191,54 @@ void EditorSuite::FlushMaterialGraph()
 	if (materialEditor_.dirty) SaveMaterialGraph();
 }
 
+char* EditorSuite::GraphSlotText(GameObject& obj, const char* component, const char* field, size_t& capacity)
+{
+	capacity = 0;
+	if (!component || !field) return nullptr;
+	const std::string_view c = component, f = field;
+	char* slot = nullptr;
+	if (auto* p = c == kGpuParticlesComponent ? obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent) : nullptr) {
+		if (f == "material") { slot = p->material; capacity = sizeof(p->material); }
+		else if (f == "graph") { slot = p->graph; capacity = sizeof(p->graph); }
+	} else if (auto* t = c == kTrailComponent ? obj.components.Get<TrailComponent>(kTrailComponent) : nullptr) {
+		if (f == "material") { slot = t->material; capacity = sizeof(t->material); }
+	} else if (auto* m = c == kMeshMaterialComponent ? obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent) : nullptr) {
+		if (f == "graph") { slot = m->graph; capacity = sizeof(m->graph); }
+	}
+	return slot;
+}
+
+std::string EditorSuite::MakeGraphUnique(uint32_t objectId, const char* component, const char* field)
+{
+	namespace fs = std::filesystem;
+	GameObject* obj = FindGameObjectById(objectId, false);
+	if (!obj) return {};
+	size_t capacity = 0;
+	char* slot = GraphSlotText(*obj, component, field, capacity);
+	if (!slot || slot[0] == '\0') return {};
+	// "<name> (<object>)<ending>" next to the original; a number when that name is taken
+	const std::string from = slot;
+	const GraphDomainInfo* domain = GraphDomainForFile(from);
+	const std::string ending = domain ? domain->extension : fs::path(from).extension().string();
+	const std::string base = from.substr(0, from.size() - ending.size());
+	std::string owner;
+	for (const char ch : obj->name) owner += std::string_view("\\/:*?\"<>|").find(ch) == std::string_view::npos ? ch : '_';
+	std::string to = base + " (" + owner + ")" + ending;
+	// The copy goes into the project (ResolveAssetPath only finds files that already exist)
+	const auto inProject = [&](const std::string& assetPath) { return currentProjectRoot_.empty() ? fs::path(assetPath) : currentProjectRoot_ / fs::path(assetPath); };
+	std::error_code ec;
+	for (int n = 2; fs::exists(inProject(to), ec) && n < 1000; ++n) to = std::format("{} ({}) {}{}", base, owner, n, ending);
+	if (!fs::copy_file(ResolveAssetPath(from), inProject(to), ec) || ec) {
+		LogMessage(std::format("[Effect Studio] Could not copy {} to {}", from, to), 2);
+		return {};
+	}
+	strncpy_s(slot, capacity, to.c_str(), _TRUNCATE);
+	AssetDb().Refresh();
+	isSceneDirty_ = true;
+	PushUndoSnapshot();
+	return to;
+}
+
 bool EditorSuite::AssignMeshGraph(uint32_t objectId, const std::string& assetPath)
 {
 	GameObject* obj = FindGameObjectById(objectId, false);
@@ -316,110 +365,7 @@ namespace {
 	bool DrawKeyEditor(GraphNode& node, const ParamDef& param, bool& finished)
 	{
 		std::vector<GraphKey> keys = ReadGraphKeys(node, param.name);
-		const bool gradient = param.kind == ParamKind::Gradient;
-		bool changed = false;
-		ImDrawList* dl = ImGui::GetWindowDrawList();
-		const ImVec2 box = ImGui::GetCursorScreenPos();
-		const ImVec2 size(ImGui::GetContentRegionAvail().x, gradient ? 22.0f : 90.0f);
-		dl->AddRectFilled(box, ImVec2(box.x + size.x, box.y + size.y), IM_COL32(30, 30, 36, 255), 3.0f);
-		const auto u8 = [](float f) { return static_cast<int>(std::clamp(f, 0.0f, 1.0f) * 255.0f); };
-		if (gradient) {
-			const auto color = [&](const Vector4& c) { return IM_COL32(u8(c.x), u8(c.y), u8(c.z), 255); };
-			float x = box.x;
-			ImU32 left = color(keys.front().value);
-			for (const GraphKey& k : keys) {
-				const float to = box.x + size.x * k.time;
-				dl->AddRectFilledMultiColor(ImVec2(x, box.y), ImVec2((std::max)(to, x), box.y + size.y), left, color(k.value), color(k.value), left);
-				x = (std::max)(to, x);
-				left = color(k.value);
-			}
-			dl->AddRectFilled(ImVec2(x, box.y), ImVec2(box.x + size.x, box.y + size.y), left);
-			for (const GraphKey& k : keys) {
-				const float at = box.x + size.x * k.time;
-				dl->AddTriangleFilled(ImVec2(at, box.y + size.y - 7.0f), ImVec2(at - 5.0f, box.y + size.y), ImVec2(at + 5.0f, box.y + size.y), IM_COL32(255, 255, 255, 230));
-			}
-			ImGui::Dummy(size);
-		} else {
-			float low = 0.0f, high = 0.0f;
-			for (const GraphKey& k : keys) {
-				low = (std::min)(low, k.value.x);
-				high = (std::max)(high, k.value.x);
-			}
-			high = (std::max)(high, low + 0.1f); // a flat curve still gets some room
-			high += (high - low) * 0.15f;
-			const auto point = [&](float t, float v) { return ImVec2(box.x + size.x * t, box.y + size.y * (1.0f - (v - low) / (high - low))); };
-			for (size_t i = 1; i < keys.size(); ++i) {
-				dl->AddLine(point(keys[i - 1].time, keys[i - 1].value.x), point(keys[i].time, keys[i].value.x), IM_COL32(255, 170, 60, 255), 2.0f);
-			}
-			dl->AddLine(point(0.0f, keys.front().value.x), point(keys.front().time, keys.front().value.x), IM_COL32(255, 170, 60, 160), 1.0f);
-			dl->AddLine(point(keys.back().time, keys.back().value.x), point(1.0f, keys.back().value.x), IM_COL32(255, 170, 60, 160), 1.0f);
-			// Points: drag up/down for the value and sideways for the time
-			for (size_t i = 0; i < keys.size(); ++i) {
-				const ImVec2 at = point(keys[i].time, keys[i].value.x);
-				ImGui::SetCursorScreenPos(ImVec2(at.x - 6.0f, at.y - 6.0f));
-				ImGui::PushID(static_cast<int>(i));
-				ImGui::InvisibleButton("##key", ImVec2(12.0f, 12.0f));
-				ImGui::PopID();
-				const bool active = ImGui::IsItemActive();
-				dl->AddCircleFilled(at, 5.0f, active || ImGui::IsItemHovered() ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 200, 120, 255));
-				if (active) {
-					const ImVec2 delta = ImGui::GetIO().MouseDelta;
-					keys[i].value.x -= delta.y / size.y * (high - low);
-					keys[i].time = std::clamp(keys[i].time + delta.x / size.x, 0.0f, 1.0f);
-					changed |= delta.x != 0.0f || delta.y != 0.0f;
-				}
-				finished |= ImGui::IsItemDeactivated();
-			}
-			ImGui::SetCursorScreenPos(ImVec2(box.x, box.y + size.y + 4.0f));
-		}
-		// One row per key: time, value, remove
-		int remove = -1;
-		for (size_t i = 0; i < keys.size(); ++i) {
-			ImGui::PushID(static_cast<int>(i) + 100);
-			ImGui::SetNextItemWidth(70.0f);
-			changed |= ImGui::DragFloat("##time", &keys[i].time, 0.005f, 0.0f, 1.0f, "%.2f");
-			finished |= ImGui::IsItemDeactivatedAfterEdit();
-			ImGui::SetItemTooltip("%s", Tr("Time: 0 = born, 1 = dies"));
-			ImGui::SameLine();
-			ImGui::SetNextItemWidth(gradient ? 0.0f : 90.0f);
-			if (gradient) changed |= ImGui::ColorEdit4("##value", &keys[i].value.x, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_NoInputs);
-			else changed |= ImGui::DragFloat("##value", &keys[i].value.x, 0.01f);
-			finished |= ImGui::IsItemDeactivatedAfterEdit();
-			if (keys.size() > 1) {
-				ImGui::SameLine();
-				if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
-				ImGui::SetItemTooltip("%s", Tr("Remove this key"));
-			}
-			ImGui::PopID();
-		}
-		if (remove >= 0) {
-			keys.erase(keys.begin() + remove);
-			changed = finished = true;
-		}
-		ImGui::BeginDisabled(keys.size() >= kMaxGraphKeys);
-		if (ImGui::Button(TrId("Add Key"))) {
-			// In the middle of the widest gap, with the value the curve already has there
-			size_t at = 0;
-			float widest = -1.0f;
-			for (size_t i = 0; i + 1 < keys.size(); ++i) {
-				if (keys[i + 1].time - keys[i].time > widest) {
-					widest = keys[i + 1].time - keys[i].time;
-					at = i;
-				}
-			}
-			GraphKey key;
-			if (keys.size() < 2) {
-				key = { keys.front().time < 0.5f ? 1.0f : 0.0f, keys.front().value };
-			} else {
-				const GraphKey& a = keys[at];
-				const GraphKey& b = keys[at + 1];
-				key.time = (a.time + b.time) * 0.5f;
-				key.value = { (a.value.x + b.value.x) * 0.5f, (a.value.y + b.value.y) * 0.5f, (a.value.z + b.value.z) * 0.5f, (a.value.w + b.value.w) * 0.5f };
-			}
-			keys.push_back(key);
-			changed = finished = true;
-		}
-		ImGui::EndDisabled();
+		const bool changed = DrawCurveKeys(keys, param.kind == ParamKind::Gradient, finished, Tr("Time: 0 = born, 1 = dies"));
 		if (changed) WriteGraphKeys(node, param.name, keys);
 		return changed;
 	}
@@ -496,26 +442,12 @@ void EditorSuite::DrawGraphParametersPanel()
 #endif
 }
 
-void EditorSuite::DrawMaterialGraphWindow()
+void EditorSuite::DrawGraphCanvasPane()
 {
 #ifdef USE_IMGUI
-	// Large and centred the first time: a graph needs room to be readable
-	const ImGuiViewport* viewport = ImGui::GetMainViewport();
-	ImGui::SetNextWindowSize(ImVec2((std::min)(1500.0f, viewport->WorkSize.x * 0.85f), (std::min)(820.0f, viewport->WorkSize.y * 0.8f)), ImGuiCond_FirstUseEver);
-	ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + viewport->WorkSize.y * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+	// Effect Studio, middle: the open graph's toolbar, node list and canvas (nothing open: templates and the project's graphs)
 	const GraphDomainInfo& graphDomain = GraphDomainFor(materialEditor_.graph.kind);
 	const bool particleGraph = !materialEditorPath_.empty() && graphDomain.kind == GraphKind::Particle;
-	// One window, stable ID; the title says what is open (nothing open = the menu's name)
-	const char* title = materialEditorPath_.empty() ? Tr("Effect Graph") : Tr(graphDomain.title);
-	const std::string windowTitle = std::string(title) + "###Material Graph";
-	if (!ImGui::Begin(windowTitle.c_str(), &showMaterialGraph_)) {
-		ImGui::End();
-		return;
-	}
-	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
-		shortcutWindowFocusedNow_ = true;
-		previewLastUsed_ = PreviewClaimant::GraphWindow;
-	}
 	const NodeLibrary& lib = NodeLibrary::Effects();
 	GraphEditorModel& m = materialEditor_;
 	const uint32_t domain = graphDomain.NodeDomains();
@@ -552,7 +484,6 @@ void EditorSuite::DrawMaterialGraphWindow()
 		for (const std::string& path : graphFiles) {
 			if (ImGui::Selectable(path.c_str())) OpenMaterialGraph(path);
 		}
-		ImGui::End();
 		return;
 	}
 
@@ -572,6 +503,7 @@ void EditorSuite::DrawMaterialGraphWindow()
 		const EffectMaterialEntry* entry = GetGraph(graphDomain.kind, materialEditorPath_);
 		if (entry && !entry->ok) problems = entry->errors;
 	}
+	materialProblems_ = problems; // the details pane lists them
 	const auto errorsOf = [&](uint32_t id) {
 		std::string text;
 		for (const GraphError& e : problems) {
@@ -628,12 +560,11 @@ void EditorSuite::DrawMaterialGraphWindow()
 	if (closeFile) FlushMaterialGraph();
 	if (closeFile && !m.dirty) { // a file that could not be saved stays open, so the edits are not lost
 		materialEditorPath_.clear();
-		ImGui::End();
 		return;
 	}
 
 	const ImVec2 avail = ImGui::GetContentRegionAvail();
-	const float paletteW = 200.0f, detailsW = 270.0f;
+	const float paletteW = 200.0f;
 
 	// ---- Palette ----
 	ImGui::BeginChild("##MatPalette", ImVec2(paletteW, avail.y), true);
@@ -669,13 +600,13 @@ void EditorSuite::DrawMaterialGraphWindow()
 	ImGui::SameLine();
 
 	// ---- Canvas ----
-	ImGui::BeginChild("##MatCanvas", ImVec2((std::max)(200.0f, avail.x - paletteW - detailsW - 16.0f), avail.y), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+	ImGui::BeginChild("##MatCanvas", ImVec2((std::max)(200.0f, avail.x - paletteW - 8.0f), avail.y), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 	const ImVec2 origin = ImGui::GetCursorScreenPos();
 	const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
 	materialCanvasSize_ = Vector2(canvasSize.x, canvasSize.y);
 	ImGui::InvisibleButton("##MatCanvasArea", canvasSize, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
 	const bool hovered = ImGui::IsItemHovered();
-	const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+	const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows); // the canvas only, not the whole Studio
 	ImGuiIO& io = ImGui::GetIO();
 	ImDrawList* dl = ImGui::GetWindowDrawList();
 
@@ -1079,10 +1010,19 @@ void EditorSuite::DrawMaterialGraphWindow()
 		materialPendingLink_ = {};
 	}
 	ImGui::EndChild();
-	ImGui::SameLine();
 
-	// ---- Details ----
-	ImGui::BeginChild("##MatDetails", ImVec2(detailsW, avail.y), true);
+	// Saved as soon as a change is finished (not in the middle of a drag): the Scene view follows
+	if (m.dirty && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !materialValueEditing_) SaveMaterialGraph();
+#endif
+}
+
+void EditorSuite::DrawGraphPreviewPane()
+{
+#ifdef USE_IMGUI
+	// Effect Studio, right: the open graph alone (the window shows no effect)
+	if (materialEditorPath_.empty()) return;
+	const GraphDomainInfo& graphDomain = GraphDomainFor(materialEditor_.graph.kind);
+	const bool particleGraph = graphDomain.kind == GraphKind::Particle;
 	// Live preview of the material on a few particles
 	if (graphDomain.kind == GraphKind::Mesh) {
 		static const char* const kShapes[] = { "Sphere", "Cube", "Selected Object" };
@@ -1103,6 +1043,27 @@ void EditorSuite::DrawMaterialGraphWindow()
 	} else {
 		ImGui::TextDisabled("%s", Tr(PreviewPausedReason(PreviewOwner())));
 	}
+#endif
+}
+
+void EditorSuite::DrawGraphDetailsPane()
+{
+#ifdef USE_IMGUI
+	// Effect Studio, right: the chosen node's settings, the graph's parameters, tips and problems
+	if (materialEditorPath_.empty()) return;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	GraphEditorModel& m = materialEditor_;
+	const GraphDomainInfo& graphDomain = GraphDomainFor(m.graph.kind);
+	const uint32_t domain = graphDomain.NodeDomains();
+	const bool particleGraph = graphDomain.kind == GraphKind::Particle;
+	const std::vector<GraphError>& problems = materialProblems_;
+	const auto errorsOf = [&](uint32_t id) {
+		std::string text;
+		for (const GraphError& e : problems) {
+			if (e.nodeId == id) text += (text.empty() ? "" : "\n") + e.message;
+		}
+		return text;
+	};
 	GraphNode* node = m.selection.size() == 1 ? m.graph.FindMutable(m.selection.front()) : nullptr;
 	const NodeDef* def = node ? lib.Find(node->type) : nullptr;
 	if (graphDomain.kind != GraphKind::Material) DrawGraphParametersPanel(); // particle and mesh graphs have parameters
@@ -1293,10 +1254,5 @@ void EditorSuite::DrawMaterialGraphWindow()
 		ImGui::Spacing();
 		if (!m.IsOutputNode(node->id) && ImGui::Button(TrId("Delete Node"))) m.DeleteSelection();
 	}
-	ImGui::EndChild();
-
-	// Saved as soon as a change is finished (not in the middle of a drag): the Scene view follows
-	if (m.dirty && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !materialValueEditing_) SaveMaterialGraph();
-	ImGui::End();
 #endif
 }

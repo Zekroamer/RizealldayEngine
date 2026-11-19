@@ -1,4 +1,5 @@
 ﻿#include "EditorSuiteInternal.h"
+#include "CurveKeyEditor.h"
 
 // Layered effects (Effect Editor plan, Fase C): an effect is a prefab whose root has an "Effect Timing" component.
 // Every object of the root's hierarchy with GPU Particles or a Trail is a layer. A layer uses its own Effect Timing
@@ -15,6 +16,79 @@ void EditorSuite::RegisterEffectComponents()
 		RIZE_FIELD(EffectTimingComponent, pulseBlur, ComponentFieldType::Float, 0.0f, 1.0f),
 		RIZE_FIELD(EffectTimingComponent, pulseShake, ComponentFieldType::Float, 0.0f, 2.0f),
 		RIZE_FIELD(EffectTimingComponent, pulseSeconds, ComponentFieldType::Float, 0.01f, 5.0f) });
+	ComponentInfo& curves = RegisterDataComponent<EffectCurvesComponent>(kEffectCurvesComponent, "Rendering", {
+		RIZE_FIELD(EffectCurvesComponent, scale, ComponentFieldType::Text, 0.0f, 0.0f),
+		RIZE_FIELD(EffectCurvesComponent, opacity, ComponentFieldType::Text, 0.0f, 0.0f),
+		RIZE_FIELD(EffectCurvesComponent, parameter, ComponentFieldType::Text, 0.0f, 0.0f),
+		RIZE_FIELD(EffectCurvesComponent, parameterKeys, ComponentFieldType::Text, 0.0f, 0.0f) });
+	for (ComponentField& field : curves.fields) field.hidden = true; // drawn as curves below
+#ifdef USE_IMGUI
+	curves.drawExtra = [](EditorSuite& suite, GameObject& obj, ComponentData& data) {
+		auto& c = *static_cast<EffectCurvesComponent*>(data.Data());
+		ImGui::TextDisabled("%s", Tr("Over the layer's time: 0 = it starts, 1 = it stops (its Effect Timing)."));
+		const auto curve = [&](const char* title, char* text, size_t capacity, int channels, bool gradient) {
+			ImGui::PushID(title);
+			bool used = text[0] != '\0';
+			if (ImGui::Checkbox(Tr(title), &used)) {
+				strncpy_s(text, capacity, used ? (channels == 1 ? "0:1;1:1" : "0:1 1 1 1;1:1 1 1 1") : "", _TRUNCATE);
+				suite.isSceneDirty_ = true;
+				suite.PushUndoSnapshot();
+			}
+			if (used) {
+				std::vector<GraphKey> keys = ParseCurveKeys(text);
+				bool finished = false;
+				if (DrawCurveKeys(keys, gradient, finished, Tr("Time: 0 = the layer starts, 1 = it stops"))) {
+					strncpy_s(text, capacity, FormatCurveKeys(keys, channels).c_str(), _TRUNCATE);
+					suite.isSceneDirty_ = true;
+				}
+				if (finished) suite.PushUndoSnapshot();
+			}
+			ImGui::PopID();
+		};
+		curve("Scale", c.scale, sizeof(c.scale), 1, false);
+		if (obj.components.Has(kDecalComponent)) curve("Opacity", c.opacity, sizeof(c.opacity), 1, false);
+		// A Graph parameter of the object's own graph
+		std::vector<GraphParameter> parameters;
+		if (const auto* m = obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); m && m->graph[0] != '\0') {
+			if (const EffectMaterialEntry* e = suite.GetMeshMaterial(m->graph); e && e->ok) parameters = e->parameters;
+		}
+		if (const auto* p = obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent); p && p->graph[0] != '\0') {
+			if (const EffectMaterialEntry* e = suite.GetParticleGraph(p->graph); e && e->ok) parameters.insert(parameters.end(), e->parameters.begin(), e->parameters.end());
+		}
+		if (!parameters.empty()) {
+			if (ImGui::BeginCombo(TrId("Graph Parameter"), c.parameter[0] != '\0' ? c.parameter : Tr("(none)"))) {
+				if (ImGui::Selectable(Tr("(none)"), c.parameter[0] == '\0')) {
+					c.parameter[0] = c.parameterKeys[0] = '\0';
+					suite.PushUndoSnapshot();
+				}
+				for (const GraphParameter& gp : parameters) {
+					if (!ImGui::Selectable(gp.name.c_str(), gp.name == c.parameter)) continue;
+					strncpy_s(c.parameter, gp.name.c_str(), _TRUNCATE);
+					strncpy_s(c.parameterKeys, FormatCurveKeys({ { 0.0f, gp.value }, { 1.0f, gp.value } }, gp.type == PinType::Float ? 1 : 4).c_str(), _TRUNCATE);
+					suite.isSceneDirty_ = true;
+					suite.PushUndoSnapshot();
+				}
+				ImGui::EndCombo();
+			}
+			ImGui::SetItemTooltip("%s", Tr("A parameter of this object's graph that follows the curve below (dissolve amount, glow, colour)."));
+			if (c.parameter[0] != '\0') {
+				const auto known = std::find_if(parameters.begin(), parameters.end(), [&](const GraphParameter& gp) { return gp.name == c.parameter; });
+				const bool colour = known != parameters.end() && known->type == PinType::Float4;
+				std::vector<GraphKey> keys = ParseCurveKeys(c.parameterKeys);
+				if (keys.empty()) keys.push_back({ 0.0f, { 0.0f, 0.0f, 0.0f, 0.0f } });
+				bool finished = false;
+				if (DrawCurveKeys(keys, colour, finished, Tr("Time: 0 = the layer starts, 1 = it stops"))) {
+					const int channels = known != parameters.end() && known->type == PinType::Float ? 1 : 4;
+					strncpy_s(c.parameterKeys, FormatCurveKeys(keys, channels).c_str(), _TRUNCATE);
+					suite.isSceneDirty_ = true;
+				}
+				if (finished) suite.PushUndoSnapshot();
+			}
+		} else {
+			ImGui::TextDisabled("%s", Tr("Give this object a Mesh Material or GPU Particles graph with parameters to drive one here."));
+		}
+	};
+#endif
 	for (ComponentField& field : timing.fields) {
 		const std::string_view name = field.name;
 		if (name == "duration") field.tooltip = "How long this layer emits. 0 = until the effect is removed.";
@@ -24,7 +98,7 @@ void EditorSuite::RegisterEffectComponents()
 	}
 #ifdef USE_IMGUI
 	timing.drawExtra = [](EditorSuite& suite, GameObject&, ComponentData&) {
-		if (ImGui::Button(TrId("Open Effect Editor"))) suite.showEffectEditor_ = true;
+		if (ImGui::Button(TrId("Open Effect Studio"))) suite.showEffectEditor_ = true;
 	};
 #endif
 }
@@ -48,6 +122,9 @@ namespace {
 		const EffectTimingComponent* timing = nullptr; // the layer's own, or the root's
 		GpuParticlesComponent* particles = nullptr;
 		TrailComponent* trail = nullptr;
+		MeshMaterialComponent* mesh = nullptr;
+		EffectCurvesComponent* curves = nullptr;
+		bool shown = false; // a mesh or decal the layer's window shows and hides
 	};
 
 	/// The layers of an effect: the root and its descendants that emit something or carry their own timing.
@@ -69,8 +146,12 @@ namespace {
 			EffectLayer layer{ obj->id };
 			layer.particles = obj->components.Get<GpuParticlesComponent>(kGpuParticlesComponent);
 			layer.trail = obj->components.Get<TrailComponent>(kTrailComponent);
+			layer.mesh = obj->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+			layer.curves = obj->components.Get<EffectCurvesComponent>(kEffectCurvesComponent);
+			const bool decal = obj->components.Has(kDecalComponent);
+			layer.shown = obj->id != rootId && (decal || (obj->hasMesh && (layer.mesh || layer.curves)));
 			const auto* own = obj->components.Get<EffectTimingComponent>(kEffectTimingComponent);
-			if (!own && !layer.particles && !layer.trail) continue;
+			if (!own && !layer.particles && !layer.trail && !layer.shown && !layer.curves) continue;
 			layer.timing = own ? own : rootTiming;
 			layer.window.startDelay = (std::max)(layer.timing->startDelay, 0.0f);
 			layer.window.duration = (std::max)(layer.timing->duration, 0.0f);
@@ -104,6 +185,27 @@ void EditorSuite::AdvanceEffectRoot(GameObject& root, float deltaTime, bool inPl
 		const int gate = (phase == EffectPhase::Emitting && !silenced) ? kEffectGateOn : kEffectGateOff;
 		if (layer.particles) layer.particles->effectGate = gate;
 		if (layer.trail) layer.trail->effectGate = gate;
+		if (layer.shown) {
+			if (gate == kEffectGateOn) effectHiddenLayers_.erase(layer.id);
+			else effectHiddenLayers_.insert(layer.id);
+		}
+		// Values over the layer's own time (0 = it starts, 1 = it stops)
+		const float progress = EffectLayerProgress(layer.window.startDelay, layer.window.duration, rootTiming->time);
+		if (layer.curves) {
+			if (const auto keys = ParseCurveKeys(layer.curves->scale); !keys.empty()) effectLayerScale_[layer.id] = SampleCurveKeys(keys, progress).x;
+			if (const auto keys = ParseCurveKeys(layer.curves->opacity); !keys.empty()) effectLayerOpacity_[layer.id] = SampleCurveKeys(keys, progress).x;
+			if (layer.curves->parameter[0] != '\0') {
+				if (const auto keys = ParseCurveKeys(layer.curves->parameterKeys); !keys.empty() && SetEffectParameter(layer.id, layer.curves->parameter, SampleCurveKeys(keys, progress))) {
+					effectCurveOverrides_.insert(layer.id);
+				}
+			}
+		}
+		// A VAT on a mesh layer plays on the effect's clock, from the layer's start
+		if (layer.mesh) {
+			layer.mesh->vatStarted = true;
+			layer.mesh->vatPlaying = false;
+			layer.mesh->vatTime = (std::max)(rootTiming->time - layer.window.startDelay, 0.0f);
+		}
 		if (silenced) continue;
 		const bool alreadyStarted = std::find(rootTiming->started.begin(), rootTiming->started.end(), layer.id) != rootTiming->started.end();
 		if (phase == EffectPhase::Waiting || alreadyStarted || clock.finished) continue;
@@ -156,11 +258,18 @@ void EditorSuite::ResetEffects()
 		if (auto* p = obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent)) p->effectGate = kEffectGateNone;
 		if (auto* trail = obj.components.Get<TrailComponent>(kTrailComponent)) trail->effectGate = kEffectGateNone;
 	}
+	// Layers look as saved again: shown, unscaled, their graph parameters back to the object's values
+	effectHiddenLayers_.clear();
+	effectLayerScale_.clear();
+	effectLayerOpacity_.clear();
+	for (uint32_t id : effectCurveOverrides_) effectParameterOverrides_.erase(id);
+	effectCurveOverrides_.clear();
 }
 
 void EditorSuite::StartEffectPreview(uint32_t rootId)
 {
 	ResetEffects();
+	effectPreviewTarget_ = -1.0f;
 	if (!FindGameObjectById(rootId, false) || EffectRootOf(rootId) != rootId) return;
 	effectPreviewRoot_ = rootId;
 	effectPreviewPlaying_ = true;
@@ -173,6 +282,7 @@ void EditorSuite::StopEffectPreview()
 
 void EditorSuite::UpdateEffectPreview(float realDeltaTime)
 {
+	effectPreviewStep_ = 0.0f;
 	if (effectPreviewRoot_ == 0) return;
 	GameObject* root = FindGameObjectById(effectPreviewRoot_, false);
 	if (!root || sceneState_ != EditorSceneState::Edit) {
@@ -180,9 +290,32 @@ void EditorSuite::UpdateEffectPreview(float realDeltaTime)
 		return;
 	}
 	if (!effectPreviewPlaying_ || !std::isfinite(realDeltaTime) || realDeltaTime <= 0.0f) return;
-	const float dt = realDeltaTime * std::clamp(effectPreviewSpeed_, 0.05f, 4.0f);
+	float dt = realDeltaTime * std::clamp(effectPreviewSpeed_, 0.05f, 4.0f);
+	if (effectPreviewTarget_ >= 0.0f) {
+		// Seeking: steps as large as the particles can take (0.1 s), up to the playhead, then pause there
+		const auto* timing = root->components.Get<EffectTimingComponent>(kEffectTimingComponent);
+		const float left = timing ? effectPreviewTarget_ - timing->time : 0.0f;
+		dt = std::clamp(left, 0.0f, 0.1f);
+		if (left <= 1e-4f) {
+			effectPreviewTarget_ = -1.0f;
+			effectPreviewPlaying_ = false;
+			return;
+		}
+	}
+	effectPreviewStep_ = dt;
 	effectPreviewClock_ += dt;
 	AdvanceEffectRoot(*root, dt, false);
+}
+
+void EditorSuite::SeekEffectPreview(uint32_t rootId, float time)
+{
+	GameObject* root = FindGameObjectById(rootId, false);
+	const auto* timing = root ? root->components.Get<EffectTimingComponent>(kEffectTimingComponent) : nullptr;
+	if (!timing || !std::isfinite(time) || EffectRootOf(rootId) != rootId) return;
+	// Particles cannot run backwards: an earlier time plays the effect again from 0
+	if (effectPreviewRoot_ != rootId || time < timing->time) StartEffectPreview(rootId);
+	effectPreviewTarget_ = (std::max)(time, 0.0f);
+	effectPreviewPlaying_ = true;
 }
 
 void EditorSuite::SetEffectPreviewMotion(EffectPreviewMotion motion, float radius, float cyclesPerSecond)
@@ -302,7 +435,8 @@ uint32_t EditorSuite::AddEffectLayer(uint32_t rootId, EffectLayerKind kind)
 {
 	GameObject* root = FindGameObjectById(rootId, false);
 	if (!root || EffectRootOf(rootId) != rootId) return 0;
-	const std::string base = kind == EffectLayerKind::Trail ? "Trail" : "Particles";
+	const char* const kBaseNames[] = { "Particles", "Trail", "Mesh", "Decal" };
+	const std::string base = kBaseNames[static_cast<int>(kind)];
 	const auto taken = [&](const std::string& name) {
 		for (uint32_t child : FindGameObjectById(rootId, false)->childrenIds) {
 			if (const GameObject* c = FindGameObjectById(child, false); c && c->name == name) return true;
@@ -312,12 +446,24 @@ uint32_t EditorSuite::AddEffectLayer(uint32_t rootId, EffectLayerKind kind)
 	std::string name = base;
 	for (int n = 2; taken(name); ++n) name = std::format("{} {}", base, n);
 
-	const uint32_t id = CreateGameObject(name, GameObjectType::Empty).id;
+	const uint32_t id = kind == EffectLayerKind::Mesh ? CreateCube(name).id : CreateGameObject(name, GameObjectType::Empty).id;
 	ReparentGameObject(id, static_cast<int>(rootId), false);
 	GameObject* layer = FindGameObjectById(id, false);
 	if (!layer) return 0;
 	layer->translation = { 0.0f, 0.0f, 0.0f };
-	AddComponentByName(*layer, kind == EffectLayerKind::Trail ? kTrailComponent : kGpuParticlesComponent);
+	switch (kind) {
+	case EffectLayerKind::Particles: AddComponentByName(*layer, kGpuParticlesComponent); break;
+	case EffectLayerKind::Trail: AddComponentByName(*layer, kTrailComponent); break;
+	case EffectLayerKind::Mesh: // a shape that grows, fades or dissolves over the effect: give it a mesh graph and a model
+		AddComponentByName(*layer, kMeshMaterialComponent);
+		AddComponentByName(*layer, kEffectCurvesComponent);
+		break;
+	case EffectLayerKind::Decal: // a mark on the ground that fades out
+		AddComponentByName(*layer, kDecalComponent);
+		AddComponentByName(*layer, kEffectCurvesComponent);
+		break;
+	}
+	layer = FindGameObjectById(id, false);
 	RebuildHierarchyLinks();
 	selectedObjectIndex_ = FindGameObjectIndexById(id);
 	extraSelection_.clear();
@@ -369,15 +515,10 @@ bool EditorSuite::EffectLayerSilenced(uint32_t layerId) const
 	return effectSoloLayer_ != 0 ? layerId != effectSoloLayer_ : effectMutedLayers_.count(layerId) > 0;
 }
 
-void EditorSuite::DrawEffectEditorWindow()
+void EditorSuite::DrawEffectLayersPane()
 {
 #ifdef USE_IMGUI
-	ImGui::SetNextWindowSize(ImVec2(520.0f, 760.0f), ImGuiCond_FirstUseEver);
-	if (!ImGui::Begin(TrId("Effect Editor"), &showEffectEditor_)) {
-		ImGui::End();
-		return;
-	}
-	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) previewLastUsed_ = PreviewClaimant::EffectEditor;
+	// Effect Studio, left: the effect, its transport, its layers on a time line and the chosen layer's timing
 
 	// New effect in front of the Scene camera: Blank (one plain emitter) or a template
 	if (ImGui::BeginCombo(TrId("New Effect"), Tr("Choose..."))) {
@@ -398,13 +539,11 @@ void EditorSuite::DrawEffectEditorWindow()
 			if (GameObject* obj = FindGameObjectById(selected->id, false)) AddComponentByName(*obj, kEffectTimingComponent);
 		}
 		if (effectPreviewRoot_ != 0) StopEffectPreview();
-		ImGui::End();
 		return;
 	}
 	GameObject* root = FindGameObjectById(rootId, false);
 	auto* rootTiming = root ? root->components.Get<EffectTimingComponent>(kEffectTimingComponent) : nullptr;
 	if (!rootTiming) {
-		ImGui::End();
 		return;
 	}
 	if (effectPreviewRoot_ != 0 && effectPreviewRoot_ != rootId) {
@@ -430,20 +569,11 @@ void EditorSuite::DrawEffectEditorWindow()
 	ImGui::EndDisabled();
 	if (!inEdit) ImGui::TextDisabled("%s", Tr("The preview runs in Edit mode. In Play the effect runs on game time."));
 
-	// Preview panel: only this effect, on a camera that orbits it
-	if (EffectPanelPreviewActive()) {
-		DrawOrbitPreviewImage("##EffectPreviewPanel", (std::min)(ImGui::GetContentRegionAvail().x, 260.0f), effectPanelView_,
-			Tr("Only this effect. Drag to turn around it, mouse wheel to move closer."));
-	} else if (inEdit && effectPreviewRoot_ == rootId) {
-		ImGui::TextDisabled("%s", Tr(PreviewPausedReason(PreviewOwner())));
-	} else if (inEdit && effectPreviewRoot_ != rootId) {
-		ImGui::TextDisabled("%s", Tr("Press Play above to see the effect here."));
-	}
 	ImGui::SliderFloat(TrId("Speed"), &effectPreviewSpeed_, 0.1f, 2.0f, "%.2fx");
 	bool changed = ImGui::Checkbox(TrId("Loop"), &rootTiming->loop);
 
 	// Layers on a time line
-	struct Lane { uint32_t id; std::string name; float start, end, tail; bool emitting; };
+	struct Lane { uint32_t id; std::string name; float start, end, tail; bool emitting; float duration; };
 	std::vector<Lane> lanes;
 	float timeline = 0.0f;
 	std::vector<EffectLayerWindow> windows;
@@ -453,9 +583,10 @@ void EditorSuite::DrawEffectEditorWindow()
 		windows.push_back(layer.window);
 		if (layer.window.duration <= 0.0f && obj) openEnded += (openEnded.empty() ? "" : ", ") + obj->name;
 		const float duration = layer.window.duration > 0.0f ? layer.window.duration : 5.0f; // open-ended layers draw 5 s
-		const int gate = layer.particles ? layer.particles->effectGate : (layer.trail ? layer.trail->effectGate : kEffectGateNone);
+		const int gate = layer.particles ? layer.particles->effectGate : (layer.trail ? layer.trail->effectGate
+			: (layer.shown && effectPreviewRoot_ == rootId ? (EffectLayerHidden(layer.id) ? kEffectGateOff : kEffectGateOn) : kEffectGateNone));
 		const float start = layer.window.startDelay;
-		lanes.push_back({ layer.id, obj ? obj->name : std::string(), start, start + duration, layer.window.tail, gate == kEffectGateOn });
+		lanes.push_back({ layer.id, obj ? obj->name : std::string(), start, start + duration, layer.window.tail, gate == kEffectGateOn, layer.window.duration });
 		timeline = (std::max)(timeline, start + duration + layer.window.tail);
 	}
 	timeline = (std::max)(timeline, 0.1f);
@@ -470,6 +601,34 @@ void EditorSuite::DrawEffectEditorWindow()
 	const float nameWidth = 190.0f;
 	ImDrawList* draw = ImGui::GetWindowDrawList();
 	const float width = (std::max)(ImGui::GetContentRegionAvail().x - nameWidth, 50.0f);
+	// While a lane is dragged the scale stays as it was, so the lane does not run away from the mouse
+	if (effectLaneDrag_.layerId != 0 && effectLaneDrag_.secondsPerPixel > 0.0f) timeline = effectLaneDrag_.secondsPerPixel * width;
+
+	// Ruler: click or drag to move the playhead (Edit mode)
+	{
+		const ImVec2 at = ImGui::GetCursorScreenPos();
+		const float x0 = at.x + nameWidth;
+		ImGui::Dummy(ImVec2(nameWidth, laneHeight * 0.8f));
+		ImGui::SameLine(0.0f, 0.0f);
+		ImGui::SetCursorScreenPos(ImVec2(x0, at.y));
+		ImGui::BeginDisabled(!inEdit);
+		ImGui::InvisibleButton("##EffectRuler", ImVec2(width, laneHeight * 0.8f));
+		if (ImGui::IsItemActive()) {
+			const float t = std::clamp((ImGui::GetIO().MousePos.x - x0) / width, 0.0f, 1.0f) * timeline;
+			if (std::abs(t - effectPreviewTarget_) > 1e-3f) SeekEffectPreview(rootId, t);
+		}
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("%s", Tr("Click or drag to move the playhead: the effect runs to that time and pauses."));
+		draw->AddRectFilled(ImVec2(x0, at.y), ImVec2(x0 + width, at.y + laneHeight * 0.8f), IM_COL32(30, 30, 36, 255));
+		const float step = timeline > 4.0f ? 1.0f : (timeline > 1.5f ? 0.5f : 0.1f);
+		for (float s = 0.0f; s <= timeline + 1e-4f; s += step) {
+			const float px = x0 + width * (s / timeline);
+			draw->AddLine(ImVec2(px, at.y + laneHeight * 0.45f), ImVec2(px, at.y + laneHeight * 0.8f), IM_COL32(140, 140, 150, 255));
+			draw->AddText(ImVec2(px + 2.0f, at.y), IM_COL32(160, 160, 170, 255), std::format("{:.1f}", s).c_str());
+		}
+		const float head = x0 + width * std::clamp(rootTiming->time / timeline, 0.0f, 1.0f);
+		draw->AddTriangleFilled(ImVec2(head - 5.0f, at.y), ImVec2(head + 5.0f, at.y), ImVec2(head, at.y + 8.0f), IM_COL32(255, 255, 255, 230));
+	}
 	uint32_t moveId = 0;
 	int moveDirection = 0;
 	uint32_t deleteId = 0;
@@ -517,6 +676,50 @@ void EditorSuite::DrawEffectEditorWindow()
 			silenced ? IM_COL32(90, 90, 96, 200) : (lane.emitting ? IM_COL32(255, 170, 60, 255) : IM_COL32(200, 120, 40, 170)));
 		const float cursor = x(rootTiming->time);
 		draw->AddLine(ImVec2(cursor, at.y), ImVec2(cursor, at.y + laneHeight), IM_COL32(255, 255, 255, 220), 1.5f);
+
+		// Drag the bar to move the layer, its edges to change when it starts and stops
+		if (lane.id != rootId) {
+			const ImVec2 next = ImGui::GetCursorScreenPos();
+			const float left = x(lane.start), right = (std::max)(x(lane.end), left + 6.0f);
+			ImGui::SetCursorScreenPos(ImVec2(left - 4.0f, at.y));
+			ImGui::PushID(static_cast<int>(lane.id));
+			ImGui::InvisibleButton("##LaneBar", ImVec2(right - left + 8.0f, laneHeight));
+			const bool hovered = ImGui::IsItemHovered();
+			const float mouseX = ImGui::GetIO().MousePos.x;
+			const EffectLaneGrab grab = mouseX < left + 5.0f ? EffectLaneGrab::Start : (mouseX > right - 5.0f ? EffectLaneGrab::End : EffectLaneGrab::Body);
+			if (hovered || ImGui::IsItemActive()) {
+				const EffectLaneGrab shown = ImGui::IsItemActive() && effectLaneDrag_.layerId == lane.id ? effectLaneDrag_.grab : grab;
+				ImGui::SetMouseCursor(shown == EffectLaneGrab::Body ? ImGuiMouseCursor_ResizeAll : ImGuiMouseCursor_ResizeEW);
+			}
+			if (ImGui::IsItemActivated()) {
+				effectLaneDrag_ = { lane.id, grab, { lane.start, lane.duration }, lane.end - lane.start, timeline / width };
+			}
+			if (ImGui::IsItemActive() && effectLaneDrag_.layerId == lane.id) {
+				GameObject* layerObj = FindGameObjectById(lane.id, false);
+				// A layer that follows the root's timing gets its own the first time it is dragged
+				if (layerObj && !layerObj->components.Has(kEffectTimingComponent)) {
+					AddComponentByName(*layerObj, kEffectTimingComponent);
+					layerObj = FindGameObjectById(lane.id, false);
+				}
+				auto* own = layerObj ? layerObj->components.Get<EffectTimingComponent>(kEffectTimingComponent) : nullptr;
+				if (own) {
+					const float delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).x * effectLaneDrag_.secondsPerPixel;
+					const EffectLaneTiming moved = DragEffectLane(effectLaneDrag_.from, effectLaneDrag_.grab, delta, effectLaneDrag_.shownDuration);
+					if (moved.start != own->startDelay || moved.duration != own->duration) {
+						own->startDelay = moved.start;
+						own->duration = moved.duration;
+						isSceneDirty_ = true;
+					}
+				}
+			}
+			if (ImGui::IsItemDeactivated() && effectLaneDrag_.layerId == lane.id) {
+				effectLaneDrag_ = {};
+				PushUndoSnapshot();
+			}
+			ImGui::SetItemTooltip("%s", Tr("Drag to move this layer in time; drag an edge to change when it starts or stops."));
+			ImGui::PopID();
+			ImGui::SetCursorScreenPos(next);
+		}
 	}
 	if (lanes.empty()) ImGui::TextDisabled("%s", Tr("No layers yet: add one below."));
 	if (ImGui::Button(TrId("Add Layer"))) ImGui::OpenPopup("##AddLayer");
@@ -526,6 +729,10 @@ void EditorSuite::DrawEffectEditorWindow()
 		ImGui::SetItemTooltip("%s", Tr("GPU Particles: sparks, smoke, dust, magic. Pick their shape under Sprite."));
 		if (ImGui::MenuItem(TrId("Trail"))) AddEffectLayer(rootId, EffectLayerKind::Trail);
 		ImGui::SetItemTooltip("%s", Tr("A ribbon behind a moving object. Pick a Preview Motion to see it in Edit mode."));
+		if (ImGui::MenuItem(TrId("Mesh"))) AddEffectLayer(rootId, EffectLayerKind::Mesh);
+		ImGui::SetItemTooltip("%s", Tr("A 3D shape shown only during the layer (a tornado funnel, a shockwave ring): pick its model and mesh graph."));
+		if (ImGui::MenuItem(TrId("Decal"))) AddEffectLayer(rootId, EffectLayerKind::Decal);
+		ImGui::SetItemTooltip("%s", Tr("A mark projected on the ground during the layer (a scorch, a magic circle) that can fade out."));
 		ImGui::EndPopup();
 	}
 	// After the loop: these change the object list the lanes were read from
@@ -536,7 +743,6 @@ void EditorSuite::DrawEffectEditorWindow()
 	root = FindGameObjectById(rootId, false);
 	rootTiming = root ? root->components.Get<EffectTimingComponent>(kEffectTimingComponent) : nullptr;
 	if (!rootTiming) {
-		ImGui::End();
 		return;
 	}
 
@@ -582,8 +788,26 @@ void EditorSuite::DrawEffectEditorWindow()
 	} else if (ImGui::Button(TrId("Own Timing"))) {
 		AddComponentByName(*layer, kEffectTimingComponent); // `layer` stays valid: adding a component moves no object
 	}
+
+	ImGui::Separator();
+	if (ImGui::Button(TrId("Save as Prefab"))) {
+		if (SavePrefab(rootId, root->name)) LogMessage("[Effect] Saved prefab " + root->name, 0);
+	}
+	ImGui::SetItemTooltip("%s", Tr("Scripts spawn it with InstantiatePrefab; every spawn plays the effect from the start."));
+	if (changed) {
+		isSceneDirty_ = true;
+		PushUndoSnapshot();
+	}
+#endif
+}
+
+void EditorSuite::DrawLayerComponentsPane(GameObject* layer, GameObject* root)
+{
+#ifdef USE_IMGUI
+	// Effect Studio, middle (Settings): the layer's own components, the same fields as in the Inspector
+	if (!layer || !root) return;
 	bool hasEmitter = false;
-	for (const char* componentName : { kGpuParticlesComponent, kTrailComponent }) {
+	for (const char* componentName : { kGpuParticlesComponent, kTrailComponent, kMeshMaterialComponent, kDecalComponent, kEffectCurvesComponent }) {
 		if (!layer->components.Has(componentName)) continue;
 		hasEmitter = true;
 		if (const ComponentInfo* info = ComponentRegistry::Get().Find(componentName)) DrawDataComponentInspector(*layer, *info);
@@ -598,16 +822,29 @@ void EditorSuite::DrawEffectEditorWindow()
 		ImGui::SameLine();
 		if (ImGui::Button(TrId("Add Trail"))) AddComponentByName(*layer, kTrailComponent);
 	}
+	if (layer != root && !layer->components.Has(kEffectCurvesComponent) && ImGui::Button(TrId("Add Curves"))) {
+		AddComponentByName(*layer, kEffectCurvesComponent);
+	}
+#else
+	(void)layer;
+	(void)root;
+#endif
+}
 
-	ImGui::Separator();
-	if (ImGui::Button(TrId("Save as Prefab"))) {
-		if (SavePrefab(rootId, root->name)) LogMessage("[Effect] Saved prefab " + root->name, 0);
+void EditorSuite::DrawEffectPreviewPane(uint32_t rootId)
+{
+#ifdef USE_IMGUI
+	const bool inEdit = sceneState_ == EditorSceneState::Edit;
+	// Preview panel: only this effect, on a camera that orbits it
+	if (EffectPanelPreviewActive()) {
+		DrawOrbitPreviewImage("##EffectPreviewPanel", (std::min)(ImGui::GetContentRegionAvail().x, 260.0f), effectPanelView_,
+			Tr("Only this effect. Drag to turn around it, mouse wheel to move closer."));
+	} else if (inEdit && effectPreviewRoot_ == rootId) {
+		ImGui::TextDisabled("%s", Tr(PreviewPausedReason(PreviewOwner())));
+	} else if (inEdit && effectPreviewRoot_ != rootId) {
+		ImGui::TextDisabled("%s", Tr("Press Play above to see the effect here."));
 	}
-	ImGui::SetItemTooltip("%s", Tr("Scripts spawn it with InstantiatePrefab; every spawn plays the effect from the start."));
-	if (changed) {
-		isSceneDirty_ = true;
-		PushUndoSnapshot();
-	}
-	ImGui::End();
+#else
+	(void)rootId;
 #endif
 }

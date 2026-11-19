@@ -32,6 +32,8 @@
 #include "GraphDomain.h"
 #include "PreviewPanel.h"
 #include "VatBounds.h"
+#include "StudioLayout.h"
+#include "StudioGraphs.h"
 #include "base/DXCManager.h"
 #include <random>
 #include <set>
@@ -153,6 +155,7 @@ struct EditorSuiteTestAccess {
 	static GraphEditorModel& MaterialEditor(EditorSuite& s) { return s.materialEditor_; }
 	static void ForgetEffectMaterials(EditorSuite& s) { s.graphCaches_[static_cast<size_t>(GraphKind::Material)].clear(); } // as after a restart
 	static int& MeshPreviewShape(EditorSuite& s) { return s.meshPreviewShape_; }
+	static const std::map<std::string, Vector4>* ParameterOverrides(EditorSuite& s, uint32_t id, const char* component) { return s.GraphParameterOverrides(id, component); }
 	static void ForgetMeshMaterials(EditorSuite& s) { s.graphCaches_[static_cast<size_t>(GraphKind::Mesh)].clear(); } // what saving in the graph window does
 	static RenderTexture& PreviewRT(EditorSuite& s) { return s.modelPreviewRT_; }
 	static void CloseMaterialGraph(EditorSuite& s) { s.materialEditorPath_.clear(); s.showMaterialGraph_ = false; }
@@ -160,6 +163,7 @@ struct EditorSuiteTestAccess {
 	static bool& MaterialValueEditing(EditorSuite& s) { return s.materialValueEditing_; }
 	static bool MaterialSaveFailed(EditorSuite& s) { return s.materialSaveFailed_; }
 	static bool& ShowEffectEditor(EditorSuite& s) { return s.showEffectEditor_; }
+	static bool& StudioShowsEffect(EditorSuite& s) { return s.studioShowsEffect_; }
 	static void Select(EditorSuite& s, uint32_t id) { s.selectedObjectIndex_ = s.FindGameObjectIndexById(id); s.extraSelection_.clear(); }
 	static bool& ScenePostPreview(EditorSuite& s) { return s.scenePostPreview_; }
 	static PostProcess& ScenePost(EditorSuite& s) { return s.scenePostProcess_; }
@@ -6150,6 +6154,97 @@ TEST_CASE(Vat, ScriptsAndTheTimelineControlPlayback)
 	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
 }
 
+TEST_CASE(Effects, CurveKeysParseSampleAndFormat)
+{
+	// Out of order and with junk: sorted, junk skipped, a single number fills every channel
+	const std::vector<GraphKey> keys = ParseCurveKeys("1:3;junk;0:1;0.5:2 4 6 8");
+	REQUIRE(keys.size() == 3u);
+	CHECK_NEAR(keys[0].time, 0.0f, 1e-6f);
+	CHECK_NEAR(keys[0].value.w, 1.0f, 1e-6f);
+	CHECK_NEAR(keys[1].value.y, 4.0f, 1e-6f);
+	CHECK_NEAR(SampleCurveKeys(keys, 0.25f).x, 1.5f, 1e-5f);
+	CHECK_NEAR(SampleCurveKeys(keys, 0.75f).x, 2.5f, 1e-5f);
+	CHECK_NEAR(SampleCurveKeys(keys, -1.0f).x, 1.0f, 1e-6f); // flat before the first key
+	CHECK_NEAR(SampleCurveKeys(keys, 2.0f).x, 3.0f, 1e-6f);  // and after the last
+	CHECK(ParseCurveKeys("").empty());
+	CHECK(ParseCurveKeys(nullptr).empty());
+	CHECK(FormatCurveKeys(ParseCurveKeys("0:1;1:0.5")) == "0:1;1:0.5");
+	const std::vector<GraphKey> again = ParseCurveKeys(FormatCurveKeys(keys, 4).c_str());
+	REQUIRE(again.size() == 3u);
+	CHECK_NEAR(again[1].value.z, 6.0f, 1e-5f);
+	CHECK_NEAR(EffectLayerProgress(0.5f, 1.0f, 0.75f), 0.25f, 1e-6f);
+	CHECK_NEAR(EffectLayerProgress(0.5f, 0.0f, 9.0f), 0.0f, 1e-6f); // a layer without a Duration stays at its start
+}
+
+TEST_CASE(Effects, MeshAndDecalLayersFollowTheEffectClock)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const std::string vatGraph = MakeVatProject(s, "EffectLayerProject"); // a VAT graph, in the project the effect uses
+	NodeGraph glow = MakeMeshTemplate("Blank");
+	glow.parameters.push_back({ "Glow", PinType::Float, { 0.0f, 0.0f, 0.0f, 0.0f } });
+	const uint32_t param = glow.AddNode("Parameter", -200.0f, 0.0f, lib);
+	glow.FindMutable(param)->texts["Name"] = "Glow";
+	REQUIRE(glow.Connect(param, "Value", glow.nodes.front().id, "Emissive", lib, nullptr));
+	std::ofstream(A::ProjectRoot(s) / "Assets" / "Effects" / "Glow.vfxmesh.json") << glow.ToJson();
+	const std::string glowGraph = "Assets/Effects/Glow.vfxmesh.json";
+
+	const uint32_t root = s.CreateEffectFromTemplate("Blank", { 0.0f, 0.0f, 0.0f });
+	REQUIRE(root != 0);
+	s.FindGameObjectById(root, false)->components.Get<EffectTimingComponent>(kEffectTimingComponent)->duration = 3.0f;
+	const uint32_t mesh = s.AddEffectLayer(root, EditorSuite::EffectLayerKind::Mesh);
+	const uint32_t decal = s.AddEffectLayer(root, EditorSuite::EffectLayerKind::Decal);
+	REQUIRE(mesh != 0 && decal != 0);
+	CHECK(s.FindGameObjectById(mesh, false)->hasMesh);
+	const auto curves = [&](uint32_t id) { return s.FindGameObjectById(id, false)->components.Get<EffectCurvesComponent>(kEffectCurvesComponent); };
+	REQUIRE(curves(mesh) != nullptr && curves(decal) != nullptr);
+	// The mesh shows from 0.5 s for 1 s, grows from 1 to 3 times its size and glows more and more
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(mesh, false), kEffectTimingComponent));
+	auto* meshTiming = s.FindGameObjectById(mesh, false)->components.Get<EffectTimingComponent>(kEffectTimingComponent);
+	meshTiming->startDelay = 0.5f;
+	meshTiming->duration = 1.0f;
+	strncpy_s(curves(mesh)->scale, "0:1;1:3", _TRUNCATE);
+	strncpy_s(curves(mesh)->parameter, "Glow", _TRUNCATE);
+	strncpy_s(curves(mesh)->parameterKeys, "0:0;1:2", _TRUNCATE);
+	REQUIRE(s.AssignMeshGraph(mesh, glowGraph));
+	// The decal follows the root (0 .. 3 s) and fades out
+	strncpy_s(curves(decal)->opacity, "0:1;1:0", _TRUNCATE);
+	// A VAT mesh in the same effect plays on the effect's clock
+	const uint32_t vat = MakeVatFlag(s, "Wave", { 0.0f, 0.0f, 0.0f });
+	REQUIRE(s.ReparentGameObject(vat, static_cast<int>(root), false));
+	REQUIRE(s.AssignMeshGraph(vat, vatGraph));
+	const float baseScale = s.FindGameObjectById(mesh, false)->scale.x;
+	const auto worldScale = [&](uint32_t id) {
+		s.UpdateWorldMatrices();
+		const Matrix4x4& m = s.FindGameObjectById(id, false)->worldMatrix;
+		return std::sqrt(m.m[0][0] * m.m[0][0] + m.m[0][1] * m.m[0][1] + m.m[0][2] * m.m[0][2]);
+	};
+
+	s.StartEffectPreview(root);
+	s.UpdateEffectPreview(0.25f);
+	CHECK(s.EffectLayerHidden(mesh));   // not started yet
+	CHECK(!s.EffectLayerHidden(decal));
+	CHECK_NEAR(s.EffectLayerOpacity(decal), 1.0f - 0.25f / 3.0f, 1e-3f);
+	s.UpdateEffectPreview(0.5f); // 0.75 s: a quarter into the mesh layer
+	CHECK(!s.EffectLayerHidden(mesh));
+	CHECK_NEAR(worldScale(mesh), baseScale * 1.5f, 1e-3f);
+	const auto* overrides = A::ParameterOverrides(s, mesh, kMeshMaterialComponent);
+	REQUIRE(overrides != nullptr && overrides->count("Glow"));
+	CHECK_NEAR(overrides->at("Glow").x, 0.5f, 1e-3f);
+	CHECK_NEAR(s.FindGameObjectById(vat, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent)->vatTime, 0.75, 1e-3);
+	CaptureGameViewSignature(s); // draws with hidden layers, scale and opacity without trouble
+	s.UpdateEffectPreview(1.0f); // 1.75 s: the mesh layer is over
+	CHECK(s.EffectLayerHidden(mesh));
+	// Stopping the preview: everything looks as saved
+	s.StopEffectPreview();
+	CHECK(!s.EffectLayerHidden(mesh));
+	CHECK_NEAR(worldScale(mesh), baseScale, 1e-5f);
+	CHECK(A::ParameterOverrides(s, mesh, kMeshMaterialComponent) == nullptr);
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+	s.QueueDeleteGameObjectById(root);
+	s.ProcessPendingDeletes();
+}
+
 TEST_CASE(Vat, BoundsFileIsReadOrRefused)
 {
 	VatBounds bounds;
@@ -9160,6 +9255,231 @@ TEST_CASE(Effects, DeletingOneLayerKeepsTheOthers)
 	}
 }
 
+TEST_CASE(Studio, LayoutFoldsSidesOnlyWhenTheGraphGetsTooNarrow)
+{
+	StudioLayout user; // the user's sizes: layers 320, details + preview 300
+	user.left = 320.0f;
+	user.right = 300.0f;
+	// Wide: the user's layout, the graph gets the rest
+	StudioAreas a = SolveStudioLayout(1400.0f, user);
+	CHECK(a.leftShown && a.rightShown);
+	CHECK_NEAR(a.left, 320.0f, 1e-3f);
+	CHECK_NEAR(a.right, 300.0f, 1e-3f);
+	CHECK_NEAR(a.center, 780.0f, 1e-3f);
+	// Folded by the user: a thin strip with the unfold button stays
+	StudioLayout folded = user;
+	folded.rightFolded = true;
+	a = SolveStudioLayout(1400.0f, folded);
+	CHECK(!a.rightShown);
+	CHECK_NEAR(a.right, kStudioFoldedStrip, 1e-3f);
+	CHECK_NEAR(a.center, 1400.0f - 320.0f - kStudioFoldedStrip, 1e-3f);
+	// Narrow: the graph would get 180 px, so the layer area folds first
+	a = SolveStudioLayout(800.0f, user);
+	CHECK(!a.leftShown);
+	CHECK(a.rightShown);
+	CHECK(a.center >= kStudioMinGraph);
+	CHECK_NEAR(a.left + a.center + a.right, 800.0f, 1e-3f);
+	// Narrower still: details + preview fold too
+	a = SolveStudioLayout(560.0f, user);
+	CHECK(!a.leftShown && !a.rightShown);
+	CHECK_NEAR(a.center, 560.0f - 2.0f * kStudioFoldedStrip, 1e-3f);
+	// Too narrow for anything: the graph takes what is left, never below 0
+	a = SolveStudioLayout(30.0f, user);
+	CHECK(a.center >= 0.0f);
+	// Wide again: the user's own layout comes back (it was never changed)
+	a = SolveStudioLayout(1400.0f, user);
+	CHECK(a.leftShown && a.rightShown);
+	CHECK_NEAR(a.left, 320.0f, 1e-3f);
+}
+
+TEST_CASE(Studio, DraggingADividerStopsBeforeTheGraphGetsTooNarrow)
+{
+	StudioLayout user;
+	user.left = 320.0f;
+	user.right = 300.0f;
+	// Left divider: the layer area grows and shrinks with the mouse, never below its minimum
+	CHECK_NEAR(DragDivider(user, StudioDivider::Left, 100.0f, 1400.0f).left, 420.0f, 1e-3f);
+	CHECK_NEAR(DragDivider(user, StudioDivider::Left, -500.0f, 1400.0f).left, kStudioMinSide, 1e-3f);
+	// ...and stops where the graph would get narrower than 300 px (it does not fold while dragging)
+	StudioLayout dragged = DragDivider(user, StudioDivider::Left, 300.0f, 1000.0f);
+	CHECK_NEAR(dragged.left, 1000.0f - 300.0f - kStudioMinGraph, 1e-3f);
+	CHECK(!dragged.leftFolded);
+	CHECK(SolveStudioLayout(1000.0f, dragged).leftShown);
+	// Right divider: dragging it to the left makes details + preview wider
+	CHECK_NEAR(DragDivider(user, StudioDivider::Right, -100.0f, 1400.0f).right, 400.0f, 1e-3f);
+	CHECK_NEAR(DragDivider(user, StudioDivider::Right, 500.0f, 1400.0f).right, kStudioMinSide, 1e-3f);
+	CHECK_NEAR(DragDivider(user, StudioDivider::Right, -200.0f, 1000.0f).right, 1000.0f - 320.0f - kStudioMinGraph, 1e-3f);
+	// The other side's size and every fold stay as they were
+	CHECK_NEAR(DragDivider(user, StudioDivider::Left, 50.0f, 1400.0f).right, 300.0f, 1e-3f);
+	// A folded side has no divider to drag
+	StudioLayout folded = user;
+	folded.leftFolded = true;
+	CHECK_NEAR(DragDivider(folded, StudioDivider::Left, 100.0f, 1400.0f).left, 320.0f, 1e-3f);
+}
+
+TEST_CASE(Studio, LayerGraphSlotsListEveryGraphALayerCanCarry)
+{
+	GpuParticlesComponent particles;
+	strncpy_s(particles.material, "Assets/Effects/Glow.vfxmat.json", _TRUNCATE);
+	MeshMaterialComponent mesh;
+	strncpy_s(mesh.graph, "Assets/Effects/Rock.vfxmesh.json", _TRUNCATE);
+	const std::vector<GraphSlot> slots = LayerGraphSlots(&particles, nullptr, &mesh);
+	REQUIRE(slots.size() == 3u);
+	CHECK(slots[0].kind == GraphKind::Particle);
+	CHECK(slots[0].path.empty()); // an empty slot is listed: it gets "New Graph..."
+	CHECK(std::string(slots[0].field) == "graph");
+	CHECK(slots[1].kind == GraphKind::Material);
+	CHECK(slots[1].path == "Assets/Effects/Glow.vfxmat.json");
+	CHECK(std::string(slots[1].component) == kGpuParticlesComponent);
+	CHECK(slots[2].kind == GraphKind::Mesh);
+	CHECK(slots[2].path == "Assets/Effects/Rock.vfxmesh.json");
+	CHECK(std::string(slots[2].component) == kMeshMaterialComponent);
+	TrailComponent trail;
+	const std::vector<GraphSlot> trailSlots = LayerGraphSlots(nullptr, &trail, nullptr);
+	REQUIRE(trailSlots.size() == 1u);
+	CHECK(trailSlots[0].kind == GraphKind::Material);
+	CHECK(std::string(trailSlots[0].component) == kTrailComponent);
+	CHECK(LayerGraphSlots(nullptr, nullptr, nullptr).empty());
+}
+
+TEST_CASE(Studio, GraphUsesCountByGuidAndThenByPath)
+{
+	const std::string path = "Assets/Effects/Glow.vfxmat.json";
+	const std::string scene = R"({ "objects": [
+		{ "name": "Fire",  "components": { "GPU Particles": { "material": "Assets/Old/Glow.vfxmat.json", "materialGuid": "abc" } } },
+		{ "name": "Smoke", "components": { "Trail": { "material": "Assets/Effects/Glow.vfxmat.json" } } },
+		{ "name": "Other", "components": { "Trail": { "material": "Assets/Effects/Glow.vfxmat.json", "materialGuid": "zzz" } } },
+		{ "name": "Both",  "components": { "GPU Particles": { "material": "x", "materialGuid": "abc", "graph": "y", "graphGuid": "abc" } } },
+		{ "name": "Plain" } ] })";
+	const std::vector<std::pair<std::string, std::string>> prefabs = {
+		{ "Spark", R"({ "objects": [ { "name": "Spark", "components": { "GPU Particles": { "materialGuid": "abc", "material": "Assets/Effects/Glow.vfxmat.json" } } } ] })" },
+		{ "Rock", R"({ "objects": [ { "name": "Rock" } ] })" },
+		{ "Broken", "not json" } };
+	const GraphUses uses = CountGraphUses("abc", path, scene, prefabs);
+	// Fire: by GUID though its path is old. Smoke: by path (no GUID saved). Other: its GUID says another file.
+	// Both: one object, counted once. Spark: in a prefab.
+	CHECK_MSG(uses.count == 4, std::format("{} uses", uses.count));
+	const auto has = [&](const char* user) { return std::find(uses.users.begin(), uses.users.end(), user) != uses.users.end(); };
+	CHECK(has("Fire"));
+	CHECK(has("Smoke"));
+	CHECK(has("Both"));
+	CHECK(has("Spark: Spark"));
+	CHECK(!has("Other"));
+	CHECK(CountGraphUses("abc", path, "", {}).count == 0);
+}
+
+TEST_CASE(Studio, LayoutIsRememberedInTheEditorSettings)
+{
+	namespace fs = std::filesystem;
+	const fs::path file = A::TempRoot() / "studio_settings.json";
+	fs::create_directories(file.parent_path());
+	fs::remove(file);
+	Localization::SetSettingsFileOverride(file);
+	// Nothing saved yet: the defaults
+	const StudioLayout fresh = LoadStudioLayout();
+	CHECK_NEAR(fresh.left, StudioLayout{}.left, 1e-6f);
+	CHECK(!fresh.leftFolded && !fresh.rightFolded);
+	// Saved and read back, the other settings kept
+	Localization::SetEditorSettingBool("scenePostPreview", true);
+	StudioLayout mine;
+	mine.left = 410.0f;
+	mine.right = 260.0f;
+	mine.leftFolded = true;
+	SaveStudioLayout(mine);
+	const StudioLayout back = LoadStudioLayout();
+	CHECK_NEAR(back.left, 410.0f, 1e-3f);
+	CHECK_NEAR(back.right, 260.0f, 1e-3f);
+	CHECK(back.leftFolded);
+	CHECK(!back.rightFolded);
+	CHECK(Localization::EditorSettingBool("scenePostPreview", false));
+	// Settings from before the Studio (or a broken value): the defaults
+	std::ofstream(file) << R"({ "language": "ja", "studioLeft": "wide" })";
+	CHECK_NEAR(LoadStudioLayout().left, StudioLayout{}.left, 1e-6f);
+	Localization::SetSettingsFileOverride({});
+}
+
+TEST_CASE(Studio, MakeUniqueCopiesTheGraphForOneLayerOnly)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "MakeUniqueProject";
+	fs::remove_all(root);
+	A::ProjectRoot(s) = root;
+	fs::create_directories(root / "Assets" / "Effects");
+	std::ofstream(root / "Assets" / "Effects" / "Rock.vfxmesh.json") << MakeMeshTemplate("Solid Color").ToJson();
+	const std::string shared = "Assets/Effects/Rock.vfxmesh.json";
+	const uint32_t a = s.CreateCube("Boulder").id;
+	const uint32_t b = s.CreateCube("Pebble").id;
+	REQUIRE(s.AssignMeshGraph(a, shared));
+	REQUIRE(s.AssignMeshGraph(b, shared));
+	const auto graphOf = [&](uint32_t id) { return std::string(s.FindGameObjectById(id, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent)->graph); };
+
+	const std::string copy = s.MakeGraphUnique(a, kMeshMaterialComponent, "graph");
+	CHECK(copy == "Assets/Effects/Rock (Boulder).vfxmesh.json");
+	CHECK(fs::exists(root / "Assets" / "Effects" / "Rock (Boulder).vfxmesh.json"));
+	CHECK(graphOf(a) == copy);
+	CHECK(graphOf(b) == shared); // the other layer keeps the shared graph
+	// One undo step: the layer points back, the copy stays on disk
+	s.Undo();
+	CHECK(graphOf(a) == shared);
+	CHECK(fs::exists(root / "Assets" / "Effects" / "Rock (Boulder).vfxmesh.json"));
+	// Again: a new name, never over the existing copy
+	const std::string again = s.MakeGraphUnique(a, kMeshMaterialComponent, "graph");
+	CHECK(again == "Assets/Effects/Rock (Boulder) 2.vfxmesh.json");
+	CHECK(graphOf(a) == again);
+	// Nothing to copy: an empty slot or an unknown field
+	CHECK(s.MakeGraphUnique(a, kGpuParticlesComponent, "material").empty());
+	CHECK(s.MakeGraphUnique(a, kMeshMaterialComponent, "nosuchfield").empty());
+}
+
+TEST_CASE(Effects, LanesDragAndSnap)
+{
+	const EffectLaneTiming lane{ 0.5f, 1.0f };
+	// The body moves both ends; it never goes before 0
+	EffectLaneTiming moved = DragEffectLane(lane, EffectLaneGrab::Body, 0.32f, 1.0f);
+	CHECK_NEAR(moved.start, 0.8f, 1e-5f);
+	CHECK_NEAR(moved.duration, 1.0f, 1e-5f);
+	CHECK_NEAR(DragEffectLane(lane, EffectLaneGrab::Body, -3.0f, 1.0f).start, 0.0f, 1e-6f);
+	// An edge moves alone, snaps to 0.05 s and keeps the lane at least 0.05 s long
+	moved = DragEffectLane(lane, EffectLaneGrab::Start, 0.26f, 1.0f);
+	CHECK_NEAR(moved.start, 0.75f, 1e-5f);
+	CHECK_NEAR(moved.duration, 0.75f, 1e-5f);
+	moved = DragEffectLane(lane, EffectLaneGrab::Start, 5.0f, 1.0f);
+	CHECK_NEAR(moved.start + moved.duration, 1.5f, 1e-5f);
+	CHECK_NEAR(moved.duration, 0.05f, 1e-5f);
+	moved = DragEffectLane(lane, EffectLaneGrab::End, -0.42f, 1.0f);
+	CHECK_NEAR(moved.duration, 0.6f, 1e-5f);
+	CHECK_NEAR(DragEffectLane(lane, EffectLaneGrab::End, -9.0f, 1.0f).duration, 0.05f, 1e-5f);
+	// Small moves add up because every frame starts from the lane as it was when the mouse went down
+	CHECK_NEAR(DragEffectLane(lane, EffectLaneGrab::Body, 0.01f, 1.0f).start, 0.5f, 1e-5f);
+	CHECK_NEAR(DragEffectLane(lane, EffectLaneGrab::Body, 0.03f, 1.0f).start, 0.55f, 1e-5f);
+	// An open-ended lane stays open when moved; dragging its end gives it the length it was drawn with
+	const EffectLaneTiming open{ 0.2f, 0.0f };
+	CHECK(DragEffectLane(open, EffectLaneGrab::Body, 0.5f, 5.0f).duration == 0.0f);
+	CHECK_NEAR(DragEffectLane(open, EffectLaneGrab::End, -1.0f, 5.0f).duration, 4.0f, 1e-5f);
+	CHECK_NEAR(DragEffectLane(lane, EffectLaneGrab::Body, std::numeric_limits<float>::quiet_NaN(), 1.0f).start, 0.5f, 1e-6f);
+}
+
+TEST_CASE(Effects, PlayheadRunsToTheTimeAndPauses)
+{
+	const uint32_t root = s.CreateEffectFromTemplate("Blank", { 0.0f, 0.0f, 0.0f });
+	REQUIRE(root != 0);
+	const auto time = [&] { return s.FindGameObjectById(root, false)->components.Get<EffectTimingComponent>(kEffectTimingComponent)->time; };
+	// Forward: fast steps up to the playhead, then it holds there
+	s.SeekEffectPreview(root, 0.35f);
+	for (int i = 0; i < 20; ++i) s.UpdateEffectPreview(1.0f / 60.0f);
+	CHECK_NEAR(time(), 0.35f, 1e-3f);
+	s.UpdateEffectPreview(1.0f / 60.0f);
+	CHECK_NEAR(time(), 0.35f, 1e-3f);
+	// Back: it starts over and runs to the earlier time
+	s.SeekEffectPreview(root, 0.1f);
+	CHECK_NEAR(time(), 0.0f, 1e-6f);
+	for (int i = 0; i < 20; ++i) s.UpdateEffectPreview(1.0f / 60.0f);
+	CHECK_NEAR(time(), 0.1f, 1e-3f);
+	s.StopEffectPreview();
+	s.QueueDeleteGameObjectById(root);
+	s.ProcessPendingDeletes();
+}
+
 TEST_CASE(Effects, LayerListBuildsAnEffectFromBlank)
 {
 	const Vector3 spawn = s.NewEffectPosition();
@@ -10480,6 +10800,37 @@ TEST_CASE(Vfx, ParticleGraphEditorOpensEditsAndSaves)
 	CHECK(saved.kind == GraphKind::Particle);
 	CHECK(saved.parameters.size() == 1u);
 	A::CloseMaterialGraph(s);
+}
+
+TEST_CASE(Studio, OpeningAGraphOpensTheStudioWithoutAnEffect)
+{
+	namespace fs = std::filesystem;
+	A::State(s) = EditorSceneState::Edit;
+	A::ProjectRoot(s) = A::TempRoot() / "StudioOpenProject";
+	fs::remove_all(A::ProjectRoot(s) / "Assets");
+	A::CloseMaterialGraph(s);
+	A::ShowEffectEditor(s) = false;
+	CHECK(!s.EffectStudioOpen());
+	const std::string path = s.CreateEffectMaterial("Spark", "Scrolling Fire");
+	REQUIRE(!path.empty());
+	// From the Project panel / Inspector: the Studio opens for the graph alone, its preview shows the graph
+	REQUIRE(s.OpenMaterialGraph(path));
+	CHECK(s.EffectStudioOpen());
+	CHECK(!A::ShowEffectEditor(s));
+	const uint32_t root = s.CreateEffectFromTemplate("Magic Aura", { 0.0f, 1.0f, 0.0f });
+	REQUIRE(root != 0);
+	s.StartEffectPreview(root);
+	CHECK(s.PreviewOwner() == PreviewClaimant::GraphWindow);
+	// While the Studio shows an effect, the one preview is the effect's
+	A::ShowEffectEditor(s) = true;
+	A::StudioShowsEffect(s) = true;
+	CHECK(s.PreviewOwner() == PreviewClaimant::EffectEditor);
+	s.StopEffectPreview();
+	A::StudioShowsEffect(s) = false;
+	A::ShowEffectEditor(s) = false;
+	A::CloseMaterialGraph(s);
+	s.QueueDeleteGameObjectById(root);
+	s.ProcessPendingDeletes();
 }
 
 TEST_CASE(Vfx, GraphWindowKeepsEditsAndDropsReplacedPipelines)

@@ -9,11 +9,15 @@
 #include "PbrMaterial.h"
 #include "VfxComponents.h"
 #include "MeshMaterial.h"
+#include "EffectCurves.h"
 #include "PostLooks.h"
 #include "EffectTiming.h"
 #include "NodeGraph.h"
 #include "GraphEditorModel.h"
 #include "PreviewPanel.h"
+#include "StudioLayout.h"
+#include <atomic>
+#include <future>
 #include "Timeline.h"
 #include "Terrain.h"
 #include "MapchipTileSet.h"
@@ -493,10 +497,38 @@ public:
 	void StartEffectPreview(uint32_t rootId);
 	void StopEffectPreview();
 	void UpdateEffectPreview(float realDeltaTime);
+	/// The playhead: the previewed effect runs to `time` and pauses there (fast-forward; a jump back starts it over)
+	void SeekEffectPreview(uint32_t rootId, float time);
 	void SetEffectPreviewMotion(EffectPreviewMotion motion, float radius, float cyclesPerSecond);
-	void DrawEffectEditorWindow();
+	// Effect Studio (EditorSuite_EffectStudio.cpp): layers + timeline | the layer's graph | details + preview, one window.
+	// Opened from the Window menu or an effect: with the layer area; from a graph (Project panel, Inspector): without it.
+	void DrawEffectStudioWindow();
+	bool EffectStudioOpen() const { return showEffectEditor_ || showMaterialGraph_; }
+	void DrawEffectLayersPane();                                // left: effect, transport, lanes, layer timing
+	void DrawLayerComponentsPane(GameObject* layer, GameObject* root); // middle "Settings": the layer's components
+	void DrawEffectPreviewPane(uint32_t rootId);                // right: the effect alone
+	void DrawGraphCanvasPane();                                 // middle: toolbar, node list, canvas (or the start page)
+	void DrawGraphPreviewPane();                                // right: the open graph alone
+	void DrawGraphDetailsPane();                                // right: node settings, parameters, tips, problems
+	/// The text buffer of a graph slot (GPU Particles graph/material, Trail material, Mesh Material graph); nullptr otherwise
+	static char* GraphSlotText(GameObject& obj, const char* component, const char* field, size_t& capacity);
+	/// Closes the open graph (saved first; a file that cannot be saved stays open so its edits are not lost)
+	void CloseOpenGraph();
+	/// Prefabs read by the background scan (path -> write time, name, text), applied on the main thread
+	struct StudioPrefabText {
+		std::filesystem::file_time_type written{};
+		std::string name;
+		std::string text;
+	};
+	using StudioPrefabTexts = std::unordered_map<std::string, StudioPrefabText>;
+	void UpdateStudioPrefabScan();
 	// Effect Editor layer list (selected, undoable). Layers are children of the effect root.
-	enum class EffectLayerKind { Particles, Trail };
+	enum class EffectLayerKind { Particles, Trail, Mesh, Decal };
+	/// Mesh / Decal layers outside their time window are not drawn (an effect evaluated this session)
+	bool EffectLayerHidden(uint32_t objectId) const { return effectHiddenLayers_.count(objectId) > 0; }
+	/// What Effect Curves multiply the layer's scale / decal opacity by now (1 = unchanged)
+	float EffectLayerScale(uint32_t objectId) const { const auto it = effectLayerScale_.find(objectId); return it != effectLayerScale_.end() ? it->second : 1.0f; }
+	float EffectLayerOpacity(uint32_t objectId) const { const auto it = effectLayerOpacity_.find(objectId); return it != effectLayerOpacity_.end() ? it->second : 1.0f; }
 	/// A new child of the effect root with GPU Particles or a Trail; 0 when rootId is not an effect root
 	uint32_t AddEffectLayer(uint32_t rootId, EffectLayerKind kind);
 	/// A copy of the layer (and its children) next to it, at the same place; 0 when it is not a layer below a root
@@ -525,6 +557,10 @@ public:
 	/// Moving things (Rigidbody, skinned models) are drawn after the decals, so a mark on the floor never paints a character
 	static bool ReceivesDecals(const GameObject& obj, const Model* model);
 	std::vector<Object3d*> decalExcluded_; // filled by RenderScene3D, drawn by DrawDecals
+	std::unordered_set<uint32_t> effectHiddenLayers_;       // mesh / decal layers outside their window (cleared by ResetEffects)
+	std::unordered_map<uint32_t, float> effectLayerScale_;   // Effect Curves "scale" of a layer now
+	std::unordered_map<uint32_t, float> effectLayerOpacity_; // Effect Curves "opacity" of a decal layer now
+	std::unordered_set<uint32_t> effectCurveOverrides_;      // objects whose graph parameter an Effect Curve drives
 	struct TranslucentDraw {
 		Object3d* object = nullptr;
 		bool sorted = false;  // Alpha Blend: back to front. Additive: any order.
@@ -836,13 +872,16 @@ public:
 	bool AssignMaterialToSelection(const std::string& assetPath);
 	/// Gives the object a Mesh Material with this mesh graph (adds the component when missing); false for objects without a mesh
 	bool AssignMeshGraph(uint32_t objectId, const std::string& assetPath);
+	/// Make Unique: copies the graph in this object's `component.field` to "<name> (<object>)" next to it and points
+	/// only this object at the copy (one undo step; the copy stays when it is undone). Returns the new path, "" when
+	/// the slot is empty or the file cannot be copied.
+	std::string MakeGraphUnique(uint32_t objectId, const char* component, const char* field);
 	/// Sets a texture setting of a graph node and its GUID ("<param> Guid"), so a rename or move keeps it
 	void SetMaterialTexture(GraphNode& node, const std::string& param, const std::string& assetPath);
 	/// Texture settings follow their GUID to where the file is now (the graph file itself is not rewritten)
 	void ResolveGraphTextures(NodeGraph& graph);
 	/// Texture handles of a graph's slots (0 = the emitter's / object's own texture, or a file that was not found)
 	std::vector<uint32_t> LoadGraphTextures(const std::vector<std::string>& textures, const char* label, const std::string& assetPath);
-	void DrawMaterialGraphWindow();
 	/// Particle graphs: the list of their parameters (name, type, default) in the graph window
 	void DrawGraphParametersPanel();
 	std::string graphParameterProblem_; // why the last rename was refused
@@ -1753,6 +1792,24 @@ private:
 	bool showTimelineWindow_ = false;
 	bool showEffectEditor_ = false;
 	bool showMaterialGraph_ = false;
+	// Effect Studio
+	StudioLayout studioLayout_{};
+	StudioLayout studioDragStart_{};
+	bool studioLayoutLoaded_ = false;
+	uint32_t studioLayerId_ = 0;     // the layer the middle area was set up for
+	int studioEmptyTab_ = 0;         // with no graph open: 0 = Settings, i + 1 = the empty slot i ("New Graph...")
+	bool studioShowsEffect_ = false; // the window shows an effect this frame (its preview wins)
+	std::vector<GraphError> materialProblems_; // the open graph's problems (canvas toolbar + details pane)
+	StudioPrefabTexts studioPrefabs_;
+	std::filesystem::path studioPrefabRoot_;
+	bool studioPrefabsScanned_ = false;
+	int studioPrefabGeneration_ = 0;
+	double studioPrefabScanAt_ = -1.0;
+	std::future<StudioPrefabTexts> studioPrefabScan_;
+	std::shared_ptr<std::atomic<bool>> studioPrefabCancel_;
+	std::string studioUsesPath_;     // the prefab uses below are for this graph and scan generation
+	int studioUsesGeneration_ = -1;
+	std::vector<std::string> studioPrefabUsers_;
 	// A window with its own Delete / Undo / Duplicate keys (graph editors) was focused last frame:
 	// the scene's shortcuts stay quiet, or Delete in a graph would also delete the selected object
 	bool shortcutWindowFocused_ = false;
@@ -1798,6 +1855,15 @@ private:
 	bool effectPreviewPlaying_ = false;
 	float effectPreviewSpeed_ = 1.0f;
 	double effectPreviewClock_ = 0.0; // scaled editor time of the preview (trails, motion)
+	float effectPreviewStep_ = 0.0f;  // the preview's time step of this frame: its particles simulate exactly this much
+	float effectPreviewTarget_ = -1.0f; // a seek in progress: run fast to this time, then pause (< 0 = none)
+	struct EffectLaneDrag {
+		uint32_t layerId = 0;
+		EffectLaneGrab grab = EffectLaneGrab::Body;
+		EffectLaneTiming from;
+		float shownDuration = 0.0f;
+		float secondsPerPixel = 0.0f; // frozen while dragging: the time line's scale changes with the lanes
+	} effectLaneDrag_;
 	EffectPreviewMotion effectPreviewMotion_ = EffectPreviewMotion::None;
 	float effectPreviewRadius_ = 2.0f;
 	float effectPreviewCycles_ = 0.5f;
