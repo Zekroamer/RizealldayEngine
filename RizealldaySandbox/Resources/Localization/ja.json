@@ -1442,5 +1442,13 @@
 	"Nothing uses it yet.": "まだ何も使っていません。",
 	"Make Unique": "個別にする",
 	"Copies this graph to a new file that only this layer uses. The others keep the shared one.": "このグラフを新しいファイルにコピーし、このレイヤーだけが使うようにします。ほかは共有のものを使い続けます。",
-	"Trail Material": "トレイルのマテリアル"
+	"Trail Material": "トレイルのマテリアル",
+	"Custom Code": "カスタムコード",
+	"Your own HLSL. Read A, B, C, D and write the result to Out (float4). The shader's inputs (uv, gTime, ...) can be used too.": "自分で書くHLSL。A、B、C、Dを読み、結果をOut（float4）に書きます。シェーダーの入力（uv、gTime など）も使えます。",
+	"C": "C",
+	"D": "D",
+	"Out": "Out",
+	"Code": "コード",
+	"HLSL statements. Errors show on this node with their line.": "HLSLの文。エラーは行番号つきでこのノードに表示されます。",
+	"Inputs A, B, C, D. Write the result to Out (float4).": "入力はA、B、C、D。結果をOut（float4）に書きます。"
 }

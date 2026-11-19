@@ -1442,5 +1442,13 @@
 	"Nothing uses it yet.": "Belum ada yang memakainya.",
 	"Make Unique": "Jadikan Unik",
 	"Copies this graph to a new file that only this layer uses. The others keep the shared one.": "Menyalin graph ini ke file baru yang hanya dipakai layer ini. Yang lain tetap memakai graph bersama.",
-	"Trail Material": "Material Trail"
+	"Trail Material": "Material Trail",
+	"Custom Code": "Kode Kustom",
+	"Your own HLSL. Read A, B, C, D and write the result to Out (float4). The shader's inputs (uv, gTime, ...) can be used too.": "HLSL buatan sendiri. Baca A, B, C, D dan tulis hasilnya ke Out (float4). Input shader (uv, gTime, ...) juga bisa dipakai.",
+	"C": "C",
+	"D": "D",
+	"Out": "Out",
+	"Code": "Kode",
+	"HLSL statements. Errors show on this node with their line.": "Pernyataan HLSL. Error tampil di node ini beserta nomor barisnya.",
+	"Inputs A, B, C, D. Write the result to Out (float4).": "Input A, B, C, D. Tulis hasilnya ke Out (float4)."
 }

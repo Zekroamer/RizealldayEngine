@@ -796,6 +796,15 @@ void EditorSuite::DrawGraphCanvasPane()
 				if (first.kind == ParamKind::Texture) {
 					const auto t = n.texts.find(first.name);
 					text = (t == n.texts.end() || t->second.empty()) ? std::string(Tr("Emitter texture")) : std::filesystem::path(t->second).filename().string();
+				} else if (first.kind == ParamKind::Code) {
+					// The first line that is not a comment
+					const auto t = n.texts.find(first.name);
+					std::istringstream lines(t == n.texts.end() ? std::string() : t->second);
+					for (std::string line; std::getline(lines, line);) {
+						if (line.find_first_not_of(" \t") == std::string::npos || line.starts_with("//")) continue;
+						text = line.size() > 28 ? line.substr(0, 28) + "..." : line;
+						break;
+					}
 				} else if (first.kind == ParamKind::Choice) {
 					const size_t index = static_cast<size_t>(std::clamp(v.x, 0.0f, static_cast<float>(first.choices.size() - 1)));
 					text = std::string(Tr(first.name.c_str())) + ": " + Tr(first.choices[index].c_str());
@@ -1188,6 +1197,23 @@ void EditorSuite::DrawGraphDetailsPane()
 					}
 					ImGui::EndDragDropTarget();
 				}
+				break;
+			}
+			case ParamKind::Code: {
+				// HLSL typed here: saved (and recompiled) once typing stops, like every other value
+				std::string& text = node->texts[param.name];
+				ImGui::TextUnformatted(label);
+				const auto resize = [](ImGuiInputTextCallbackData* data) {
+					if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+						auto* s = static_cast<std::string*>(data->UserData);
+						s->resize(static_cast<size_t>(data->BufTextLen));
+						data->Buf = s->data();
+					}
+					return 0;
+				};
+				track(ImGui::InputTextMultiline("##code", text.data(), text.capacity() + 1, ImVec2(-1.0f, ImGui::GetTextLineHeight() * 12.0f),
+					ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CallbackResize, resize, &text));
+				ImGui::TextDisabled("%s", Tr("Inputs A, B, C, D. Write the result to Out (float4)."));
 				break;
 			}
 			case ParamKind::Texture: {

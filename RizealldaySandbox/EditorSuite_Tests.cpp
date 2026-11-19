@@ -9981,6 +9981,50 @@ TEST_CASE(Graph, EveryNodeCompilesToHlsl)
 	CHECK(error.find("nope") != std::string::npos);
 }
 
+TEST_CASE(Graph, CompilerErrorsPointAtTheirNode)
+{
+	const std::vector<GraphError> errors = GraphErrorsFromCompiler(
+		"node12:3:5: error: use of undeclared identifier 'x'\r\n graph:4:1: error: something else\nnode7:1:1: warning: ignored\n");
+	REQUIRE(errors.size() == 1);
+	CHECK(errors[0].nodeId == 12);
+	CHECK(errors[0].message == "Line 3: use of undeclared identifier 'x'");
+	CHECK(GraphErrorsFromCompiler("GraphTest.PS.hlsl:10:2: error: nope").empty());
+}
+
+TEST_CASE(Graph, CustomCodeCompilesAndShowsItsOwnLines)
+{
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	DXCManager* dxc = RizeEngine::GetDXCManager();
+	REQUIRE(dxc != nullptr);
+	NodeGraph g;
+	g.kind = GraphKind::Material;
+	const uint32_t uv = g.AddNode("UV", 0.0f, 0.0f, lib);
+	const uint32_t code = g.AddNode("Custom Code", 100.0f, 0.0f, lib);
+	const uint32_t out = g.AddNode("Material Output", 300.0f, 0.0f, lib);
+	REQUIRE(uv != 0 && code != 0 && out != 0);
+	std::string why;
+	REQUIRE(g.Connect(uv, "UV", code, "A", lib, &why));
+	REQUIRE(g.Connect(code, "Out", out, "Emissive Color", lib, &why));
+	CHECK(g.Find(code)->texts.at("Code").find("Out") != std::string::npos); // starts with working code
+
+	g.FindMutable(code)->texts["Code"] = "Out = float4(A, sin(gTime), 1);";
+	GeneratedGraphCode generated = GenerateGraphCode(g, lib, kDomainMaterial);
+	REQUIRE(generated.ok);
+	std::string error;
+	CHECK_MSG(dxc->TryCompileShaderSource(TestMaterialShader(generated), L"GraphTest.PS.hlsl", L"ps_6_0", &error) != nullptr, error);
+
+	// An error on the user's second line is that node's, on line 2
+	g.FindMutable(code)->texts["Code"] = "Out = 1;\nOut.x = missingThing;";
+	generated = GenerateGraphCode(g, lib, kDomainMaterial);
+	REQUIRE(generated.ok);
+	CHECK(dxc->TryCompileShaderSource(TestMaterialShader(generated), L"GraphTest.PS.hlsl", L"ps_6_0", &error) == nullptr);
+	const std::vector<GraphError> errors = GraphErrorsFromCompiler(error);
+	REQUIRE_MSG(!errors.empty(), error);
+	CHECK(errors[0].nodeId == code);
+	CHECK_MSG(errors[0].message.starts_with("Line 2:"), errors[0].message);
+	CHECK(errors[0].message.find("missingThing") != std::string::npos);
+}
+
 TEST_CASE(Graph, EveryParticleNodeCompilesToHlsl)
 {
 	// Each Spawn / Update node, its inputs left at their defaults, feeds its stage's output: the emitter's compute shader must compile

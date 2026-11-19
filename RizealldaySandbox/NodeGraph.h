@@ -50,7 +50,7 @@ const std::string& PinDefaultLabel(const PinDef& pin, uint32_t domain);
 
 /// Curve / Gradient: keys over 0..1 (value.x of a Curve, rgba of a Gradient). Parameter: the name of one of the graph's parameters.
 /// File: an asset path (texts), with ParamDef::extension (e.g. the VAT bounds ".json")
-enum class ParamKind : uint8_t { Float, Vector3, Color, Choice, Texture, Curve, Gradient, Parameter, File };
+enum class ParamKind : uint8_t { Float, Vector3, Color, Choice, Texture, Curve, Gradient, Parameter, File, Code };
 /// A value set on the node itself (not a pin): constants, choices, textures
 struct ParamDef {
 	std::string name;
@@ -60,6 +60,7 @@ struct ParamDef {
 	std::vector<std::string> choices;       // Choice: the options, value.x = index
 	std::string tooltip;
 	std::string extension;                  // File: the files that fit, e.g. ".json"
+	std::string defaultText;                // Code: the text a new node starts with
 };
 
 struct GraphNode {
@@ -188,6 +189,10 @@ struct GraphError {
 	uint32_t nodeId = 0; // 0 = the whole graph
 	std::string message; // shown on the node in the editor
 };
+
+/// Compiler errors inside a node's own code (Custom Code writes `#line 1 "node<id>"`) become that node's errors ("Line 2: ...").
+/// Empty when the text names no node.
+std::vector<GraphError> GraphErrorsFromCompiler(const std::string& compilerText);
 
 struct GeneratedGraphCode {
 	bool ok = false;

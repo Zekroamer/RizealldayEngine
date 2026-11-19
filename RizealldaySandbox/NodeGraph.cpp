@@ -1,9 +1,11 @@
 ﻿#include "NodeGraph.h"
 #include "SceneJson.h"
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <functional>
 #include <set>
+#include <sstream>
 
 const char* PinTypeName(PinType type)
 {
@@ -170,8 +172,8 @@ uint32_t NodeGraph::AddNode(const std::string& type, float x, float y, const Nod
 	node.y = y;
 	for (const PinDef& pin : def->inputs) node.values[pin.name] = pin.defaultValue;
 	for (const ParamDef& param : def->params) {
-		if (param.kind == ParamKind::Texture || param.kind == ParamKind::Parameter || param.kind == ParamKind::File) {
-			node.texts[param.name] = "";
+		if (param.kind == ParamKind::Texture || param.kind == ParamKind::Parameter || param.kind == ParamKind::File || param.kind == ParamKind::Code) {
+			node.texts[param.name] = param.defaultText;
 		} else if (param.kind == ParamKind::Curve) {
 			// defaultValue.x at the start, .y at the end
 			const Vector4 a{ param.defaultValue.x, 0.0f, 0.0f, 0.0f }, b{ param.defaultValue.y, 0.0f, 0.0f, 0.0f };
@@ -412,6 +414,30 @@ std::string NodeEmitContext::Text(const std::string& name) const
 		if (auto it = node->texts.find(name); it != node->texts.end()) return it->second;
 	}
 	return {};
+}
+
+std::vector<GraphError> GraphErrorsFromCompiler(const std::string& compilerText)
+{
+	// Lines like `node12:2:5: error: use of undeclared identifier 'x'`
+	std::vector<GraphError> errors;
+	std::istringstream lines(compilerText);
+	for (std::string line; std::getline(lines, line);) {
+		const size_t at = line.find("node");
+		const size_t mark = line.find(": error: ");
+		if (at == std::string::npos || mark == std::string::npos || at > mark) continue;
+		uint32_t id = 0, row = 0;
+		size_t i = at + 4;
+		const auto number = [&](uint32_t& v) {
+			const size_t begin = i;
+			while (i < line.size() && std::isdigit(static_cast<unsigned char>(line[i]))) v = v * 10 + static_cast<uint32_t>(line[i++] - '0');
+			return i > begin;
+		};
+		if (!number(id) || i >= line.size() || line[i++] != ':' || !number(row)) continue;
+		std::string message = line.substr(mark + 9);
+		if (!message.empty() && message.back() == '\r') message.pop_back();
+		errors.push_back({ id, std::format("Line {}: {}", row, message) });
+	}
+	return errors;
 }
 
 std::string NodeEmitContext::Declare(size_t i) const

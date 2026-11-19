@@ -14,6 +14,14 @@
 
 namespace {
 	constexpr std::string_view kGuidSuffix = " Guid";
+
+	/// A failed GPU compile: errors in a Custom Code node go to that node, anything else to the whole graph
+	std::vector<GraphError> CompileErrors(const char* what, const std::string& why)
+	{
+		std::vector<GraphError> errors = GraphErrorsFromCompiler(why);
+		if (errors.empty()) errors.push_back({ 0, what + why });
+		return errors;
+	}
 }
 
 void EditorSuite::SetMaterialTexture(GraphNode& node, const std::string& param, const std::string& assetPath)
@@ -146,7 +154,7 @@ const EffectMaterialEntry* EditorSuite::GetParticleGraph(const std::string& asse
 			entry.key = key;
 			entry.parameters = graph.parameters;
 		} else {
-			entry.errors = { { 0, "The particle graph does not compile: " + why } };
+			entry.errors = CompileErrors("The particle graph does not compile: ", why);
 		}
 	}
 	for (const GraphError& e : entry.errors) LogMessage("[Particle Graph] " + assetPath + ": " + e.message, 2);
@@ -236,7 +244,7 @@ const EffectMaterialEntry* EditorSuite::GetEffectMaterial(const std::string& ass
 				entry.key = key;
 				entry.body = code.body;
 			} else {
-				entry.errors = { { 0, "The material does not compile: " + why } };
+				entry.errors = CompileErrors("The material does not compile: ", why);
 			}
 			entry.textureHandles = LoadGraphTextures(code.textures, "Material", assetPath);
 		}
@@ -311,7 +319,7 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 				}
 			}
 		} else {
-			entry.errors = { { 0, "The mesh graph does not compile: " + (pipeline ? why : std::string("no object pipeline")) } };
+			entry.errors = CompileErrors("The mesh graph does not compile: ", pipeline ? why : std::string("no object pipeline"));
 		}
 	}
 	for (const GraphError& e : entry.errors) LogMessage("[Mesh Graph] " + assetPath + ": " + e.message, 2);

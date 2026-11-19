@@ -105,6 +105,25 @@ namespace {
 		lib.Register(AnyMath("Cos", "Like Sin, a quarter wave later.", { In("Value", PinType::Any) }, "cos({0})"));
 		lib.Register(AnyMath("Step", "1 where Value is at least Edge, else 0. A hard cut-off (dissolve).", { In("Edge", PinType::Float, F(0.5f)), In("Value", PinType::Any) }, "step({0}, {1})"));
 		lib.Register(AnyMath("Smoothstep", "Like Step, with a soft edge from Min to Max.", { In("Min", PinType::Float, F(0.0f)), In("Max", PinType::Float, F(1.0f)), In("Value", PinType::Any) }, "smoothstep({0}, {1}, {2})"));
+		{
+			// Your own HLSL: A..D in (all the same size, a Float splats), Out (float4) back
+			NodeDef def;
+			def.type = "Custom Code";
+			def.category = "Math";
+			def.tooltip = "Your own HLSL. Read A, B, C, D and write the result to Out (float4). The shader's inputs (uv, gTime, ...) can be used too.";
+			def.inputs = { In("A", PinType::Any), In("B", PinType::Any), In("C", PinType::Any), In("D", PinType::Any) };
+			def.outputs = { Out("Out", PinType::Float4) };
+			ParamDef code{ "Code", ParamKind::Code, {}, 0.0f, 0.0f, {}, "HLSL statements. Errors show on this node with their line." };
+			code.defaultText = "// A, B, C, D come in; write Out (float4)\nOut = float4(1, 1, 1, 1);";
+			def.params = { code };
+			def.emit = [](const NodeEmitContext& c) {
+				const std::string type = HlslTypeName(c.anyType == PinType::Any ? PinType::Float : c.anyType);
+				// #line: compiler errors in the user's text name this node and its own line numbers
+				return c.Declare(0) + "0;\n{\n" + std::format("{0} A = {1};\n{0} B = {2};\n{0} C = {3};\n{0} D = {4};\n", type, c.in[0], c.in[1], c.in[2], c.in[3]) +
+					"float4 Out = 0;\n" + std::format("#line 1 \"node{}\"\n", c.node->id) + c.Text("Code") + "\n#line 1 \"graph\"\n" + c.Out(0) + " = Out;\n}";
+			};
+			lib.Register(def);
+		}
 		lib.Register(AnyMath("Remap", "Moves Value from the In range to the Out range.",
 			{ In("Value", PinType::Any), In("In Min", PinType::Float, F(0.0f)), In("In Max", PinType::Float, F(1.0f)), In("Out Min", PinType::Float, F(0.0f)), In("Out Max", PinType::Float, F(1.0f)) },
 			"{3} + ({0} - {1}) * ({4} - {3}) * (abs({2} - {1}) > 1e-6 ? 1.0 / ({2} - {1}) : 0.0)"));
