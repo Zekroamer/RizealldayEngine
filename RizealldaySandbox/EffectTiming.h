@@ -4,12 +4,35 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <string>
+#include <string_view>
 #include <vector>
 
 // Layered effects are prefabs: a root object with an "Effect Timing" component and child objects with
 // GPU Particles / Trail (the layers). This header is the pure timing logic; EditorSuite_Effects.cpp applies it.
 
 inline constexpr const char* kEffectTimingComponent = "Effect Timing";
+inline constexpr const char* kEffectPlayerComponent = "Effect Player";
+
+/// Plays an effect asset (an effect prefab) at its object in Play: the instance becomes a child of the object
+struct EffectPlayerComponent {
+	char effect[260] = "";  // Assets/.../<Name>.prefab.json (root with Effect Timing)
+	bool playOnStart = true;
+	bool loop = false;      // start over instead of ending (overrides the asset's own Loop)
+	// Runtime, not saved
+	bool played = false;
+};
+
+/// "Assets/Effects/Hit Spark.prefab.json" -> "Hit Spark" (prefabs are found by file name); "" when it is not a prefab
+inline std::string EffectPrefabName(const std::string& path)
+{
+	constexpr std::string_view kSuffix = ".prefab.json";
+	const size_t slash = path.find_last_of("/\\");
+	std::string file = slash == std::string::npos ? path : path.substr(slash + 1);
+	if (file.size() <= kSuffix.size() || !file.ends_with(kSuffix)) return {};
+	file.resize(file.size() - kSuffix.size());
+	return file;
+}
 
 /// When an effect layer emits, and the impact pulse it fires when it starts
 struct EffectTimingComponent {

@@ -164,6 +164,7 @@ struct EditorSuiteTestAccess {
 	static bool MaterialSaveFailed(EditorSuite& s) { return s.materialSaveFailed_; }
 	static bool& ShowEffectEditor(EditorSuite& s) { return s.showEffectEditor_; }
 	static bool& StudioShowsEffect(EditorSuite& s) { return s.studioShowsEffect_; }
+	static size_t UndoCount(EditorSuite& s) { return s.undoCommands_.size(); }
 	static void Select(EditorSuite& s, uint32_t id) { s.selectedObjectIndex_ = s.FindGameObjectIndexById(id); s.extraSelection_.clear(); }
 	static bool& ScenePostPreview(EditorSuite& s) { return s.scenePostPreview_; }
 	static PostProcess& ScenePost(EditorSuite& s) { return s.scenePostProcess_; }
@@ -9253,6 +9254,84 @@ TEST_CASE(Effects, DeletingOneLayerKeepsTheOthers)
 		s.QueueDeleteGameObjectById(root);
 		s.ProcessPendingDeletes();
 	}
+}
+
+TEST_CASE(Effects, EffectPrefabNamesComeFromTheFileName)
+{
+	CHECK(EffectPrefabName("Assets/Effects/Hit Spark.prefab.json") == "Hit Spark");
+	CHECK(EffectPrefabName("Assets\\Prefabs\\Boom.prefab.json") == "Boom");
+	CHECK(EffectPrefabName("Boom.prefab.json") == "Boom");
+	CHECK(EffectPrefabName("Assets/Effects/Boom.json").empty());
+	CHECK(EffectPrefabName(".prefab.json").empty());
+	CHECK(EffectPrefabName("").empty());
+}
+
+TEST_CASE(Effects, NewEffectAssetOpensAloneAndLeavesTheSceneAsItWas)
+{
+	A::ProjectRoot(s) = A::TempRoot() / "EffectAssetProject";
+	std::filesystem::remove_all(A::TempRoot() / "EffectAssetProject" / "Assets" / "Prefabs");
+	s.ClearPrefabCache();
+	const size_t objects = A::Objects(s).size();
+	const size_t undo = A::UndoCount(s);
+	const std::string name = s.CreateEffectAsset("Hit Spark");
+	REQUIRE(!name.empty());
+	CHECK(name == "Hit Spark");
+	CHECK(s.HasPrefab(name));
+	// Opened on its own: Prefab Mode, the root selected, the Studio showing it
+	CHECK(s.IsInPrefabMode());
+	CHECK(A::ShowEffectEditor(s));
+	REQUIRE(A::Primary(s) >= 0);
+	CHECK(A::Objects(s)[A::Primary(s)].components.Has(kEffectTimingComponent));
+	// A second one gets its own name
+	const std::string second = s.CreateEffectAsset("Hit Spark");
+	CHECK(second == "Hit Spark 2");
+	s.ClosePrefabMode();
+	CHECK(A::Objects(s).size() == objects);
+	CHECK(A::UndoCount(s) == undo);
+	A::ShowEffectEditor(s) = false;
+}
+
+TEST_CASE(Effects, EffectPlayerPlaysItsAssetInPlayOnce)
+{
+	A::ProjectRoot(s) = A::TempRoot() / "EffectPlayerProject";
+	s.ClearPrefabCache();
+	const uint32_t fx = s.CreateEffectFromTemplate("Explosion", { 0.0f, 0.0f, 0.0f });
+	REQUIRE(fx != 0);
+	REQUIRE(s.SavePrefab(fx, "Boom"));
+	s.QueueDeleteGameObjectById(fx);
+	s.ProcessPendingDeletes();
+
+	GameObject& host = s.CreateGameObject("Torch", GameObjectType::Empty);
+	host.translation = { 3.0f, 1.0f, -2.0f };
+	const uint32_t hostId = host.id;
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(hostId, false), kEffectPlayerComponent));
+	auto* player = s.FindGameObjectById(hostId, false)->components.Get<EffectPlayerComponent>(kEffectPlayerComponent);
+	REQUIRE(player != nullptr);
+	strncpy_s(player->effect, "Assets/Prefabs/Boom.prefab.json", _TRUNCATE);
+	player->loop = true;
+
+	s.UpdateEffectPlayers(); // Edit: nothing plays
+	CHECK(s.FindGameObjectById(hostId, false)->childrenIds.empty());
+	s.StartPlayMode();
+	s.UpdateEffectPlayers();
+	s.UpdateEffectPlayers(); // once
+	s.RebuildHierarchyLinks();
+	const GameObject* h = s.FindGameObjectById(hostId, false);
+	REQUIRE(h != nullptr);
+	REQUIRE(h->childrenIds.size() == 1);
+	const GameObject* inst = s.FindGameObjectById(h->childrenIds[0], false);
+	REQUIRE(inst != nullptr);
+	CHECK(inst->prefabSource == "Boom");
+	const auto* timing = inst->components.Get<EffectTimingComponent>(kEffectTimingComponent);
+	REQUIRE(timing != nullptr);
+	CHECK(timing->loop);
+	CHECK(!timing->despawnWhenDone);
+	s.UpdateWorldMatrices();
+	CHECK_NEAR(inst->worldMatrix.m[3][0], 3.0f, 1e-4f); // at the player
+	s.StopPlayMode();
+	CHECK(s.FindGameObjectById(hostId, false)->childrenIds.empty());
+	s.QueueDeleteGameObjectById(hostId);
+	s.ProcessPendingDeletes();
 }
 
 TEST_CASE(Studio, LayoutFoldsSidesOnlyWhenTheGraphGetsTooNarrow)

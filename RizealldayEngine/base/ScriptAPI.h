@@ -709,6 +709,11 @@ public:
 		}
 		return nullptr;
 	}
+	/// Plays an effect asset (an effect prefab made in the Effect Studio, found by file name anywhere in Assets) at position.
+	/// It plays from the start on every call and removes itself when done (unless the asset loops).
+	GameObject* PlayEffect(const char* effectName, Vector3 position = { 0.0f, 0.0f, 0.0f }) const {
+		return InstantiatePrefab(effectName, position);
+	}
 	/// Returns a prefab instance to its pool (cheap, use for bullets/enemies/pickups); other objects are destroyed
 	void Despawn(uint32_t id) const {
 		if (engineApi_ && engineApi_->despawn) engineApi_->despawn(engineApi_->hostContext, id);

@@ -101,6 +101,104 @@ void EditorSuite::RegisterEffectComponents()
 		if (ImGui::Button(TrId("Open Effect Studio"))) suite.showEffectEditor_ = true;
 	};
 #endif
+
+	ComponentInfo& player = RegisterDataComponent<EffectPlayerComponent>(kEffectPlayerComponent, "Rendering", {
+		ComponentField{ "effect", ComponentFieldType::Asset, offsetof(EffectPlayerComponent, effect), sizeof(EffectPlayerComponent::effect), 0.0f, 0.0f,
+			"Effect asset (an effect prefab, .prefab.json). Drop one from the Project panel." },
+		ComponentField{ "playOnStart", ComponentFieldType::Bool, offsetof(EffectPlayerComponent, playOnStart), sizeof(bool), 0.0f, 0.0f,
+			"In Play: the effect starts when this object does" },
+		ComponentField{ "loop", ComponentFieldType::Bool, offsetof(EffectPlayerComponent, loop), sizeof(bool), 0.0f, 0.0f,
+			"Starts over instead of ending" } });
+#ifdef USE_IMGUI
+	player.drawExtra = [](EditorSuite& suite, GameObject&, ComponentData& data) {
+		const auto& p = *static_cast<const EffectPlayerComponent*>(data.Data());
+		const std::string name = EffectPrefabName(p.effect);
+		ImGui::BeginDisabled(name.empty() || suite.sceneState_ != EditorSceneState::Edit);
+		if (ImGui::Button(TrId("Edit Effect"))) suite.OpenEffectAsset(name);
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("%s", Tr("Opens the effect asset in the Effect Studio (Prefab Mode)"));
+	};
+#endif
+}
+
+void EditorSuite::UpdateEffectPlayers()
+{
+	if (sceneState_ == EditorSceneState::Edit && !IsStandaloneMode()) return;
+	// Players that start now (ids first: spawning moves gameObjects_)
+	struct Start { uint32_t player; std::string effect; bool loop; };
+	std::vector<Start> starts;
+	for (GameObject& obj : gameObjects_) {
+		auto* p = obj.isActive ? obj.components.Get<EffectPlayerComponent>(kEffectPlayerComponent) : nullptr;
+		if (!p || p->played || !p->playOnStart) continue;
+		p->played = true;
+		if (std::string name = EffectPrefabName(p->effect); !name.empty()) starts.push_back({ obj.id, std::move(name), p->loop });
+	}
+	for (const Start& s : starts) {
+		// A pooled player that comes back still has its old instance: restart that one
+		uint32_t instance = 0;
+		for (const GameObject& obj : gameObjects_) {
+			if (obj.parentId == static_cast<int>(s.player) && obj.prefabSource == s.effect && obj.components.Has(kEffectTimingComponent)) instance = obj.id;
+		}
+		if (instance == 0) {
+			const GameObject* player = FindGameObjectById(s.player, false);
+			if (!player) continue;
+			Vector3 at;
+			Quaternion q;
+			Vector3 scale;
+			GetWorldTRS(*player, at, q, scale);
+			instance = InstantiatePrefabNow(s.effect, at);
+			if (instance == 0) {
+				LogMessage("[Effect Player] Effect asset not found: " + s.effect, 1);
+				continue;
+			}
+			ReparentGameObject(instance, static_cast<int>(s.player), false);
+			if (GameObject* inst = FindGameObjectById(instance, false)) inst->translation = { 0.0f, 0.0f, 0.0f };
+		}
+		if (auto* t = FindGameObjectById(instance, false)->components.Get<EffectTimingComponent>(kEffectTimingComponent)) {
+			t->loop = s.loop;
+			t->despawnWhenDone = false; // the player owns it (it goes with the player)
+			t->time = 0.0f;
+			t->finished = false;
+			t->started.clear();
+		}
+	}
+}
+
+std::string EditorSuite::CreateEffectAsset(const std::string& templateName)
+{
+	if (sceneState_ != EditorSceneState::Edit) return {};
+	if (prefabMode_.active) {
+		if (isSceneDirty_) SavePrefabMode(); // the prefab open until now keeps its edits
+		ClosePrefabMode();
+	}
+	std::string name = templateName == "Blank" ? std::string("New Effect") : templateName;
+	for (int i = 2; HasPrefab(name); ++i) name = std::format("{} {}", templateName == "Blank" ? "New Effect" : templateName, i);
+	// Built in the scene, saved as a prefab, then every step undone: the scene and its undo history stay as they were
+	const size_t undoBefore = undoCommands_.size();
+	std::vector<UndoCommand> redoBefore = redoCommands_;
+	const bool dirtyBefore = isSceneDirty_;
+	const uint32_t root = CreateEffectFromTemplate(templateName, { 0.0f, 0.0f, 0.0f });
+	if (GameObject* obj = root != 0 ? FindGameObjectById(root, false) : nullptr) obj->name = name;
+	const bool saved = root != 0 && SavePrefab(root, name);
+	while (undoCommands_.size() > undoBefore) Undo();
+	redoCommands_ = std::move(redoBefore);
+	isSceneDirty_ = dirtyBefore;
+	if (!saved) return {};
+	OpenEffectAsset(name);
+	return name;
+}
+
+bool EditorSuite::OpenEffectAsset(const std::string& prefabName)
+{
+	if (!OpenPrefabMode(prefabName)) return false;
+	for (size_t i = 0; i < gameObjects_.size(); ++i) {
+		if (gameObjects_[i].components.Has(kEffectTimingComponent) && EffectRootOf(gameObjects_[i].id) == gameObjects_[i].id) {
+			selectedObjectIndex_ = static_cast<int>(i);
+			break;
+		}
+	}
+	showEffectEditor_ = true;
+	return true;
 }
 
 uint32_t EditorSuite::EffectRootOf(uint32_t id)
@@ -520,21 +618,39 @@ void EditorSuite::DrawEffectLayersPane()
 #ifdef USE_IMGUI
 	// Effect Studio, left: the effect, its transport, its layers on a time line and the chosen layer's timing
 
-	// New effect in front of the Scene camera: Blank (one plain emitter) or a template
+	// New effect asset: Blank (one plain emitter) or a template, written as a prefab and opened on its own
+	ImGui::BeginDisabled(sceneState_ != EditorSceneState::Edit);
 	if (ImGui::BeginCombo(TrId("New Effect"), Tr("Choose..."))) {
 		for (const char* name : kEffectTemplates) {
-			if (ImGui::Selectable(Tr(name))) {
-				if (const uint32_t id = CreateEffectFromTemplate(name, NewEffectPosition()); id != 0) StartEffectPreview(id);
+			if (ImGui::Selectable(Tr(name)) && !CreateEffectAsset(name).empty()) {
+				if (const GameObject* r = selectedObjectIndex_ >= 0 ? &gameObjects_[selectedObjectIndex_] : nullptr) StartEffectPreview(r->id);
 			}
 		}
 		ImGui::EndCombo();
 	}
+	ImGui::EndDisabled();
+	ImGui::SetItemTooltip("%s", Tr("Makes a new effect asset in the project's prefab folder and opens it here. Place it in a scene with an Effect Player, or from a script with PlayEffect."));
 	// After the combo: a new effect is the selection now
 	const GameObject* selected = (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) ? &gameObjects_[selectedObjectIndex_] : nullptr;
 	const uint32_t rootId = selected ? EffectRootOf(selected->id) : 0;
 	const uint32_t layerId = selected ? selected->id : 0; // the edited layer is the selection (Hierarchy, Scene view or a lane)
 	if (rootId == 0) {
-		ImGui::TextWrapped("%s", Tr("Select an effect (an object with Effect Timing, or one of its layers), or create one above: Blank starts with one plain emitter."));
+		// The project's effect assets (prefabs with Effect Timing, from the background scan)
+		UpdateStudioPrefabScan();
+		ImGui::SeparatorText(Tr("Effects in this project"));
+		std::vector<std::string> effects;
+		for (const auto& [key, prefab] : studioPrefabs_) {
+			if (prefab.text.find(std::string("\"") + kEffectTimingComponent + "\"") != std::string::npos) effects.push_back(prefab.name);
+		}
+		std::sort(effects.begin(), effects.end());
+		ImGui::BeginDisabled(sceneState_ != EditorSceneState::Edit);
+		for (const std::string& name : effects) {
+			if (ImGui::Selectable(std::format("{}##FxAsset", name).c_str())) OpenEffectAsset(name);
+		}
+		ImGui::EndDisabled();
+		if (effects.empty()) ImGui::TextDisabled("%s", studioPrefabsScanned_ ? Tr("No effect assets yet: make one with New Effect.") : Tr("Counting..."));
+		ImGui::Spacing();
+		ImGui::TextWrapped("%s", Tr("Or select an effect in the scene (an object with Effect Timing, or one of its layers)."));
 		if (selected && ImGui::Button(TrId("Make Selected an Effect"))) {
 			if (GameObject* obj = FindGameObjectById(selected->id, false)) AddComponentByName(*obj, kEffectTimingComponent);
 		}

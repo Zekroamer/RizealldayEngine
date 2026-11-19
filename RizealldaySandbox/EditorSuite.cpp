@@ -880,6 +880,7 @@ void EditorSuite::Update(float deltaTime, Input* input)
 		const bool inPlay = (sceneState_ != EditorSceneState::Edit) || IsStandaloneMode();
 		const float animationDeltaTime = advancePlayFrame ? gameDeltaTime : (inPlay ? 0.0f : deltaTime);
 		if (advancePlayFrame) UpdateTimelines(gameDeltaTime);
+		if (advancePlayFrame) UpdateEffectPlayers();
 		if (advancePlayFrame) UpdateEffects(gameDeltaTime);
 		else if (sceneState_ == EditorSceneState::Edit) UpdateEffectPreview(deltaTime);
 		// VAT playback: Game time in Play (time scale, hitstop), Wall clock in Edit, still while paused

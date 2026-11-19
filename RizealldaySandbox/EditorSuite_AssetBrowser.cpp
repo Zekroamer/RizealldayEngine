@@ -482,9 +482,13 @@ void EditorSuite::DrawProjectAndConsolePanel()
 									} else if (GraphDomainForFile(filename)) {
 										OpenMaterialGraph(managedAssetPath(entry.path()));
 									} else if (filename.ends_with(".prefab.json")) {
-										// Double-click: place one instance at the origin
+										// Double-click: an effect opens in the Effect Studio, any other prefab gets one instance at the origin
 										const std::string prefabName = filename.substr(0, filename.size() - std::string_view(".prefab.json").size());
-										if (const uint32_t newId = InstantiatePrefabNow(prefabName, { 0.0f, 0.0f, 0.0f }); newId != 0) {
+										std::ifstream prefabFile(entry.path(), std::ios::binary);
+										const std::string prefabText((std::istreambuf_iterator<char>(prefabFile)), std::istreambuf_iterator<char>());
+										if (prefabText.find(std::string("\"") + kEffectTimingComponent + "\"") != std::string::npos) {
+											OpenEffectAsset(prefabName);
+										} else if (const uint32_t newId = InstantiatePrefabNow(prefabName, { 0.0f, 0.0f, 0.0f }); newId != 0) {
 											selectedObjectIndex_ = FindGameObjectIndexById(newId);
 											isSceneDirty_ = true;
 											if (sceneState_ == EditorSceneState::Edit) PushUndoSnapshot();
@@ -492,7 +496,7 @@ void EditorSuite::DrawProjectAndConsolePanel()
 									}
 								}
 								if (filename.ends_with(".prefab.json")) {
-									ImGui::SetItemTooltip(Tr("Double-click to place in the scene. Scripts: InstantiatePrefab(\"%s\")"),
+									ImGui::SetItemTooltip(Tr("Double-click to place in the scene (an effect opens in the Effect Studio). Scripts: InstantiatePrefab(\"%s\")"),
 										filename.substr(0, filename.size() - 12).c_str());
 								}
 							}

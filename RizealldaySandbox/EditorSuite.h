@@ -491,6 +491,12 @@ public:
 	void ResetEffects();
 	/// Builds one of kEffectTemplates at `position` (selected, undoable); 0 for an unknown name
 	uint32_t CreateEffectFromTemplate(const std::string& name, const Vector3& position);
+	/// Effect assets: a template written as a new effect prefab (the open scene stays as it was); its name, "" on failure
+	std::string CreateEffectAsset(const std::string& templateName);
+	/// Opens an effect prefab in Prefab Mode with its root selected and the Effect Studio showing it
+	bool OpenEffectAsset(const std::string& prefabName);
+	/// Effect Player objects start their effect (Play only)
+	void UpdateEffectPlayers();
 	/// Topmost ancestor-or-self with Effect Timing, 0 when the object is not part of an effect
 	uint32_t EffectRootOf(uint32_t id);
 	// Edit-mode preview of one effect (Effect Editor transport); runs on the editor clock times the speed
