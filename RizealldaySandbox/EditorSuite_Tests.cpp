@@ -9184,6 +9184,9 @@ TEST_CASE(Effects, TornadoTemplateBuildsAFunnelWindDebrisAndDust)
 	REQUIRE(debrisGraph != nullptr);
 	CHECK_MSG(debrisGraph->ok, debrisGraph->errors.empty() ? std::string() : debrisGraph->errors.front().message);
 	CHECK(Particles(s, ChildNamed(s, root, "Dust")) != nullptr);
+	const GpuParticlesComponent* rocks = Particles(s, ChildNamed(s, root, "Rocks"));
+	REQUIRE(rocks != nullptr);
+	CHECK(rocks->renderMode == 1); // stones: Model particles
 	// A second one reuses the model and makes its own graph files
 	const uint32_t again = s.CreateEffectFromTemplate("Tornado", { 3.0f, 0.0f, 0.0f });
 	REQUIRE(again != 0);
@@ -10704,6 +10707,54 @@ namespace {
 		s.ProcessPendingDeletes();
 		return picture;
 	}
+}
+
+TEST_CASE(Vfx, ModelParticlesDrawAMeshThatFollowsSizeAndColour)
+{
+	AimParticleTestCamera(s);
+	s.UpdateWorldMatrices();
+	A::State(s) = EditorSceneState::Play;
+	A::GameTime(s) = 0.0;
+	GpuParticles::GetInstance()->Clear();
+	CaptureGameViewSignature(s);
+	const std::vector<float> empty = CaptureGameViewSignature(s);
+	double clock = 0.0;
+	// Model particles spread over a ball, standing still, one colour and one size for their whole life
+	const auto shoot = [&](const Vector4& color, float size, int renderMode) {
+		return ShootParticleGraph(s, "", { 0.0f, 0.0f, 0.0f }, 0.3, clock, [&](GameObject& obj) {
+			auto* q = obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent);
+			q->renderMode = renderMode;
+			q->burst = 40;
+			q->capacity = 40;
+			q->shape = 1; // Sphere
+			q->shapeRadius = 2.0f;
+			q->speedMin = q->speedMax = 0.0f;
+			q->lifeMin = q->lifeMax = 10.0f;
+			q->colorStart = q->colorEnd = color;
+			q->sizeStart = q->sizeEnd = size;
+		});
+	};
+	const auto redness = [&](const std::vector<float>& picture) {
+		float red = 0.0f, green = 0.0f;
+		for (size_t i = 0; i + 2 < picture.size() && i + 2 < empty.size(); i += 3) {
+			red += (std::max)(picture[i] - empty[i], 0.0f);
+			green += (std::max)(picture[i + 1] - empty[i + 1], 0.0f);
+		}
+		return std::pair{ red, green };
+	};
+	const std::vector<float> red = shoot({ 1.0f, 0.05f, 0.05f, 1.0f }, 0.6f, 1);
+	const ScreenBlob pieces = BlobOf(empty, red);
+	CHECK_MSG(pieces.weight > 20.0f, std::format("model particles show nothing ({:.0f})", pieces.weight));
+	const auto [r, g] = redness(red);
+	CHECK_MSG(r > g * 2.0f, std::format("not red: r {:.0f} g {:.0f}", r, g));
+	// Their colour follows Color
+	const auto [r2, g2] = redness(shoot({ 0.05f, 1.0f, 0.05f, 1.0f }, 0.6f, 1));
+	CHECK_MSG(g2 > r2 * 2.0f, std::format("not green: r {:.0f} g {:.0f}", r2, g2));
+	// Their size follows Size: bigger covers more, 0 shows nothing
+	CHECK(BlobOf(empty, shoot({ 1.0f, 0.05f, 0.05f, 1.0f }, 1.4f, 1)).weight > pieces.weight * 1.3f);
+	CHECK(BlobOf(empty, shoot({ 1.0f, 0.05f, 0.05f, 1.0f }, 0.0f, 1)).weight < 5.0f);
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
 }
 
 TEST_CASE(Vfx, ParticleGraphsMoveParticles)

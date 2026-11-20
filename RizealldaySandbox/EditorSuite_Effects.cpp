@@ -572,6 +572,29 @@ uint32_t EditorSuite::CreateEffectFromTemplate(const std::string& name, const Ve
 			debris->direction = { 0.0f, 1.0f, 0.0f }; // the ring lies flat around it
 			debris->stretchFactor = 0.6f;            // streaks along their flight
 		}
+		// Model particles: stones thrown up and out of the funnel's foot, tumbling, falling back
+		if (GpuParticlesComponent* rocks = particles(make("Rocks", root), "Sparks")) {
+			rocks->renderMode = 1;
+			rocks->additive = false;
+			rocks->emitRate = 8.0f;
+			rocks->capacity = 64;
+			rocks->shape = 4; // Ring
+			rocks->shapeRadius = 0.5f;
+			rocks->direction = { 0.0f, 1.0f, 0.0f };
+			rocks->velocityMode = 0;
+			rocks->spreadDegrees = 35.0f;
+			rocks->speedMin = 3.0f;
+			rocks->speedMax = 5.0f;
+			rocks->gravity = { 0.0f, -6.0f, 0.0f };
+			rocks->lifeMin = 1.2f;
+			rocks->lifeMax = 1.8f;
+			rocks->sizeStart = 0.22f;
+			rocks->sizeEnd = 0.12f;
+			rocks->colorStart = { 0.42f, 0.4f, 0.36f, 1.0f };
+			rocks->colorEnd = { 0.3f, 0.29f, 0.26f, 1.0f };
+			rocks->intensity = 1.0f;
+			rocks->stretchFactor = 0.0f;
+		}
 		if (GpuParticlesComponent* dust = particles(make("Dust", root), "Smoke")) {
 			dust->emitRate = 14.0f;
 			dust->shapeRadius = 0.9f;
@@ -607,7 +630,7 @@ Vector3 EditorSuite::NewEffectPosition() const
 uint32_t EditorSuite::AddEffectLayer(uint32_t parentId, EffectLayerKind kind)
 {
 	if (!FindGameObjectById(parentId, false) || EffectRootOf(parentId) == 0) return 0;
-	const char* const kBaseNames[] = { "Particles", "Trail", "Mesh", "Decal", "Empty" };
+	const char* const kBaseNames[] = { "Particles", "Trail", "Mesh", "Decal", "Empty", "Model" };
 	const std::string base = kBaseNames[static_cast<int>(kind)];
 	const auto taken = [&](const std::string& name) {
 		for (uint32_t child : FindGameObjectById(parentId, false)->childrenIds) {
@@ -635,6 +658,18 @@ uint32_t EditorSuite::AddEffectLayer(uint32_t parentId, EffectLayerKind kind)
 		AddComponentByName(*layer, kEffectCurvesComponent);
 		break;
 	case EffectLayerKind::Empty: // a transform only: its children move, turn and scale with it
+		break;
+	case EffectLayerKind::Model: // particles that each draw a lit mesh (a cube until a model is chosen)
+		if (AddComponentByName(*layer, kGpuParticlesComponent)) {
+			if (auto* p = FindGameObjectById(id, false)->components.Get<GpuParticlesComponent>(kGpuParticlesComponent)) {
+				p->renderMode = 1;
+				p->additive = false;
+				p->sizeStart = 0.25f;
+				p->sizeEnd = 0.1f;
+				p->colorEnd.w = 1.0f; // solid pieces shrink away instead of fading
+				p->emitRate = 20.0f;
+			}
+		}
 		break;
 	}
 	layer = FindGameObjectById(id, false);
@@ -784,9 +819,11 @@ void EditorSuite::DrawEffectLayersPane()
 	// What a node draws (Effekseer's render types), shown as a coloured letter before its name
 	struct NodeKind { const char* name; ImU32 color; };
 	const auto kindOf = [](const GameObject& obj) -> NodeKind {
-		if (obj.components.Has(kGpuParticlesComponent)) return { "Sprite", IM_COL32(255, 170, 60, 255) };
+		if (const auto* p = obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent)) {
+			return p->renderMode == 1 ? NodeKind{ "Model", IM_COL32(255, 220, 90, 255) } : NodeKind{ "Sprite", IM_COL32(255, 170, 60, 255) };
+		}
 		if (obj.components.Has(kTrailComponent)) return { "Ribbon", IM_COL32(120, 200, 255, 255) };
-		if (obj.components.Has(kMeshMaterialComponent) || obj.hasMesh) return { "Model", IM_COL32(150, 230, 130, 255) };
+		if (obj.components.Has(kMeshMaterialComponent) || obj.hasMesh) return { "Mesh", IM_COL32(150, 230, 130, 255) };
 		if (obj.components.Has(kDecalComponent)) return { "Decal", IM_COL32(220, 150, 230, 255) };
 		return { "Empty", IM_COL32(150, 150, 160, 255) };
 	};
@@ -803,7 +840,8 @@ void EditorSuite::DrawEffectLayersPane()
 		static constexpr Entry kEntries[] = {
 			{ "Sprite", EffectLayerKind::Particles, "GPU particles: sparks, smoke, dust, magic. Pick their shape under Sprite." },
 			{ "Ribbon", EffectLayerKind::Trail, "A ribbon behind a moving node. Pick a Preview Motion to see it in Edit mode." },
-			{ "Model", EffectLayerKind::Mesh, "A 3D shape shown only during the node (a tornado funnel, a shockwave ring): pick its model and mesh graph." },
+			{ "Model", EffectLayerKind::Model, "Particles that each draw a lit 3D mesh and tumble: rocks, shards, leaves. Pick the mesh under Render." },
+			{ "Mesh", EffectLayerKind::Mesh, "One 3D shape shown only during the node (a tornado funnel, a shockwave ring): pick its model and mesh graph." },
 			{ "Decal", EffectLayerKind::Decal, "A mark projected on the ground during the node (a scorch, a magic circle) that can fade out." },
 			{ "Empty", EffectLayerKind::Empty, "Draws nothing: a point that moves, turns and scales the nodes under it." } };
 		for (const Entry& entry : kEntries) {

@@ -94,6 +94,8 @@ inline std::array<Vector4, kMaxGraphParameters> ResolveGraphParameterValues(cons
 inline constexpr const char* kGpuParticlesComponent = "GPU Particles";
 
 /// Many particles simulated on the GPU. Runs in Edit too, so effects can be tuned while watching them.
+inline constexpr const char* kParticleRenderModeNames[] = { "Sprite", "Model" };
+
 struct GpuParticlesComponent {
 	int capacity = 2000;
 	float emitRate = 100.0f; // per second
@@ -132,6 +134,8 @@ struct GpuParticlesComponent {
 	char material[260] = {};       // a material graph (.vfxmat.json); empty = texture x colour
 	char graph[260] = {};          // a particle graph (.vfxparticle.json): replaces the settings above for how particles start and move
 	char parameters[512] = {};     // this object's values of the graph's parameters (FormatEffectParameterValues)
+	int renderMode = 0;            // 0 Sprite (camera-facing quads), 1 Model (a lit mesh per particle; kParticleRenderModeNames)
+	char model[260] = {};          // Model: the mesh (.obj/.fbx/.gltf); empty = a cube
 
 	// Runtime, not saved
 	ParsedGraphParameters parsedParameters;

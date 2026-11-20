@@ -141,6 +141,10 @@ jobs:
         shell: pwsh
         run: ./Tools/SmokeTestExport.ps1 -Warp -Sample effects
 
+      - name: Export the tornado effect and run it (mesh graph, particle graph, model particles)
+        shell: pwsh
+        run: ./Tools/SmokeTestExport.ps1 -Warp -Sample tornado
+
       - name: Upload test report and logs
         if: always()
         uses: actions/upload-artifact@v4

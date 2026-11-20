@@ -48,9 +48,10 @@ namespace {
 		float stretch;    // 0 = camera-facing squares
 		float upright;    // 1 = stands on world Y
 		float time;       // materials
-		float drawPad[3];
+		Vector3 lightDirection; // model particles: towards the light
+		Vector4 meshCenterScale; // model particles: mesh centre (xyz), 0.5 / largest half-extent (w)
 	};
-	static_assert(sizeof(DrawConstants) == 176, "keep in sync with the DrawConstants cbuffer in GpuParticle.hlsli");
+	static_assert(sizeof(DrawConstants) == 192, "keep in sync with the DrawConstants cbuffer in GpuParticle.hlsli");
 
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> MakeSignature(ID3D12Device* device, const D3D12_ROOT_SIGNATURE_DESC& desc)
 	{
@@ -149,6 +150,18 @@ void GpuParticles::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	graphAlphaPso_ = CreateDrawPso(ps.Get(), false, graphVertexShader_.Get());
 	graphAdditivePso_ = CreateDrawPso(ps.Get(), true, graphVertexShader_.Get());
 	assert(alphaPso_ && additivePso_ && graphAlphaPso_ && graphAdditivePso_);
+	// Model particles
+	Microsoft::WRL::ComPtr<IDxcBlob> meshVs = compile(L"shaders/GpuParticleMesh.VS.hlsl", L"vs_6_0");
+	Microsoft::WRL::ComPtr<IDxcBlob> graphMeshVs = compile(L"shaders/GpuParticleGraphMesh.VS.hlsl", L"vs_6_0");
+	Microsoft::WRL::ComPtr<IDxcBlob> meshPs = compile(L"shaders/GpuParticleMesh.PS.hlsl", L"ps_6_0");
+	assert(meshVs && graphMeshVs && meshPs);
+	if (meshVs && graphMeshVs && meshPs) {
+		meshAlphaPso_ = CreateDrawPso(meshPs.Get(), false, meshVs.Get(), true);
+		meshAdditivePso_ = CreateDrawPso(meshPs.Get(), true, meshVs.Get(), true);
+		graphMeshAlphaPso_ = CreateDrawPso(meshPs.Get(), false, graphMeshVs.Get(), true);
+		graphMeshAdditivePso_ = CreateDrawPso(meshPs.Get(), true, graphMeshVs.Get(), true);
+		assert(meshAlphaPso_ && meshAdditivePso_ && graphMeshAlphaPso_ && graphMeshAdditivePso_);
+	}
 
 	// Particle graphs: their constants (with the parameters) + the particle buffer
 	D3D12_ROOT_PARAMETER graphParameters[2] = {};
@@ -161,9 +174,16 @@ void GpuParticles::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	graphComputeSignature_ = MakeSignature(device, graphDesc);
 }
 
-Microsoft::WRL::ComPtr<ID3D12PipelineState> GpuParticles::CreateDrawPso(IDxcBlob* ps, bool additive, IDxcBlob* vs) const
+Microsoft::WRL::ComPtr<ID3D12PipelineState> GpuParticles::CreateDrawPso(IDxcBlob* ps, bool additive, IDxcBlob* vs, bool mesh) const
 {
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+	// Model particles read position, uv and normal of VertexData (the rest of the vertex is skipped by the stride)
+	D3D12_INPUT_ELEMENT_DESC meshInputs[3] = {
+		{ "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+		{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+		{ "NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+	};
+	if (mesh) desc.InputLayout = { meshInputs, _countof(meshInputs) };
 	desc.pRootSignature = drawSignature_.Get();
 	desc.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
 	desc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
@@ -189,6 +209,7 @@ Microsoft::WRL::ComPtr<ID3D12PipelineState> GpuParticles::CreateDrawPso(IDxcBlob
 	desc.SampleMask = D3D12_DEFAULT_SAMPLE_MASK;
 	desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 	if (additive) blend.DestBlend = D3D12_BLEND_ONE;
+	if (mesh && !additive) desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL; // solid pieces hide each other
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
 	if (FAILED(dxCommon_->GetDevice()->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pso)))) return nullptr;
 	return pso;
@@ -320,6 +341,10 @@ void GpuParticles::Finalize()
 	graphVertexShader_.Reset();
 	graphAlphaPso_.Reset();
 	graphAdditivePso_.Reset();
+	meshAlphaPso_.Reset();
+	meshAdditivePso_.Reset();
+	graphMeshAlphaPso_.Reset();
+	graphMeshAdditivePso_.Reset();
 	graphComputeSignature_.Reset();
 	computePso_.Reset();
 	computeSignature_.Reset();
@@ -540,11 +565,17 @@ void GpuParticles::DrawList(ID3D12GraphicsCommandList* cmdList, const Camera& ca
 		constants.stretch = std::isfinite(emitter.settings.stretch) ? (std::max)(emitter.settings.stretch, 0.0f) : 0.0f;
 		constants.upright = emitter.settings.upright ? 1.0f : 0.0f;
 		constants.time = time_;
+		constants.lightDirection = lightDirection_;
+		const GpuParticleMesh& mesh = emitter.settings.mesh;
+		const bool drawMesh = mesh.indexCount > 0 && meshAlphaPso_ && meshAdditivePso_ && graphMeshAlphaPso_ && graphMeshAdditivePso_;
+		constants.meshCenterScale = { mesh.center.x, mesh.center.y, mesh.center.z, 0.5f / (std::max)(mesh.halfExtent, 1e-4f) };
 		const D3D12_GPU_VIRTUAL_ADDRESS address = dxCommon_->UploadConstants(constants);
 		if (address == 0) continue;
 		const bool additive = emitter.settings.additive;
 		ID3D12PipelineState* pso = emitter.usesGraph ? (additive ? graphAdditivePso_.Get() : graphAlphaPso_.Get()) : (additive ? additivePso_.Get() : alphaPso_.Get());
-		if (auto material = materials_.find(emitter.settings.material); emitter.settings.material != 0 && material != materials_.end()) {
+		if (drawMesh) {
+			pso = emitter.usesGraph ? (additive ? graphMeshAdditivePso_.Get() : graphMeshAlphaPso_.Get()) : (additive ? meshAdditivePso_.Get() : meshAlphaPso_.Get());
+		} else if (auto material = materials_.find(emitter.settings.material); emitter.settings.material != 0 && material != materials_.end()) {
 			const MaterialPsos& m = material->second;
 			pso = emitter.usesGraph ? (additive ? m.graphAdditive.Get() : m.graphAlpha.Get()) : (additive ? m.additive.Get() : m.alpha.Get());
 		}
@@ -555,6 +586,12 @@ void GpuParticles::DrawList(ID3D12GraphicsCommandList* cmdList, const Camera& ca
 			const uint32_t handle = emitter.settings.materialTextures[slot] != 0 ? emitter.settings.materialTextures[slot] : emitter.settings.textureHandle;
 			cmdList->SetGraphicsRootDescriptorTable(2 + slot, TextureManager::GetInstance()->GetGPUHandle(handle));
 		}
-		cmdList->DrawInstanced(6, emitter.settings.capacity, 0, 0);
+		if (drawMesh) {
+			cmdList->IASetVertexBuffers(0, 1, &mesh.vertices);
+			cmdList->IASetIndexBuffer(&mesh.indices);
+			cmdList->DrawIndexedInstanced(mesh.indexCount, emitter.settings.capacity, 0, 0, 0);
+		} else {
+			cmdList->DrawInstanced(6, emitter.settings.capacity, 0, 0);
+		}
 	}
 }

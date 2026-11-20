@@ -1518,5 +1518,10 @@
 	"Reset View": "Reset Tampilan",
 	"Viewer": "Viewer",
 	"The effect alone. Drag to turn around it, mouse wheel to move closer.": "Efeknya saja. Seret untuk berputar mengelilinginya, roda mouse untuk mendekat.",
-	"The window is too short for this area: make it taller": "Jendela terlalu pendek untuk area ini: buat lebih tinggi"
+	"The window is too short for this area: make it taller": "Jendela terlalu pendek untuk area ini: buat lebih tinggi",
+	"Sprite: a flat picture facing the camera. Model: a lit 3D mesh per particle that tumbles (rocks, shards, leaves).": "Sprite: gambar datar menghadap kamera. Model: mesh 3D bercahaya per partikel yang berputar (batu, pecahan, daun).",
+	"Model: the mesh each particle draws (drop one from the Project panel). Empty = a cube.": "Model: mesh yang digambar tiap partikel (seret dari panel Project). Kosong = kubus.",
+	"Particles that each draw a lit 3D mesh and tumble: rocks, shards, leaves. Pick the mesh under Render.": "Partikel yang masing-masing menggambar mesh 3D bercahaya dan berputar: batu, pecahan, daun. Pilih mesh-nya di Render.",
+	"One 3D shape shown only during the node (a tornado funnel, a shockwave ring): pick its model and mesh graph.": "Satu bentuk 3D yang tampil hanya selama node berjalan (corong tornado, cincin gelombang kejut): pilih model dan mesh graph-nya.",
+	"Render Mode": "Mode Render"
 }

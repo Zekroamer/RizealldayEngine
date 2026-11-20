@@ -127,7 +127,9 @@ void EditorSuite::RegisterVfxComponents()
 		RIZE_FIELD(GpuParticlesComponent, spawnBurst, ComponentFieldType::Int, 0.0f, 1000000.0f),
 		RIZE_FIELD(GpuParticlesComponent, material, ComponentFieldType::Asset, 0.0f, 0.0f),
 		RIZE_FIELD(GpuParticlesComponent, graph, ComponentFieldType::Asset, 0.0f, 0.0f),
-		RIZE_FIELD(GpuParticlesComponent, parameters, ComponentFieldType::Text, 0.0f, 0.0f) });
+		RIZE_FIELD(GpuParticlesComponent, parameters, ComponentFieldType::Text, 0.0f, 0.0f),
+		RIZE_FIELD(GpuParticlesComponent, renderMode, ComponentFieldType::Int, 0.0f, 1.0f),
+		RIZE_FIELD(GpuParticlesComponent, model, ComponentFieldType::Asset, 0.0f, 0.0f) });
 	for (ComponentField& field : particles.fields) {
 		const std::string_view name = field.name;
 		const auto choose = [&](const char* const* names, size_t count) {
@@ -151,6 +153,11 @@ void EditorSuite::RegisterVfxComponents()
 		else if (name == "intensity") field.tooltip = "Above 1 the particles glow through the bloom";
 		else if (name == "parameters") field.hidden = true; // drawn as one row per parameter below
 		else if (name == "spawnBurst") field.tooltip = "Prefab instances fire this many particles when spawned or reused.\nScripts: EmitParticles() / SetParticlesEmitting().";
+		else if (name == "renderMode") {
+			field.tooltip = "Sprite: a flat picture facing the camera. Model: a lit 3D mesh per particle that tumbles (rocks, shards, leaves).";
+			choose(kParticleRenderModeNames, std::size(kParticleRenderModeNames));
+		}
+		else if (name == "model") field.tooltip = "Model: the mesh each particle draws (drop one from the Project panel). Empty = a cube.";
 	}
 	particles.fieldShown = [](const void* data, const ComponentField& field) {
 		const auto* p = static_cast<const GpuParticlesComponent*>(data);
@@ -158,11 +165,13 @@ void EditorSuite::RegisterVfxComponents()
 		const auto any = [&](std::initializer_list<std::string_view> names) { return std::find(names.begin(), names.end(), name) != names.end(); };
 		// Size and colour keys are edited as a curve and a gradient below the fields
 		if (any({ "sizeStart", "sizeMiddle", "sizeEnd", "colorStart", "colorMiddle", "colorEnd", "middleTime", "useMiddleKey" })) return false;
-		if (name == "sprite" && p->texture[0] != '\0') return false; // a texture decides the shape
+		if (name == "sprite" && (p->texture[0] != '\0' || p->renderMode == 1)) return false; // a texture or a model decides the shape
+		if (name == "model") return p->renderMode == 1;
+		if (name == "stretchFactor" && p->renderMode == 1) return false; // models keep their own shape
 		if (p->graph[0] == '\0') return true;
 		// A graph decides start, motion, size and colour: only emission and the look stay
 		return any({ "capacity", "emitRate", "burst", "emitting", "spawnBurst", "additive", "texture", "sprite", "material", "stretchFactor",
-			"uprightBillboard", "graph", "direction" });
+			"uprightBillboard", "graph", "direction", "renderMode", "model" });
 	};
 #ifdef USE_IMGUI
 	particles.drawExtra = [](EditorSuite& suite, GameObject& obj, ComponentData& data) {
@@ -271,6 +280,11 @@ void EditorSuite::UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList)
 	const double now = inPlay ? gameTime_ : wallClock;
 	graphShaderTime_ = static_cast<float>(std::fmod(now, 3600.0)); // materials that move (an hour keeps float precision)
 	GpuParticles::GetInstance()->SetTime(graphShaderTime_);
+	for (const GameObject& light : gameObjects_) { // model particles: lit from the first directional light
+		if (!light.isActive || !light.hasLight || !light.lightEnabled || light.lightType != GameObject::LightType::Directional) continue;
+		GpuParticles::GetInstance()->SetLightDirection({ -light.lightDirection.x, -light.lightDirection.y, -light.lightDirection.z });
+		break;
+	}
 	TrailRenderer::GetInstance()->SetTime(static_cast<float>(std::fmod(now, 3600.0)));
 	for (GameObject& obj : gameObjects_) {
 		auto* p = obj.isActive ? obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent) : nullptr;
@@ -331,6 +345,23 @@ void EditorSuite::UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList)
 			}
 		}
 
+		if (p->renderMode == 1) {
+			Model* model = Model::CreateCube();
+			if (p->model[0] != '\0') {
+				const std::filesystem::path file(ResolveAssetPath(p->model));
+				if (Model* own = Model::CreateFromFile(file.parent_path().string(), file.filename().string())) model = own;
+			}
+			if (model && !model->GetMeshes().empty()) {
+				const MeshData& mesh = model->GetMeshes().front(); // shortcut: the first mesh of a model with several
+				settings.mesh.vertices = mesh.vbView;
+				settings.mesh.indices = mesh.ibView;
+				settings.mesh.indexCount = static_cast<uint32_t>(mesh.indices.size());
+				float extent = 1.0f; // the largest full size of the mesh
+				model->GetBounds(settings.mesh.center, extent);
+				settings.mesh.halfExtent = extent * 0.5f;
+				if (p->texture[0] == '\0') settings.textureHandle = mesh.textureHandle != 0 ? mesh.textureHandle : TextureManager::GetInstance()->GetDefaultWhiteTexture();
+			}
+		}
 		const Vector3 origin{ obj.worldMatrix.m[3][0], obj.worldMatrix.m[3][1], obj.worldMatrix.m[3][2] };
 		GpuParticles::GetInstance()->Simulate(cmdList, obj.id, origin, deltaTime, emit, settings);
 	}

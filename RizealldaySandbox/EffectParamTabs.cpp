@@ -36,6 +36,8 @@ namespace {
 		{ kParticles, "colorMiddle", Color },
 		{ kParticles, "colorEnd", Color },
 		{ kParticles, "intensity", Color },
+		{ kParticles, "renderMode", Render },
+		{ kParticles, "model", Render },
 		{ kParticles, "texture", Render },
 		{ kParticles, "sprite", Render },
 		{ kParticles, "additive", Render },

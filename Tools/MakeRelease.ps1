@@ -77,7 +77,7 @@ $check = Join-Path ([IO.Path]::GetTempPath()) "RizeReleaseCheck_$version"
 if (Test-Path $check) { Remove-Item -Recurse -Force $check }
 Copy-Item -Recurse $out $check
 try {
-    foreach ($sample in 'survivors', 'effects') {
+    foreach ($sample in 'survivors', 'effects', 'tornado') {
         & powershell -ExecutionPolicy Bypass -File "$repo\Tools\SmokeTestExport.ps1" -EditorExe "$check\Editor\RizealldaySandbox.exe" -Sample $sample
         if ($LASTEXITCODE -ne 0) { throw "Smoke test of the '$sample' sample failed: no zip was made." }
     }

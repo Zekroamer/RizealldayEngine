@@ -16,6 +16,15 @@ class DXCManager;
 struct IDxcBlob;
 class Camera;
 
+/// A mesh drawn once per particle (Model particles). The buffers belong to the caller and must outlive the frame.
+struct GpuParticleMesh {
+	D3D12_VERTEX_BUFFER_VIEW vertices{}; // VertexData layout (position, uv, normal are read)
+	D3D12_INDEX_BUFFER_VIEW indices{};
+	uint32_t indexCount = 0;              // 0 = quads (sprites)
+	Vector3 center{ 0.0f, 0.0f, 0.0f };   // the mesh's bounds: it is centred and scaled so its largest half-extent = Size / 2
+	float halfExtent = 1.0f;
+};
+
 struct GpuParticleSettings {
 	uint32_t capacity = 2000;
 	float lifeMin = 0.5f;
@@ -54,6 +63,7 @@ struct GpuParticleSettings {
 	// shape, gravity, size and colour above are then unused); 0 = the settings above
 	uint64_t graph = 0;
 	Vector4 graphParams[8] = {}; // the graph's parameters, in its order
+	GpuParticleMesh mesh;        // indexCount > 0: Model particles (a lit mesh per particle, materials not used)
 };
 
 enum class GpuParticleShape : uint32_t { Point = 0, Sphere = 1, Box = 2, Cone = 3, Ring = 4, Count };
@@ -167,6 +177,10 @@ public:
 	void DrawEmitters(ID3D12GraphicsCommandList* cmdList, const Camera& camera, const std::vector<uint64_t>& ids);
 	/// Time materials see (gTime): game time in Play, the editor clock in Edit
 	void SetTime(float seconds) { time_ = seconds; }
+	/// Model particles' light: the direction towards it (world); a zero vector keeps the last one
+	void SetLightDirection(const Vector3& towardsLight) {
+		if (towardsLight.x != 0.0f || towardsLight.y != 0.0f || towardsLight.z != 0.0f) lightDirection_ = towardsLight;
+	}
 
 	// Materials (node graphs): `body` is the HLSL a material graph generated; it runs inside MaterialShaderSource.
 	// Built once per key; false with the compiler output when it does not compile (the emitter then draws as before).
@@ -214,7 +228,8 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> graphAlpha; // the same pixel shader on graph particles
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> graphAdditive;
 	};
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreateDrawPso(IDxcBlob* ps, bool additive, IDxcBlob* vs) const;
+	/// mesh: the vertex shader reads VertexData from a vertex buffer; a non-additive mesh writes depth (solid pieces)
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreateDrawPso(IDxcBlob* ps, bool additive, IDxcBlob* vs, bool mesh = false) const;
 	/// only == nullptr: every emitter except the preview one
 	void DrawList(ID3D12GraphicsCommandList* cmdList, const Camera& camera, const std::vector<uint64_t>* only);
 
@@ -224,6 +239,12 @@ private:
 	Microsoft::WRL::ComPtr<IDxcBlob> graphVertexShader_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphAlphaPso_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphAdditivePso_;
+	// Model particles: fixed settings / particle graphs, blended / additive
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> meshAlphaPso_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> meshAdditivePso_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphMeshAlphaPso_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphMeshAdditivePso_;
+	Vector3 lightDirection_{ 0.35f, 0.85f, 0.4f };
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> graphComputeSignature_;
 	std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID3D12PipelineState>> graphs_;
 	std::unordered_map<uint64_t, MaterialPsos> materials_;

@@ -538,7 +538,7 @@ public:
 	using StudioPrefabTexts = std::unordered_map<std::string, StudioPrefabText>;
 	void UpdateStudioPrefabScan();
 	// Effect Editor layer list (selected, undoable). Layers are children of the effect root.
-	enum class EffectLayerKind { Particles, Trail, Mesh, Decal, Empty }; // Node Tree: Sprite, Ribbon, Model, Decal, Empty
+	enum class EffectLayerKind { Particles, Trail, Mesh, Decal, Empty, Model }; // Node Tree: Sprite, Ribbon, Mesh, Decal, Empty, Model (mesh particles)
 	/// Mesh / Decal layers outside their time window are not drawn (an effect evaluated this session)
 	bool EffectLayerHidden(uint32_t objectId) const { return effectHiddenLayers_.count(objectId) > 0; }
 	/// What Effect Curves multiply the layer's scale / decal opacity by now (1 = unchanged)

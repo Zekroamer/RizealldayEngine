@@ -13,7 +13,8 @@
     float gStretch;    // 0 = camera-facing squares; > 0 = streaks along the velocity
     float gUpright;    // 1 = quads stand on world Y and turn only about it
     float gTime;       // seconds (game time in Play), for materials that move
-    float3 gDrawPad;
+    float3 gLightDirection;  // model particles: towards the light (world)
+    float4 gMeshCenterScale; // model particles: the mesh's centre (xyz) and 0.5 / its largest half-extent (w)
 };
 
 struct GpuParticleVSOutput

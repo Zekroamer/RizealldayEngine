@@ -1518,5 +1518,10 @@
 	"Reset View": "視点をリセット",
 	"Viewer": "ビューアー",
 	"The effect alone. Drag to turn around it, mouse wheel to move closer.": "エフェクトだけを表示。ドラッグで回り込み、ホイールで近づきます。",
-	"The window is too short for this area: make it taller": "ウィンドウが低すぎてこの領域を表示できません。高くしてください"
+	"The window is too short for this area: make it taller": "ウィンドウが低すぎてこの領域を表示できません。高くしてください",
+	"Sprite: a flat picture facing the camera. Model: a lit 3D mesh per particle that tumbles (rocks, shards, leaves).": "スプライト：カメラを向く平らな絵。モデル：パーティクルごとに回転するライト付きの3Dメッシュ（岩、破片、葉）。",
+	"Model: the mesh each particle draws (drop one from the Project panel). Empty = a cube.": "モデル：各パーティクルが描くメッシュ（プロジェクトパネルからドロップ）。空＝立方体。",
+	"Particles that each draw a lit 3D mesh and tumble: rocks, shards, leaves. Pick the mesh under Render.": "それぞれがライト付きの3Dメッシュを描いて回転するパーティクル：岩、破片、葉。メッシュは「描画」で選びます。",
+	"One 3D shape shown only during the node (a tornado funnel, a shockwave ring): pick its model and mesh graph.": "ノードの間だけ表示される1つの3D形状（竜巻の漏斗、衝撃波の輪など）：モデルとメッシュグラフを選びます。",
+	"Render Mode": "描画モード"
 }
