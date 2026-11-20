@@ -90,6 +90,7 @@ void EditorSuite::DrawEffectStudioWindow()
 	if (!open) {
 		showEffectEditor_ = false;
 		showMaterialGraph_ = false;
+		CloseShaderFile(); // saves an edited file
 	}
 	if (!visible || !open) {
 		ImGui::End();
@@ -200,6 +201,19 @@ void EditorSuite::DrawEffectStudioWindow()
 	std::vector<GraphSlot> slots;
 	const GraphSlot* openSlot = nullptr; // the node's graph slot that holds the open graph
 	bool showTabs = false;
+	const auto tab = [](const std::string& label, bool active) {
+		const bool clicked = ImGui::Selectable(label.c_str(), active, 0, ImVec2(ImGui::CalcTextSize(label.c_str(), nullptr, true).x + 10.0f, 0.0f));
+		ImGui::SameLine();
+		return clicked;
+	};
+	const bool codeOpen = !shaderEditorPath_.empty();
+	if (!codeOpen) studioCodeActive_ = false;
+	const auto codeTab = [&] { // the shader file, * while it has edits that are not saved
+		const std::string label = std::format("{}{}##StudioTabCode", std::filesystem::path(shaderEditorPath_).filename().string(),
+			shaderEditorText_ != shaderEditorSavedText_ ? " *" : "");
+		if (tab(label, studioCodeActive_)) studioCodeActive_ = true;
+		ImGui::SetItemTooltip("%s", Tr("The shader file. Ctrl+S saves it: every graph that calls it is rebuilt."));
+	};
 	if (layer) {
 		slots = LayerGraphSlots(layer->components.Get<GpuParticlesComponent>(kGpuParticlesComponent),
 			layer->components.Get<TrailComponent>(kTrailComponent), layer->components.Get<MeshMaterialComponent>(kMeshMaterialComponent));
@@ -215,11 +229,6 @@ void EditorSuite::DrawEffectStudioWindow()
 		for (const char* c : { kGpuParticlesComponent, kTrailComponent, kMeshMaterialComponent, kDecalComponent, kEffectCurvesComponent }) {
 			showTabs = showTabs || layer->components.Has(c);
 		}
-		const auto tab = [](const std::string& label, bool active) {
-			const bool clicked = ImGui::Selectable(label.c_str(), active, 0, ImVec2(ImGui::CalcTextSize(label.c_str(), nullptr, true).x + 10.0f, 0.0f));
-			ImGui::SameLine();
-			return clicked;
-		};
 		static constexpr const char* kTabTips[] = {
 			"Life, how many particles at most, on / off and ready-made presets",
 			"How many are born and where: rate, bursts, the emitter's shape",
@@ -231,9 +240,15 @@ void EditorSuite::DrawEffectStudioWindow()
 			"Material and particle graphs, curves" };
 		static_assert(std::size(kTabTips) == std::size(kEffectParamTabNames));
 		// The middle: the Viewer, and a graph opened under Advanced as a second tab
-		if (tab(std::format("{}##StudioTabViewer", Tr("Viewer")), materialEditorPath_.empty())) CloseOpenGraph();
+		if (tab(std::format("{}##StudioTabViewer", Tr("Viewer")), materialEditorPath_.empty() && !studioCodeActive_)) {
+			CloseOpenGraph();
+			studioCodeActive_ = false;
+		}
 		ImGui::SetItemTooltip("%s", Tr("The effect alone. Drag to turn around it, mouse wheel to move closer."));
-		if (!materialEditorPath_.empty()) tab(std::format("{}##StudioTabGraph", std::filesystem::path(materialEditorPath_).filename().string()), true);
+		if (!materialEditorPath_.empty() && tab(std::format("{}##StudioTabGraph", std::filesystem::path(materialEditorPath_).filename().string()), !studioCodeActive_)) {
+			studioCodeActive_ = false;
+		}
+		if (codeOpen) codeTab();
 		ImGui::NewLine();
 		ImGui::Separator();
 		// The right: the node's parameter tabs while no graph is open
@@ -243,7 +258,18 @@ void EditorSuite::DrawEffectStudioWindow()
 		}
 	}
 
-	if (layer && materialEditorPath_.empty()) {
+	if (!layer && codeOpen) { // the graph alone (or nothing) and a shader file
+		if (!materialEditorPath_.empty() && tab(std::format("{}##StudioTabGraph", std::filesystem::path(materialEditorPath_).filename().string()), !studioCodeActive_)) {
+			studioCodeActive_ = false;
+		}
+		codeTab();
+		ImGui::NewLine();
+		ImGui::Separator();
+	}
+	const bool showCode = codeOpen && (studioCodeActive_ || (!layer && materialEditorPath_.empty()));
+	if (showCode) {
+		DrawShaderCodePane();
+	} else if (layer && materialEditorPath_.empty()) {
 		DrawEffectPreviewPane(rootId);
 	} else {
 		if (!materialEditorPath_.empty()) {
@@ -293,7 +319,8 @@ void EditorSuite::DrawEffectStudioWindow()
 		DrawGraphCanvasPane();
 	}
 	// The graph area (canvas, palette, toolbar): Ctrl+Z / Ctrl+Y / Delete belong to the graph, the scene's stay quiet
-	const bool graphAreaFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !materialEditorPath_.empty();
+	const bool graphAreaFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !materialEditorPath_.empty() && !showCode;
+	if (showCode && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) shortcutWindowFocusedNow_ = true; // typing code: the scene's keys stay quiet
 	ImGui::EndChild();
 	const auto graphKeys = [this] {
 		shortcutWindowFocusedNow_ = true;
@@ -386,5 +413,153 @@ void EditorSuite::DrawEffectStudioWindow()
 		}
 	}
 	ImGui::End();
+#endif
+}
+
+std::vector<ShaderFileError> EditorSuite::CheckShaderFile(const std::string& assetPath, const std::string& text)
+{
+	// The file alone, then an empty pixel shader: its own mistakes come back on its own lines
+	const std::string source = "#include \"GraphCommon.hlsli\"\n#line 1 \"" + assetPath + "\"\n" + text +
+		"\n#line 1 \"check\"\nfloat4 main() : SV_TARGET0 { return float4(0.0, 0.0, 0.0, 0.0); }\n";
+	std::string why;
+	if (dxc_.TryCompileShaderSource(source, L"ShaderFile.PS.hlsl", L"ps_6_0", &why)) return {};
+	std::vector<ShaderFileError> errors = ParseShaderFileErrors(why, assetPath);
+	if (errors.empty()) errors.push_back({ 0, why.empty() ? std::string("The file does not compile.") : why });
+	return errors;
+}
+
+bool EditorSuite::OpenShaderFile(const std::string& assetPath)
+{
+	if (assetPath.empty()) return false;
+	if (assetPath == shaderEditorPath_) {
+		studioCodeActive_ = true;
+		return true;
+	}
+	CloseShaderFile();
+	std::ifstream in(ResolveAssetPath(assetPath), std::ios::binary);
+	if (!in) {
+		LogMessage("[Shader] Not found: " + assetPath, 2);
+		return false;
+	}
+	std::stringstream text;
+	text << in.rdbuf();
+	shaderEditorText_ = text.str();
+	if (shaderEditorText_.starts_with("\xEF\xBB\xBF")) shaderEditorText_.erase(0, 3);
+	shaderEditorSavedText_ = shaderEditorText_;
+	shaderEditorPath_ = assetPath;
+	shaderEditorErrors_ = CheckShaderFile(assetPath, shaderEditorText_);
+	studioCodeActive_ = true;
+	return true;
+}
+
+bool EditorSuite::SaveShaderFile()
+{
+	if (shaderEditorPath_.empty()) return false;
+	if (!WriteProjectFile(ResolveAssetPath(shaderEditorPath_), shaderEditorText_)) {
+		LogMessage("[Shader] Could not write " + shaderEditorPath_ + ": it is read-only or another program uses it", 2);
+		return false;
+	}
+	shaderEditorSavedText_ = shaderEditorText_;
+	shaderEditorErrors_ = CheckShaderFile(shaderEditorPath_, shaderEditorText_);
+	LogMessage("[Shader] Saved " + shaderEditorPath_ + (shaderEditorErrors_.empty() ? std::string() : " (it has errors)"), shaderEditorErrors_.empty() ? 0 : 1);
+	return true;
+}
+
+void EditorSuite::CloseShaderFile()
+{
+	if (shaderEditorPath_.empty()) return;
+	if (shaderEditorText_ != shaderEditorSavedText_) SaveShaderFile();
+	shaderEditorPath_.clear();
+	shaderEditorText_.clear();
+	shaderEditorSavedText_.clear();
+	shaderEditorErrors_.clear();
+	studioCodeActive_ = false;
+}
+
+std::string EditorSuite::CreateShaderFile(const std::string& name, const std::string& function)
+{
+	if (currentProjectRoot_.empty()) return {};
+	namespace fs = std::filesystem;
+	std::string base;
+	for (char c : name) base += (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == ' ') ? c : '_';
+	if (base.empty()) base = "Shader";
+	std::string assetPath = "Assets/Shaders/" + base + ".hlsl";
+	std::error_code ec;
+	for (int n = 1; fs::exists(currentProjectRoot_ / fs::path(assetPath), ec); ++n) assetPath = std::format("Assets/Shaders/{} {}.hlsl", base, n);
+	const std::string fn = function.empty() ? std::string("Effect") : function;
+	const std::string text = std::format(
+		"// Shader functions for the Shader Function node of the effect graphs.\n"
+		"// Each one: float4 Name(float4 a, float4 b, float4 c, float4 d) - the node's inputs A..D, widened to float4.\n"
+		"// Saving rebuilds every graph that calls a function of this file.\n"
+		"\n"
+		"float4 {}(float4 a, float4 b, float4 c, float4 d)\n"
+		"{{\n"
+		"    // Example: a soft wave across input A (connect a UV), coloured by B\n"
+		"    const float wave = 0.5 + 0.5 * sin(a.x * 12.0 + a.y * 6.0);\n"
+		"    return float4(b.rgb * wave, wave);\n"
+		"}}\n", fn);
+	const fs::path file = currentProjectRoot_ / fs::path(assetPath);
+	fs::create_directories(file.parent_path(), ec);
+	if (!WriteProjectFile(file, text)) return {};
+	AssetDb().Refresh();
+	return assetPath;
+}
+
+void EditorSuite::DrawShaderCodePane()
+{
+#ifdef USE_IMGUI
+	// Toolbar: save, close, what the compiler says
+	const bool edited = shaderEditorText_ != shaderEditorSavedText_;
+	ImGui::BeginDisabled(!edited);
+	if (ImGui::Button(TrId("Save"))) SaveShaderFile();
+	ImGui::EndDisabled();
+	ImGui::SetItemTooltip("%s", Tr("Ctrl+S. Every graph that calls a function of this file is rebuilt."));
+	ImGui::SameLine();
+	if (ImGui::Button(TrId("Close##ShaderFile"))) {
+		CloseShaderFile();
+		return;
+	}
+	ImGui::SameLine();
+	ImGui::TextDisabled("%s", shaderEditorPath_.c_str());
+	if (shaderEditorErrors_.empty()) {
+		ImGui::SameLine();
+		ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.5f, 1.0f), "%s", Tr("Compiles"));
+	}
+	for (size_t i = 0; i < shaderEditorErrors_.size() && i < 4; ++i) {
+		const ShaderFileError& e = shaderEditorErrors_[i];
+		const std::string text = e.line > 0 ? std::format("{} {}: {}", Tr("Line"), e.line, e.message) : e.message;
+		ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s", text.c_str());
+	}
+	const ImGuiIO& io = ImGui::GetIO();
+	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) SaveShaderFile();
+
+	// The text with line numbers beside it: both scroll together because the text box is as tall as the text
+	ImGui::BeginChild("##ShaderCode", ImVec2(0.0f, 0.0f), true, ImGuiWindowFlags_HorizontalScrollbar);
+	const float lineHeight = ImGui::GetTextLineHeight();
+	const int lines = static_cast<int>(std::count(shaderEditorText_.begin(), shaderEditorText_.end(), '\n')) + 1;
+	const float padding = ImGui::GetStyle().FramePadding.y;
+	const float gutter = ImGui::CalcTextSize("00000").x + 8.0f;
+	const ImVec2 start = ImGui::GetCursorScreenPos();
+	ImDrawList* draw = ImGui::GetWindowDrawList();
+	for (int line = 1; line <= lines; ++line) {
+		const float y = start.y + padding + static_cast<float>(line - 1) * lineHeight;
+		const bool wrong = std::any_of(shaderEditorErrors_.begin(), shaderEditorErrors_.end(), [&](const ShaderFileError& e) { return e.line == line; });
+		if (wrong) draw->AddRectFilled(ImVec2(start.x, y), ImVec2(start.x + ImGui::GetContentRegionAvail().x, y + lineHeight), IM_COL32(150, 40, 40, 90));
+		const std::string number = std::to_string(line);
+		draw->AddText(ImVec2(start.x + gutter - 6.0f - ImGui::CalcTextSize(number.c_str()).x, y), wrong ? IM_COL32(255, 120, 120, 255) : IM_COL32(120, 120, 130, 255), number.c_str());
+	}
+	ImGui::SetCursorScreenPos(ImVec2(start.x + gutter, start.y));
+	const auto resize = [](ImGuiInputTextCallbackData* data) {
+		if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+			auto* s = static_cast<std::string*>(data->UserData);
+			s->resize(static_cast<size_t>(data->BufTextLen));
+			data->Buf = s->data();
+		}
+		return 0;
+	};
+	const float height = (std::max)(ImGui::GetContentRegionAvail().y, static_cast<float>(lines + 2) * lineHeight + padding * 2.0f);
+	ImGui::InputTextMultiline("##ShaderText", shaderEditorText_.data(), shaderEditorText_.capacity() + 1, ImVec2((std::max)(ImGui::GetContentRegionAvail().x, 200.0f), height),
+		ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CallbackResize, resize, &shaderEditorText_);
+	ImGui::EndChild();
 #endif
 }

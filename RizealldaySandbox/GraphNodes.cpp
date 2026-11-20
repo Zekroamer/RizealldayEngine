@@ -1,5 +1,7 @@
 ﻿#include "NodeGraph.h"
 #include <format>
+#include <algorithm>
+#include <cctype>
 
 // The node types of the effect graphs. Names are stable ids (saved in graph files) and the English labels.
 // Every node: one sentence of tooltip, inputs with useful defaults, outputs that say what they give.
@@ -121,6 +123,40 @@ namespace {
 				// #line: compiler errors in the user's text name this node and its own line numbers
 				return c.Declare(0) + "0;\n{\n" + std::format("{0} A = {1};\n{0} B = {2};\n{0} C = {3};\n{0} D = {4};\n", type, c.in[0], c.in[1], c.in[2], c.in[3]) +
 					"float4 Out = 0;\n" + std::format("#line 1 \"node{}\"\n", c.node->id) + c.Text("Code") + "\n#line 1 \"graph\"\n" + c.Out(0) + " = Out;\n}";
+			};
+			lib.Register(def);
+		}
+		{
+			// A function from a shader file of the project: float4 Name(float4 a, float4 b, float4 c, float4 d)
+			NodeDef def;
+			def.type = "Shader Function";
+			def.category = "Math";
+			def.tooltip = "Calls a function of a shader file (Assets/Shaders/*.hlsl): float4 Name(float4 a, float4 b, float4 c, float4 d). Inputs A..D are widened to float4.";
+			def.inputs = { In("A", PinType::Any), In("B", PinType::Any), In("C", PinType::Any), In("D", PinType::Any) };
+			def.outputs = { Out("Out", PinType::Float4) };
+			ParamDef file{ "File", ParamKind::File, {}, 0.0f, 0.0f, {}, "The shader file (.hlsl) with the function. Edit it in the Studio: saving rebuilds every graph that uses it." };
+			file.extension = ".hlsl";
+			ParamDef function{ "Function", ParamKind::Text, {}, 0.0f, 0.0f, {}, "The function's name in the file." };
+			function.defaultText = "Effect";
+			def.params = { file, function };
+			def.emit = [](const NodeEmitContext& c) {
+				const std::string name = c.Text("Function");
+				if (c.Text("File").empty()) return c.Declare(0) + "float4(0.0, 0.0, 0.0, 0.0);"; // not set up yet
+				const bool valid = !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) &&
+					std::all_of(name.begin(), name.end(), [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; });
+				if (!valid) {
+					if (c.problem) *c.problem = "Function must be a name (letters, digits and _).";
+					return c.Declare(0) + "float4(0.0, 0.0, 0.0, 0.0);";
+				}
+				static const char* pad[] = { "float4({0}, 0, 0, 0)", "float4({0}, 0, 0, 0)", "float4({0}, 0, 0)", "float4({0}, 0)", "{0}" };
+				const auto widen = [&](const std::string& value) {
+					std::string v = pad[static_cast<int>(c.anyType == PinType::Any ? PinType::Float : c.anyType)];
+					v.replace(v.find("{0}"), 3, value);
+					return v;
+				};
+				// #line: a call to a function the file does not have is reported on this node
+				return std::format("#line 1 \"node{}\"\n", c.node->id) + c.Declare(0) + name + "(" + widen(c.in[0]) + ", " + widen(c.in[1]) + ", " +
+					widen(c.in[2]) + ", " + widen(c.in[3]) + ");\n#line 1 \"graph\"";
 			};
 			lib.Register(def);
 		}

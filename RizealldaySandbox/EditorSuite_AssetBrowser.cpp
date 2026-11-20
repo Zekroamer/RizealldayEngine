@@ -477,6 +477,8 @@ void EditorSuite::DrawProjectAndConsolePanel()
 										LogMessage(std::format("[Scene] '{}' is outside the current project and cannot be opened.", filename), 1);
 									} else if (IsSceneFile(entry.path())) {
 										LoadScene(entry.path().string());
+									} else if (ext == ".hlsl") {
+										OpenShaderFile(managedAssetPath(entry.path())); // the Studio's code tab
 									} else if (ext == ".cpp" || ext == ".h" || ext == ".hpp") {
 										OpenFileInVisualStudio(entry.path());
 									} else if (GraphDomainForFile(filename)) {

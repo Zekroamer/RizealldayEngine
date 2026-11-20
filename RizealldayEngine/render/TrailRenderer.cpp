@@ -1,4 +1,5 @@
 ﻿#include "render/TrailRenderer.h"
+#include "render/GraphPreamble.h"
 #include "3d/Camera.h"
 #include "base/DirectXCommon.h"
 #include "base/DXCManager.h"
@@ -208,8 +209,9 @@ Microsoft::WRL::ComPtr<ID3D12PipelineState> TrailRenderer::CreatePso(IDxcBlob* p
 	return pso;
 }
 
-std::string TrailRenderer::MaterialShaderSource(const std::string& body)
+std::string TrailRenderer::MaterialShaderSource(const std::string& code)
 {
+	const auto [preamble, body] = SplitGraphPreamble(code); // functions of shader files go before main
 	return "struct TrailVSOutput { float4 position : SV_POSITION; float4 color : COLOR0; float2 uv : TEXCOORD0; };\n"
 		"struct TrailConstants { float4x4 viewProjection; float time; float3 pad; };\n"
 		"ConstantBuffer<TrailConstants> gTrail : register(b0);\n"
@@ -220,6 +222,7 @@ std::string TrailRenderer::MaterialShaderSource(const std::string& body)
 		"Texture2D<float4> gTexture3 : register(t3);\n"
 		"SamplerState gSampler : register(s0);\n"
 		"SamplerState gWrapSampler : register(s1);\n"
+		+ preamble +
 		"float4 main(TrailVSOutput input) : SV_TARGET0\n{\n"
 		"const float gTime = gTrail.time;\n"
 		"const float2 uv = input.uv;\n"

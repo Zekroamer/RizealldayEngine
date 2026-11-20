@@ -1523,5 +1523,16 @@
 	"Model: the mesh each particle draws (drop one from the Project panel). Empty = a cube.": "モデル：各パーティクルが描くメッシュ（プロジェクトパネルからドロップ）。空＝立方体。",
 	"Particles that each draw a lit 3D mesh and tumble: rocks, shards, leaves. Pick the mesh under Render.": "それぞれがライト付きの3Dメッシュを描いて回転するパーティクル：岩、破片、葉。メッシュは「描画」で選びます。",
 	"One 3D shape shown only during the node (a tornado funnel, a shockwave ring): pick its model and mesh graph.": "ノードの間だけ表示される1つの3D形状（竜巻の漏斗、衝撃波の輪など）：モデルとメッシュグラフを選びます。",
-	"Render Mode": "描画モード"
+	"Render Mode": "描画モード",
+	"Shader Function": "シェーダー関数",
+	"Calls a function of a shader file (Assets/Shaders/*.hlsl): float4 Name(float4 a, float4 b, float4 c, float4 d). Inputs A..D are widened to float4.": "シェーダーファイル（Assets/Shaders/*.hlsl）の関数を呼びます：float4 名前(float4 a, float4 b, float4 c, float4 d)。入力A〜Dはfloat4に広げられます。",
+	"The shader file (.hlsl) with the function. Edit it in the Studio: saving rebuilds every graph that uses it.": "関数のあるシェーダーファイル（.hlsl）。スタジオで編集でき、保存するとそれを使うすべてのグラフが作り直されます。",
+	"Function": "関数",
+	"The function's name in the file.": "ファイル内の関数名。",
+	"The shader file. Ctrl+S saves it: every graph that calls it is rebuilt.": "シェーダーファイル。Ctrl+Sで保存すると、それを呼ぶすべてのグラフが作り直されます。",
+	"Ctrl+S. Every graph that calls a function of this file is rebuilt.": "Ctrl+S。このファイルの関数を呼ぶすべてのグラフが作り直されます。",
+	"Compiles": "コンパイル成功",
+	"Edit Shader File": "シェーダーファイルを編集",
+	"New Shader File": "新しいシェーダーファイル",
+	"Makes Assets/Shaders/<function>.hlsl with this function and opens it": "この関数でAssets/Shaders/<関数>.hlslを作って開きます"
 }

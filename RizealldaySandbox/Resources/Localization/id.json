@@ -1523,5 +1523,16 @@
 	"Model: the mesh each particle draws (drop one from the Project panel). Empty = a cube.": "Model: mesh yang digambar tiap partikel (seret dari panel Project). Kosong = kubus.",
 	"Particles that each draw a lit 3D mesh and tumble: rocks, shards, leaves. Pick the mesh under Render.": "Partikel yang masing-masing menggambar mesh 3D bercahaya dan berputar: batu, pecahan, daun. Pilih mesh-nya di Render.",
 	"One 3D shape shown only during the node (a tornado funnel, a shockwave ring): pick its model and mesh graph.": "Satu bentuk 3D yang tampil hanya selama node berjalan (corong tornado, cincin gelombang kejut): pilih model dan mesh graph-nya.",
-	"Render Mode": "Mode Render"
+	"Render Mode": "Mode Render",
+	"Shader Function": "Fungsi Shader",
+	"Calls a function of a shader file (Assets/Shaders/*.hlsl): float4 Name(float4 a, float4 b, float4 c, float4 d). Inputs A..D are widened to float4.": "Memanggil fungsi dari file shader (Assets/Shaders/*.hlsl): float4 Nama(float4 a, float4 b, float4 c, float4 d). Input A..D diperlebar menjadi float4.",
+	"The shader file (.hlsl) with the function. Edit it in the Studio: saving rebuilds every graph that uses it.": "File shader (.hlsl) berisi fungsinya. Edit di Studio: menyimpan akan membangun ulang semua graph yang memakainya.",
+	"Function": "Fungsi",
+	"The function's name in the file.": "Nama fungsi di dalam file.",
+	"The shader file. Ctrl+S saves it: every graph that calls it is rebuilt.": "File shader. Ctrl+S menyimpannya: semua graph yang memanggilnya dibangun ulang.",
+	"Ctrl+S. Every graph that calls a function of this file is rebuilt.": "Ctrl+S. Semua graph yang memanggil fungsi dari file ini dibangun ulang.",
+	"Compiles": "Terkompilasi",
+	"Edit Shader File": "Edit File Shader",
+	"New Shader File": "File Shader Baru",
+	"Makes Assets/Shaders/<function>.hlsl with this function and opens it": "Membuat Assets/Shaders/<fungsi>.hlsl berisi fungsi ini lalu membukanya"
 }

@@ -294,6 +294,23 @@ bool EditorSuite::CreateEffectGraphSample()
 	};
 	if (!addParticles("Material Graph Particles", { -1.5f, 1.0f, 0.0f }, material, "")) return false;
 	if (!addParticles("Particle Graph Particles", { 1.5f, 0.0f, 0.0f }, "", graph)) return false;
+	// A shader file: a material calls its function through a Shader Function node (the export must carry the file)
+	const std::string shaderFile = CreateShaderFile("Waves", "Waves");
+	if (shaderFile.empty()) return false;
+	{
+		const NodeLibrary& lib = NodeLibrary::Effects();
+		NodeGraph waves = MakeMaterialTemplate("Blank");
+		const uint32_t output = waves.nodes.front().id;
+		const uint32_t uv = waves.AddNode("UV", -700.0f, 0.0f, lib);
+		const uint32_t fn = waves.AddNode("Shader Function", -400.0f, 0.0f, lib);
+		waves.FindMutable(fn)->texts["File"] = shaderFile;
+		waves.FindMutable(fn)->texts["Function"] = "Waves";
+		waves.FindMutable(fn)->values["B"] = { 0.3f, 1.0f, 2.0f, 1.0f }; // the wave's colour
+		if (!waves.Connect(uv, "UV", fn, "A", lib, nullptr) || !waves.Connect(fn, "Out", output, "Emissive Color", lib, nullptr)) return false;
+		if (!WriteProjectFile(currentProjectRoot_ / "Assets" / "Effects" / "Waves.vfxmat.json", waves.ToJson())) return false;
+		AssetDb().Refresh();
+	}
+	if (!addParticles("Shader File Particles", { 0.0f, 1.0f, -1.5f }, "Assets/Effects/Waves.vfxmat.json", "")) return false;
 	// Mesh graphs: one that cuts holes (its shadow runs the graph) and one that is see-through
 	for (const auto& [name, templateName, at] : { std::tuple{ "Dissolve Cube", "Dissolve", Vector3{ -1.5f, 0.5f, 2.0f } }, std::tuple{ "Glass Cube", "Glass", Vector3{ 1.5f, 0.5f, 2.0f } } }) {
 		const std::string meshGraph = CreateGraphFile(GraphKind::Mesh, name, templateName);

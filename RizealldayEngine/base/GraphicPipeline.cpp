@@ -1,4 +1,5 @@
 ﻿#include "base/GraphicPipeline.h"
+#include "render/GraphPreamble.h"
 #include "base/DXCManager.h"
 #include "base/DirectXCommon.h"
 #include "base/Log.h"
@@ -72,8 +73,9 @@ bool GraphicPipeline::Reload(DXCManager* dxc, const std::wstring& shaderDir, std
 	return true;
 }
 
-std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceBody, MeshGraphPass pass)
+std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCode, MeshGraphPass pass)
 {
+	const auto [preamble, surfaceBody] = SplitGraphPreamble(surfaceCode); // functions of shader files go before the surface
 	// The object pixel shader first (its declarations), then the graph's surface function it calls. The shadow and
 	// outline passes only run the surface for its clip(): their own main() follows it.
 	std::string source = pass == MeshGraphPass::Main ? "#define RIZE_MESH_GRAPH 1\n" : "#define RIZE_MESH_GRAPH 1\n#define RIZE_MESH_GRAPH_NO_MAIN 1\n";
@@ -92,6 +94,7 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceBod
 		"#define gTexture1 gNormalMap\n"
 		"#define gTexture2 gOrmMap\n"
 		"#define gTexture3 gEmissiveMap\n"
+		+ preamble +
 		"MeshSurface MeshGraphSurface(VertexShaderOutput input)\n"
 		"{\n"
 		"    const float2 uv = input.texcoord;\n"
@@ -125,8 +128,9 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceBod
 	return source;
 }
 
-std::string GraphicPipeline::MeshGraphVertexSource(const std::string& vertexBody, const char* shaderFile)
+std::string GraphicPipeline::MeshGraphVertexSource(const std::string& vertexCode, const char* shaderFile)
 {
+	const auto [preamble, vertexBody] = SplitGraphPreamble(vertexCode); // functions of shader files go before the vertex function
 	return std::string("#define RIZE_MESH_GRAPH_VERTEX 1\n#include \"") + shaderFile + "\"\n"
 		"#include \"GraphCommon.hlsli\"\n"
 		"struct MeshGraphCamera { float3 worldPosition; float time; };\n"
@@ -138,6 +142,7 @@ std::string GraphicPipeline::MeshGraphVertexSource(const std::string& vertexBody
 		"Texture2D<float4> gTexture1 : register(t2);\n"
 		"Texture2D<float4> gTexture2 : register(t3);\n"
 		"Texture2D<float4> gTexture3 : register(t4);\n"
+		+ preamble +
 		"void MeshGraphVertex(VertexShaderInput input, inout ObjectVertex v, float4x4 world)\n"
 		"{\n"
 		"    const float2 uv = input.texcoord;\n"

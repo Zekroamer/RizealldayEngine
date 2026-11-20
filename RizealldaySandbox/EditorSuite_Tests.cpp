@@ -35,6 +35,8 @@
 #include "StudioLayout.h"
 #include "StudioGraphs.h"
 #include "EffectTree.h"
+#include <thread>
+#include "render/GraphPreamble.h"
 #include "EffectParamTabs.h"
 #include "Terrain.h"
 #include "base/DXCManager.h"
@@ -10350,6 +10352,121 @@ TEST_CASE(Graph, EveryNodeCompilesToHlsl)
 	std::string error;
 	CHECK(dxc->TryCompileShaderSource("float4 main() : SV_TARGET { return nope; }", L"Broken.PS.hlsl", L"ps_6_0", &error) == nullptr);
 	CHECK(error.find("nope") != std::string::npos);
+}
+
+TEST_CASE(Graph, ShaderFunctionNodesNameTheirFilesAndCallTheFunction)
+{
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	NodeGraph g = MakeMaterialTemplate("Blank");
+	const uint32_t out = g.nodes.front().id;
+	const uint32_t a = g.AddNode("Shader Function", -400.0f, 0.0f, lib);
+	const uint32_t b = g.AddNode("Shader Function", -400.0f, 200.0f, lib);
+	const uint32_t c = g.AddNode("Shader Function", -400.0f, 400.0f, lib);
+	REQUIRE(a != 0);
+	g.FindMutable(a)->texts["File"] = "Assets/Shaders/Glow.hlsl";
+	g.FindMutable(a)->texts["Function"] = "Glow";
+	g.FindMutable(b)->texts["File"] = "Assets/Shaders/Glow.hlsl"; // the same file twice: included once
+	g.FindMutable(b)->texts["Function"] = "Pulse";
+	g.FindMutable(c)->texts["File"] = "Assets/Shaders/Wave.hlsl";
+	const std::vector<std::string> files = GraphShaderFiles(g);
+	REQUIRE(files.size() == 2u);
+	CHECK(files[0] == "Assets/Shaders/Glow.hlsl");
+	CHECK(files[1] == "Assets/Shaders/Wave.hlsl");
+	// The preamble: each file under its own name (errors give its lines), then the marker the shader templates split at
+	const std::string preamble = FormatGraphPreamble({ { "Assets/Shaders/Glow.hlsl", "float4 Glow(float4 a, float4 b, float4 c, float4 d) { return a; }" } });
+	CHECK(preamble.find("#line 1 \"Assets/Shaders/Glow.hlsl\"") != std::string::npos);
+	CHECK(preamble.find("float4 Glow(") != std::string::npos);
+	CHECK(preamble.ends_with(kGraphPreambleEnd));
+	CHECK(FormatGraphPreamble({}).empty());
+	const auto [top, statements] = SplitGraphPreamble(preamble + "emissive = 1;");
+	CHECK(top.find("float4 Glow(") != std::string::npos);
+	CHECK(statements == "emissive = 1;");
+	// The node calls the function with its inputs widened to float4
+	REQUIRE(g.Connect(a, "Out", out, "Emissive Color", lib, nullptr));
+	GeneratedGraphCode code = GenerateGraphCode(g, lib, kDomainMaterial);
+	CHECK_MSG(code.ok, code.errors.empty() ? std::string() : code.errors.front().message);
+	CHECK(code.body.find("Glow(") != std::string::npos);
+	// Not a function name: the node says so
+	g.FindMutable(a)->texts["Function"] = "1 bad";
+	code = GenerateGraphCode(g, lib, kDomainMaterial);
+	CHECK(!code.ok);
+	CHECK(!code.errors.empty() && code.errors.front().nodeId == a);
+	// Compiler lines of a shader file become (line, message) for the code editor; other files are left out
+	const std::vector<ShaderFileError> errors = ParseShaderFileErrors(
+		"Assets/Shaders/Glow.hlsl:3:7: error: use of undeclared identifier 'x'\r\nnode4:1:1: error: other\n", "Assets/Shaders/Glow.hlsl");
+	REQUIRE(errors.size() == 1u);
+	CHECK(errors[0].line == 3);
+	CHECK(errors[0].message == "use of undeclared identifier 'x'");
+}
+
+TEST_CASE(Graph, ShaderFilesCompileInEveryDomainAndRebuildWhenEdited)
+{
+	namespace fs = std::filesystem;
+	A::ProjectRoot(s) = A::TempRoot() / "ShaderFileProject";
+	fs::remove_all(A::ProjectRoot(s) / "Assets");
+	fs::create_directories(A::ProjectRoot(s) / "Assets" / "Shaders");
+	fs::create_directories(A::ProjectRoot(s) / "Assets" / "Effects");
+	const fs::path shader = A::ProjectRoot(s) / "Assets" / "Shaders" / "Glow.hlsl";
+	std::ofstream(shader) << "float4 Glow(float4 a, float4 b, float4 c, float4 d)\n{\n    return a * 2.0;\n}\n";
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const auto withFunction = [&](NodeGraph g, const char* pin) {
+		const uint32_t output = g.nodes.front().id;
+		const uint32_t fn = g.AddNode("Shader Function", -400.0f, 0.0f, lib);
+		g.FindMutable(fn)->texts["File"] = "Assets/Shaders/Glow.hlsl";
+		g.FindMutable(fn)->texts["Function"] = "Glow";
+		CHECK(g.Connect(fn, "Out", output, pin, lib, nullptr));
+		return g;
+	};
+	const auto write = [&](const char* name, const NodeGraph& g) {
+		std::ofstream(A::ProjectRoot(s) / "Assets" / "Effects" / name) << g.ToJson();
+		return std::string("Assets/Effects/") + name;
+	};
+	// A material, a particle graph (spawn colour) and a mesh graph (pixel and vertex) all call the same function
+	const std::string material = write("Glow.vfxmat.json", withFunction(MakeMaterialTemplate("Blank"), "Emissive Color"));
+	NodeGraph particle = MakeParticleTemplate("Blank");
+	{
+		const uint32_t spawn = particle.nodes.front().id;
+		const uint32_t fn = particle.AddNode("Shader Function", -400.0f, 0.0f, lib);
+		particle.FindMutable(fn)->texts["File"] = "Assets/Shaders/Glow.hlsl";
+		particle.FindMutable(fn)->texts["Function"] = "Glow";
+		REQUIRE(particle.Connect(fn, "Out", spawn, "Color", lib, nullptr));
+	}
+	const std::string particlePath = write("Glow.vfxparticle.json", particle);
+	NodeGraph mesh = withFunction(MakeMeshTemplate("Blank"), "Emissive");
+	{
+		const uint32_t output = mesh.nodes.front().id;
+		const uint32_t fn = mesh.AddNode("Shader Function", -400.0f, 300.0f, lib);
+		mesh.FindMutable(fn)->texts["File"] = "Assets/Shaders/Glow.hlsl";
+		mesh.FindMutable(fn)->texts["Function"] = "Glow";
+		REQUIRE(mesh.Connect(fn, "Out", output, "Vertex Offset", lib, nullptr));
+	}
+	const std::string meshPath = write("Glow.vfxmesh.json", mesh);
+	const auto ok = [](const EffectMaterialEntry* e) { return e && e->ok; };
+	const auto why = [](const EffectMaterialEntry* e) { return !e ? std::string("null") : e->errors.empty() ? std::string() : e->errors.front().message; };
+	const EffectMaterialEntry* m = s.GetEffectMaterial(material);
+	CHECK_MSG(ok(m), why(m));
+	const EffectMaterialEntry* pg = s.GetParticleGraph(particlePath);
+	CHECK_MSG(ok(pg), why(pg));
+	const EffectMaterialEntry* mg = s.GetMeshMaterial(meshPath);
+	CHECK_MSG(ok(mg), why(mg));
+	const uint64_t before = m ? m->key : 0;
+	// Editing the file rebuilds the graphs that call it (they check their files twice a second)
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));
+	std::ofstream(shader) << "float4 Glow(float4 a, float4 b, float4 c, float4 d)\n{\n    return a * 3.0;\n}\n";
+	fs::last_write_time(shader, fs::last_write_time(shader) + std::chrono::seconds(2));
+	m = s.GetEffectMaterial(material);
+	CHECK_MSG(ok(m), why(m));
+	CHECK(m && m->key != before);
+	// A mistake in the file: the graph reports it, the code editor gets its line
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));
+	std::ofstream(shader) << "float4 Glow(float4 a, float4 b, float4 c, float4 d)\n{\n    return nope;\n}\n";
+	fs::last_write_time(shader, fs::last_write_time(shader) + std::chrono::seconds(4));
+	m = s.GetEffectMaterial(material);
+	CHECK(m && !m->ok);
+	const std::vector<ShaderFileError> errors = s.CheckShaderFile("Assets/Shaders/Glow.hlsl", "float4 Glow(float4 a, float4 b, float4 c, float4 d)\n{\n    return nope;\n}\n");
+	REQUIRE(!errors.empty());
+	CHECK(errors.front().line == 3);
+	CHECK(s.CheckShaderFile("Assets/Shaders/Glow.hlsl", "float4 Glow(float4 a, float4 b, float4 c, float4 d) { return a; }\n").empty());
 }
 
 TEST_CASE(Graph, CompilerErrorsPointAtTheirNode)

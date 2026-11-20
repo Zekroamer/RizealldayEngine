@@ -330,6 +330,8 @@ struct EffectMaterialEntry {
 	bool loaded = false;
 	std::filesystem::file_time_type writeTime{};
 	double lastCheck = -1.0;
+	/// Shader files its Shader Function nodes call, with their write times: an edit of one rebuilds the graph
+	std::vector<std::pair<std::string, std::filesystem::file_time_type>> shaderFiles;
 };
 
 class EditorSuite : public IScriptHost
@@ -510,7 +512,16 @@ public:
 	// Effect Studio (EditorSuite_EffectStudio.cpp): layers + timeline | the layer's graph | details + preview, one window.
 	// Opened from the Window menu or an effect: with the layer area; from a graph (Project panel, Inspector): without it.
 	void DrawEffectStudioWindow();
-	bool EffectStudioOpen() const { return showEffectEditor_ || showMaterialGraph_; }
+	bool EffectStudioOpen() const { return showEffectEditor_ || showMaterialGraph_ || !shaderEditorPath_.empty(); }
+	// Shader files (Assets/Shaders/*.hlsl) in the Studio's code tab
+	bool OpenShaderFile(const std::string& assetPath); // opens the Studio on its code tab
+	bool SaveShaderFile();                             // writes it, checks it; graphs that call it rebuild on their own
+	void CloseShaderFile();                            // saves it first when edited
+	/// A new shader file from a template with one function `function`, under a name not used yet; "" when it fails
+	std::string CreateShaderFile(const std::string& name, const std::string& function);
+	/// Compiles the file's text alone: its own mistakes, by line (empty = fine)
+	std::vector<ShaderFileError> CheckShaderFile(const std::string& assetPath, const std::string& text);
+	void DrawShaderCodePane();
 	void DrawEffectLayersPane();                                // left: effect, transport, lanes, layer timing
 	/// Effect Studio, middle: one parameter tab of the node (its emitter's fields of that tab, its transform, the graphs under Advanced)
 	void DrawLayerComponentsPane(GameObject* layer, GameObject* root, EffectParamTab tab);
@@ -1392,6 +1403,8 @@ private:
 	const std::map<std::string, Vector4>* GraphParameterOverrides(uint32_t objectId, const char* component) const;
 	/// Reads a graph file when it changed since the last look; false = nothing new (entry keeps its state or says why)
 	bool ReloadGraphFile(EffectMaterialEntry& entry, const std::string& assetPath, const char* label, NodeGraph& graph);
+	/// The top-level HLSL of the shader files `graph` calls (FormatGraphPreamble); records them in entry.shaderFiles
+	std::string GraphShaderPreamble(const NodeGraph& graph, EffectMaterialEntry& entry);
 	std::unordered_map<std::string, uint32_t> materialTextures_;
 	const PbrMaterialComponent* FindMaterialAsset(const std::string& assetPath);
 	bool WriteMaterialAssetFile(const std::string& assetPath, const PbrMaterialComponent& values);
@@ -1822,6 +1835,11 @@ private:
 	EffectParamTab studioParamTab_ = EffectParamTab::Common; // the parameter tab shown while no graph is open
 	std::vector<const char*> studioParamTabs_; // this frame's parameter tabs (their tooltips); empty = none
 	uint32_t studioAutoPreviewRoot_ = 0; // the effect whose preview the Studio started by itself
+	std::string shaderEditorPath_;      // the shader file in the code tab ("" = none)
+	std::string shaderEditorText_;      // as edited
+	std::string shaderEditorSavedText_; // as on disk
+	std::vector<ShaderFileError> shaderEditorErrors_;
+	bool studioCodeActive_ = false;     // the middle shows the code tab
 	bool effectShowFrames_ = false;  // the Studio shows times as frames (60 per second) and snaps lanes to them
 	bool effectViewerGrid_ = true;   // the Viewer draws a ground grid under the effect
 	Vector4 effectViewerBackground_ = { 0.14f, 0.15f, 0.18f, 1.0f };

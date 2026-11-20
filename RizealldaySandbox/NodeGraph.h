@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "math/Vector4.h"
+#include "render/GraphPreamble.h"
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -50,7 +51,7 @@ const std::string& PinDefaultLabel(const PinDef& pin, uint32_t domain);
 
 /// Curve / Gradient: keys over 0..1 (value.x of a Curve, rgba of a Gradient). Parameter: the name of one of the graph's parameters.
 /// File: an asset path (texts), with ParamDef::extension (e.g. the VAT bounds ".json")
-enum class ParamKind : uint8_t { Float, Vector3, Color, Choice, Texture, Curve, Gradient, Parameter, File, Code };
+enum class ParamKind : uint8_t { Float, Vector3, Color, Choice, Texture, Curve, Gradient, Parameter, File, Code, Text };
 /// A value set on the node itself (not a pin): constants, choices, textures
 struct ParamDef {
 	std::string name;
@@ -193,6 +194,19 @@ struct GraphError {
 /// Compiler errors inside a node's own code (Custom Code writes `#line 1 "node<id>"`) become that node's errors ("Line 2: ...").
 /// Empty when the text names no node.
 std::vector<GraphError> GraphErrorsFromCompiler(const std::string& compilerText);
+
+/// The shader files (Assets/Shaders/*.hlsl) the Shader Function nodes of `graph` call: each once, in node order
+std::vector<std::string> GraphShaderFiles(const NodeGraph& graph);
+/// Top-level HLSL from those files ({ path, text }): each under its own name (compiler lines point into it), then
+/// kGraphPreambleEnd. Empty when there are none.
+std::string FormatGraphPreamble(const std::vector<std::pair<std::string, std::string>>& files);
+/// One compiler error in a shader file, for the code editor
+struct ShaderFileError {
+	int line = 0;
+	std::string message;
+};
+/// The errors of `file` in DXC output (`<file>:<line>:<col>: error: <message>`); other files' lines are left out
+std::vector<ShaderFileError> ParseShaderFileErrors(const std::string& compilerText, const std::string& file);
 
 struct GeneratedGraphCode {
 	bool ok = false;

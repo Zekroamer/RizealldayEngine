@@ -1,4 +1,5 @@
 ﻿#include "render/GpuParticles.h"
+#include "render/GraphPreamble.h"
 #include "3d/Camera.h"
 #include "base/DirectXCommon.h"
 #include "base/DXCManager.h"
@@ -215,8 +216,9 @@ Microsoft::WRL::ComPtr<ID3D12PipelineState> GpuParticles::CreateDrawPso(IDxcBlob
 	return pso;
 }
 
-std::string GpuParticles::MaterialShaderSource(const std::string& body)
+std::string GpuParticles::MaterialShaderSource(const std::string& code)
 {
+	const auto [preamble, body] = SplitGraphPreamble(code); // functions of shader files go before main
 	return "#include \"GpuParticle.hlsli\"\n"
 		"#include \"GraphCommon.hlsli\"\n"
 		"Texture2D<float4> gTexture0 : register(t1);\n"
@@ -225,6 +227,7 @@ std::string GpuParticles::MaterialShaderSource(const std::string& body)
 		"Texture2D<float4> gTexture3 : register(t4);\n"
 		"SamplerState gSampler : register(s0);\n"
 		"SamplerState gWrapSampler : register(s1);\n"
+		+ preamble +
 		"float4 main(GpuParticleVSOutput input) : SV_TARGET0\n{\n"
 		"const float2 uv = input.uv;\n"
 		"const float4 vertexColor = input.color;\n"
@@ -237,8 +240,9 @@ std::string GpuParticles::MaterialShaderSource(const std::string& body)
 		"\nreturn float4(emissive, opacity);\n}\n";
 }
 
-std::string GpuParticles::ParticleGraphShaderSource(const std::string& spawnBody, const std::string& updateBody)
+std::string GpuParticles::ParticleGraphShaderSource(const std::string& spawnCode, const std::string& updateBody)
 {
+	const auto [preamble, spawnBody] = SplitGraphPreamble(spawnCode); // the spawn stage carries the shader files of both stages
 	// GraphParticle is 64 bytes; keep it in sync with GpuParticleGraph.VS.hlsl and kGraphParticleBytes
 	return "#include \"GraphCommon.hlsli\"\n"
 		"struct GraphParticle { float3 position; float age; float3 velocity; float life; float4 color; float size; float rotation; uint seed; float custom; };\n"
@@ -248,6 +252,7 @@ std::string GpuParticles::ParticleGraphShaderSource(const std::string& spawnBody
 		"float3 gDirection; float gTime;\n"
 		"uint gEmitStart; uint gEmitCount; uint gCapacity; uint gSeed;\n"
 		"float4 gParams[8];\n};\n"
+		+ preamble +
 		"[numthreads(64, 1, 1)]\nvoid main(uint3 id : SV_DispatchThreadID)\n{\n"
 		"const uint index = id.x;\n"
 		"if (index >= gCapacity) return;\n"

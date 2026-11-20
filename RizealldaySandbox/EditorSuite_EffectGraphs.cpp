@@ -85,6 +85,29 @@ std::vector<GraphError> EditorSuite::ResolveVatBounds(NodeGraph& graph)
 	return problems;
 }
 
+std::string EditorSuite::GraphShaderPreamble(const NodeGraph& graph, EffectMaterialEntry& entry)
+{
+	// The functions of the shader files the graph calls, read now; their write times tell when to rebuild
+	namespace fs = std::filesystem;
+	std::vector<std::pair<std::string, std::string>> files;
+	for (const std::string& path : GraphShaderFiles(graph)) {
+		const fs::path file = ResolveAssetPath(path);
+		std::error_code ec;
+		entry.shaderFiles.emplace_back(path, fs::last_write_time(file, ec));
+		std::ifstream in(file, std::ios::binary);
+		if (!in) {
+			entry.errors.push_back({ 0, "Shader file not found: " + path });
+			continue;
+		}
+		std::stringstream text;
+		text << in.rdbuf();
+		std::string content = text.str();
+		if (content.starts_with("\xEF\xBB\xBF")) content.erase(0, 3); // a BOM is not HLSL
+		files.emplace_back(path, std::move(content));
+	}
+	return FormatGraphPreamble(files);
+}
+
 bool EditorSuite::ReloadGraphFile(EffectMaterialEntry& entry, const std::string& assetPath, const char* label, NodeGraph& graph)
 {
 	// Files are checked twice a second at most: saving from the graph editor or another program shows up on its own
@@ -103,8 +126,13 @@ bool EditorSuite::ReloadGraphFile(EffectMaterialEntry& entry, const std::string&
 		entry.errors = { { 0, "The graph file was not found." } };
 		return false;
 	}
-	if (entry.loaded && writeTime == entry.writeTime) return false;
+	const bool shaderFileChanged = std::any_of(entry.shaderFiles.begin(), entry.shaderFiles.end(), [&](const auto& shaderFile) {
+		std::error_code fileEc;
+		return fs::last_write_time(ResolveAssetPath(shaderFile.first), fileEc) != shaderFile.second;
+	});
+	if (entry.loaded && writeTime == entry.writeTime && !shaderFileChanged) return false;
 	entry.loaded = true;
+	entry.shaderFiles.clear();
 	entry.writeTime = writeTime;
 	entry.ok = false;
 	entry.key = 0;
@@ -146,10 +174,11 @@ const EffectMaterialEntry* EditorSuite::GetParticleGraph(const std::string& asse
 	if (graph.parameters.size() > GpuParticles::kGraphParameters) {
 		entry.errors.push_back({ 0, std::format("A particle graph can have at most {} parameters.", GpuParticles::kGraphParameters) });
 	}
+	const std::string spawnCode = GraphShaderPreamble(graph, entry) + spawn.body;
 	if (entry.errors.empty()) {
-		const uint64_t key = std::hash<std::string>{}(spawn.body + "\n// update\n" + update.body) | 1u;
+		const uint64_t key = std::hash<std::string>{}(spawnCode + "\n// update\n" + update.body) | 1u;
 		std::string why;
-		if (GpuParticles::GetInstance()->BuildParticleGraph(key, spawn.body, update.body, &why)) {
+		if (GpuParticles::GetInstance()->BuildParticleGraph(key, spawnCode, update.body, &why)) {
 			entry.ok = true;
 			entry.key = key;
 			entry.parameters = graph.parameters;
@@ -236,13 +265,14 @@ const EffectMaterialEntry* EditorSuite::GetEffectMaterial(const std::string& ass
 		ResolveGraphTextures(graph);
 		const GeneratedGraphCode code = GenerateGraphCode(graph, NodeLibrary::Effects(), kDomainMaterial);
 		entry.errors = code.errors;
-		if (code.ok) {
+		const std::string body = GraphShaderPreamble(graph, entry) + code.body; // with the functions of its shader files
+		if (code.ok && entry.errors.empty()) {
 			// The key is the shader itself: two files with the same graph share one pipeline, an edit makes a new one
-			const uint64_t key = std::hash<std::string>{}(code.body) | 1u;
-			if (GpuParticles::GetInstance()->BuildMaterial(key, code.body, &why)) {
+			const uint64_t key = std::hash<std::string>{}(body) | 1u;
+			if (GpuParticles::GetInstance()->BuildMaterial(key, body, &why)) {
 				entry.ok = true;
 				entry.key = key;
-				entry.body = code.body;
+				entry.body = body;
 			} else {
 				entry.errors = CompileErrors("The material does not compile: ", why);
 			}
@@ -277,15 +307,16 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 	if (graph.parameters.size() > kMaxGraphParameters) {
 		entry.errors.push_back({ 0, std::format("A mesh graph can have at most {} parameters.", kMaxGraphParameters) });
 	}
+	const std::string preamble = GraphShaderPreamble(graph, entry);
 	if (entry.errors.empty() && code.ok) {
 		entry.parameters = graph.parameters;
 		entry.textureHandles = LoadGraphTextures(code.stages.back().textures, "Mesh Graph", assetPath); // the vertex stage adds the VAT slots
 		// The key is the shader itself: two files with the same graph share one pipeline, an edit makes a new one
-		const std::string& body = code.stages[0].body;
+		const std::string body = preamble + code.stages[0].body;
 		const auto outputNode = std::find_if(graph.nodes.begin(), graph.nodes.end(), [](const GraphNode& n) { return n.type == "Mesh Output"; });
 		const bool moves = outputNode != graph.nodes.end() &&
 			(graph.LinkInto(outputNode->id, "Vertex Offset") != nullptr || graph.LinkInto(outputNode->id, "Vertex Normal") != nullptr);
-		const std::string vertexBody = moves && code.stages.size() > 1 ? code.stages[1].body : std::string();
+		const std::string vertexBody = moves && code.stages.size() > 1 ? preamble + code.stages[1].body : std::string();
 		const uint64_t key = std::hash<std::string>{}(body + "\n// vertex\n" + vertexBody) | 1u;
 		GraphicPipeline* pipeline = RizeEngine::GetGraphicPipeline();
 		std::string why;

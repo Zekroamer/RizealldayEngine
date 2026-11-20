@@ -172,7 +172,8 @@ uint32_t NodeGraph::AddNode(const std::string& type, float x, float y, const Nod
 	node.y = y;
 	for (const PinDef& pin : def->inputs) node.values[pin.name] = pin.defaultValue;
 	for (const ParamDef& param : def->params) {
-		if (param.kind == ParamKind::Texture || param.kind == ParamKind::Parameter || param.kind == ParamKind::File || param.kind == ParamKind::Code) {
+		if (param.kind == ParamKind::Texture || param.kind == ParamKind::Parameter || param.kind == ParamKind::File || param.kind == ParamKind::Code ||
+			param.kind == ParamKind::Text) {
 			node.texts[param.name] = param.defaultText;
 		} else if (param.kind == ParamKind::Curve) {
 			// defaultValue.x at the start, .y at the end
@@ -436,6 +437,46 @@ std::vector<GraphError> GraphErrorsFromCompiler(const std::string& compilerText)
 		std::string message = line.substr(mark + 9);
 		if (!message.empty() && message.back() == '\r') message.pop_back();
 		errors.push_back({ id, std::format("Line {}: {}", row, message) });
+	}
+	return errors;
+}
+
+std::vector<std::string> GraphShaderFiles(const NodeGraph& graph)
+{
+	std::vector<std::string> files;
+	for (const GraphNode& node : graph.nodes) {
+		if (node.type != "Shader Function") continue;
+		const auto file = node.texts.find("File");
+		if (file == node.texts.end() || file->second.empty()) continue;
+		if (std::find(files.begin(), files.end(), file->second) == files.end()) files.push_back(file->second);
+	}
+	return files;
+}
+
+std::string FormatGraphPreamble(const std::vector<std::pair<std::string, std::string>>& files)
+{
+	if (files.empty()) return {};
+	std::string preamble;
+	for (const auto& [path, text] : files) preamble += "#line 1 \"" + path + "\"\n" + text + "\n";
+	return preamble + "#line 1 \"graph\"\n" + kGraphPreambleEnd;
+}
+
+std::vector<ShaderFileError> ParseShaderFileErrors(const std::string& compilerText, const std::string& file)
+{
+	std::vector<ShaderFileError> errors;
+	const std::string prefix = file + ":";
+	std::istringstream lines(compilerText);
+	for (std::string line; std::getline(lines, line);) {
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		const size_t at = line.find(prefix);
+		const size_t mark = line.find(": error: ");
+		if (at == std::string::npos || mark == std::string::npos || at > mark) continue;
+		size_t i = at + prefix.size();
+		int row = 0;
+		const size_t begin = i;
+		while (i < line.size() && std::isdigit(static_cast<unsigned char>(line[i]))) row = row * 10 + (line[i++] - '0');
+		if (i == begin) continue;
+		errors.push_back({ row, line.substr(mark + 9) });
 	}
 	return errors;
 }

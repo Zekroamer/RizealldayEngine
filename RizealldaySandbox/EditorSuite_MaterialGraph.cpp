@@ -1197,6 +1197,17 @@ void EditorSuite::DrawGraphDetailsPane()
 				}
 				break;
 			}
+			case ParamKind::Text: {
+				std::string& text = node->texts[param.name];
+				char buffer[128] = {};
+				strncpy_s(buffer, text.c_str(), _TRUNCATE);
+				if (ImGui::InputText(label, buffer, sizeof(buffer))) {
+					text = buffer;
+					edited = true;
+				}
+				if (ImGui::IsItemDeactivatedAfterEdit()) finished = true;
+				break;
+			}
 			case ParamKind::Code: {
 				// HLSL typed here: saved (and recompiled) once typing stops, like every other value
 				std::string& text = node->texts[param.name];
@@ -1268,6 +1279,23 @@ void EditorSuite::DrawGraphDetailsPane()
 				if (!pin.tooltip.empty()) ImGui::SetItemTooltip("%s", Tr(pin.tooltip.c_str()));
 			}
 			ImGui::PopID();
+		}
+		if (node->type == "Shader Function") {
+			// The file: open it in the code tab, or start one from a template with this node's function
+			const std::string file = node->texts["File"];
+			ImGui::BeginDisabled(file.empty());
+			if (ImGui::Button(TrId("Edit Shader File"))) OpenShaderFile(file);
+			ImGui::EndDisabled();
+			ImGui::SameLine();
+			if (ImGui::Button(TrId("New Shader File"))) {
+				const std::string function = node->texts["Function"];
+				if (const std::string path = CreateShaderFile(function.empty() ? std::string("Effect") : function, function); !path.empty()) {
+					SetMaterialTexture(*node, "File", path); // also keeps its GUID
+					edited = finished = true;
+					OpenShaderFile(path);
+				}
+			}
+			ImGui::SetItemTooltip("%s", Tr("Makes Assets/Shaders/<function>.hlsl with this function and opens it"));
 		}
 		if (finished) m.Commit();
 		else if (edited) materialValueEditing_ = true;

@@ -483,6 +483,8 @@ void EditorSuite::Initialize(
 				}
 				else if (window == "profiler") showProfiler_ = true;
 				else if (window == "open-project") showOpenProjectModal_ = true;
+				// `--open-shader Assets/Shaders/x.hlsl`: the Studio's code tab on that file
+				if (const std::string shader = argValue("--open-shader "); !shader.empty()) OpenShaderFile(shader);
 #endif
 				// `--play`: enter Play mode right away (automated visual checks of gameplay / game UI)
 				if (cmdLine.find("--play") != std::string::npos) {
