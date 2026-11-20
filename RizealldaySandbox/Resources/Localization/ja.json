@@ -1464,5 +1464,20 @@
 	"Starts over instead of ending": "終わらずに最初から繰り返します",
 	"Play On Start": "開始時に再生",
 	"This is the effect itself: its timing is on the left. Pick a layer to edit how it looks and its graphs:": "これはエフェクト本体です。タイミングは左側にあります。見た目やグラフを編集するレイヤーを選んでください：",
-	"Removes the effect's instance once it ended (not while it loops)": "終わったらエフェクトのインスタンスを片付けます（ループ中は除く）"
+	"Removes the effect's instance once it ended (not while it loops)": "終わったらエフェクトのインスタンスを片付けます（ループ中は除く）",
+	"Show the nodes under this one": "このノードの下を表示",
+	"Hide the nodes under this one": "このノードの下を隠す",
+	"The effect itself: its timing and loop": "エフェクト本体：タイミングとループ",
+	"Click to edit this node. Double-click to rename, drag onto another node to move it under that one, right-click for more.": "クリックでこのノードを編集。ダブルクリックで名前を変更、別のノードへドラッグでその下へ移動、右クリックでその他の操作。",
+	"A new node under the selected one (or under the effect's root). Right-click a node for Add Child.": "選択中のノード（またはエフェクトのルート）の下に新しいノードを追加します。ノードを右クリックすると「子を追加」もあります。",
+	"Add Child": "子を追加",
+	"Move to Effect Root": "エフェクトのルートへ移動",
+	"Add Node": "ノードを追加",
+	"Ribbon": "リボン",
+	"Model": "モデル",
+	"GPU particles: sparks, smoke, dust, magic. Pick their shape under Sprite.": "GPUパーティクル：火花、煙、ほこり、魔法。形は「スプライト」で選びます。",
+	"A ribbon behind a moving node. Pick a Preview Motion to see it in Edit mode.": "動くノードの後ろに伸びるリボン。編集モードで見るにはプレビューの動きを選びます。",
+	"A 3D shape shown only during the node (a tornado funnel, a shockwave ring): pick its model and mesh graph.": "ノードの間だけ表示される3D形状（竜巻、衝撃波の輪など）。モデルとメッシュグラフを選びます。",
+	"A mark projected on the ground during the node (a scorch, a magic circle) that can fade out.": "ノードの間、地面に投影される跡（焦げ跡、魔法陣など）。フェードアウトできます。",
+	"Draws nothing: a point that moves, turns and scales the nodes under it.": "何も描きません。下のノードを動かし、回し、拡大縮小する点です。"
 }

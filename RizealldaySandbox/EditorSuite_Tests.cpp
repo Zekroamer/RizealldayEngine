@@ -34,6 +34,7 @@
 #include "VatBounds.h"
 #include "StudioLayout.h"
 #include "StudioGraphs.h"
+#include "EffectTree.h"
 #include "base/DXCManager.h"
 #include <random>
 #include <set>
@@ -9386,6 +9387,41 @@ TEST_CASE(Effects, EffectPlayerCanDespawnItsInstanceWhenDone)
 	s.ProcessPendingDeletes();
 }
 
+TEST_CASE(EffectTree, RowsFollowTheTreeDepthFirstAndSkipFoldedChildren)
+{
+	// root(1) -> Fire(2) -> Sparks(4), Smoke(3); an object outside the effect (9) never shows
+	const std::vector<EffectTreeNode> nodes = {
+		{ 1, { 2, 3 } }, { 2, { 4 } }, { 3, {} }, { 4, {} }, { 9, {} } };
+	std::vector<EffectTreeRow> rows = BuildEffectTreeRows(nodes, 1, {});
+	REQUIRE(rows.size() == 4);
+	CHECK(rows[0].id == 1); CHECK(rows[0].depth == 0); CHECK(rows[0].hasChildren);
+	CHECK(rows[1].id == 2); CHECK(rows[1].depth == 1); CHECK(rows[1].hasChildren);
+	CHECK(rows[2].id == 4); CHECK(rows[2].depth == 2); CHECK(!rows[2].hasChildren);
+	CHECK(rows[3].id == 3); CHECK(rows[3].depth == 1);
+	rows = BuildEffectTreeRows(nodes, 1, { 2 }); // Fire folded: Sparks hidden, Fire still has children
+	REQUIRE(rows.size() == 3);
+	CHECK(rows[1].id == 2); CHECK(rows[1].hasChildren);
+	CHECK(rows[2].id == 3);
+	CHECK(BuildEffectTreeRows(nodes, 7, {}).empty()); // no such root
+	// A broken file with a cycle must not loop forever
+	const std::vector<EffectTreeNode> cycle = { { 1, { 2 } }, { 2, { 1 } } };
+	CHECK(BuildEffectTreeRows(cycle, 1, {}).size() == 2);
+}
+
+TEST_CASE(EffectTree, ReparentOnlyInsideTheEffectAndNeverUnderItself)
+{
+	const std::vector<EffectTreeNode> nodes = {
+		{ 1, { 2, 3 } }, { 2, { 4 } }, { 3, {} }, { 4, {} }, { 9, {} } };
+	CHECK(CanReparentEffectNode(nodes, 1, 3, 2));  // Smoke under Fire
+	CHECK(CanReparentEffectNode(nodes, 1, 4, 1));  // Sparks up to the root
+	CHECK(!CanReparentEffectNode(nodes, 1, 1, 2)); // the root stays the root
+	CHECK(!CanReparentEffectNode(nodes, 1, 2, 2)); // not under itself
+	CHECK(!CanReparentEffectNode(nodes, 1, 2, 4)); // not under its own child
+	CHECK(!CanReparentEffectNode(nodes, 1, 3, 9)); // not out of the effect
+	CHECK(!CanReparentEffectNode(nodes, 1, 9, 2)); // nor an outside object in
+	CHECK(!CanReparentEffectNode(nodes, 1, 4, 2)); // already there: nothing to do
+}
+
 TEST_CASE(Studio, LayoutFoldsSidesOnlyWhenTheGraphGetsTooNarrow)
 {
 	StudioLayout user; // the user's sizes: layers 320, details + preview 300
@@ -9629,7 +9665,10 @@ TEST_CASE(Effects, LayerListBuildsAnEffectFromBlank)
 	const uint32_t trail = s.AddEffectLayer(root, EditorSuite::EffectLayerKind::Trail);
 	REQUIRE(trail != 0);
 	CHECK(s.FindGameObjectById(trail, false)->components.Has(kTrailComponent));
-	CHECK(s.AddEffectLayer(second, EditorSuite::EffectLayerKind::Particles) == 0);
+	const uint32_t outside = s.CreateGameObject("Outside", GameObjectType::Empty).id;
+	CHECK(s.AddEffectLayer(outside, EditorSuite::EffectLayerKind::Particles) == 0); // only inside an effect
+	s.QueueDeleteGameObjectById(outside);
+	s.ProcessPendingDeletes();
 
 	// Duplicate: next to the original, at the same place, with its own emitter; the root itself is not a layer copy
 	s.FindGameObjectById(second, false)->translation = { 0.5f, 0.25f, 0.0f };
@@ -9672,6 +9711,43 @@ TEST_CASE(Effects, LayerListBuildsAnEffectFromBlank)
 	s.QueueDeleteGameObjectById(root);
 	s.ProcessPendingDeletes();
 	CHECK(s.FindGameObjectById(first, false) == nullptr);
+}
+
+TEST_CASE(Effects, NodeTreeAddsReparentsAndRenamesWithUndo)
+{
+	const uint32_t root = s.CreateEffectFromTemplate("Blank", { 0.0f, 0.0f, 0.0f });
+	REQUIRE(root != 0);
+	const uint32_t sprite = ChildNamed(s, root, "Particles");
+	REQUIRE(sprite != 0);
+
+	// Add: an Empty node, and a node below another node (children follow their parent)
+	const uint32_t empty = s.AddEffectLayer(root, EditorSuite::EffectLayerKind::Empty);
+	REQUIRE(empty != 0);
+	const GameObject* e = s.FindGameObjectById(empty, false);
+	CHECK(e->name == "Empty");
+	CHECK(!e->components.Has(kGpuParticlesComponent) && !e->components.Has(kTrailComponent));
+	const uint32_t ribbon = s.AddEffectLayer(empty, EditorSuite::EffectLayerKind::Trail);
+	REQUIRE(ribbon != 0);
+	CHECK(s.FindGameObjectById(ribbon, false)->parentId == static_cast<int>(empty));
+	CHECK(s.EffectRootOf(ribbon) == root);
+
+	// Reparent: the sprite under the Empty node; refused for the root and under its own child
+	CHECK(!s.ReparentEffectNode(root, empty));
+	CHECK(!s.ReparentEffectNode(empty, ribbon));
+	REQUIRE(s.ReparentEffectNode(sprite, empty));
+	CHECK(s.FindGameObjectById(sprite, false)->parentId == static_cast<int>(empty));
+	s.Undo();
+	CHECK(s.FindGameObjectById(sprite, false)->parentId == static_cast<int>(root));
+
+	// Rename: one undo step; an empty name is refused
+	CHECK(!s.RenameEffectNode(sprite, ""));
+	REQUIRE(s.RenameEffectNode(sprite, "Sparks"));
+	CHECK(s.FindGameObjectById(sprite, false)->name == "Sparks");
+	s.Undo();
+	CHECK(s.FindGameObjectById(sprite, false)->name == "Particles");
+
+	s.QueueDeleteGameObjectById(root);
+	s.ProcessPendingDeletes();
 }
 
 TEST_CASE(Vfx, PooledEmittersKeepTheirBuffer)

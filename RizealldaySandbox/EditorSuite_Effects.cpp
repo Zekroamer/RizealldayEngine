@@ -1,5 +1,6 @@
 ﻿#include "EditorSuiteInternal.h"
 #include "CurveKeyEditor.h"
+#include "EffectTree.h"
 
 // Layered effects (Effect Editor plan, Fase C): an effect is a prefab whose root has an "Effect Timing" component.
 // Every object of the root's hierarchy with GPU Particles or a Trail is a layer. A layer uses its own Effect Timing
@@ -546,14 +547,13 @@ Vector3 EditorSuite::NewEffectPosition() const
 	return editorCamera_.translation + forward * kDistance;
 }
 
-uint32_t EditorSuite::AddEffectLayer(uint32_t rootId, EffectLayerKind kind)
+uint32_t EditorSuite::AddEffectLayer(uint32_t parentId, EffectLayerKind kind)
 {
-	GameObject* root = FindGameObjectById(rootId, false);
-	if (!root || EffectRootOf(rootId) != rootId) return 0;
-	const char* const kBaseNames[] = { "Particles", "Trail", "Mesh", "Decal" };
+	if (!FindGameObjectById(parentId, false) || EffectRootOf(parentId) == 0) return 0;
+	const char* const kBaseNames[] = { "Particles", "Trail", "Mesh", "Decal", "Empty" };
 	const std::string base = kBaseNames[static_cast<int>(kind)];
 	const auto taken = [&](const std::string& name) {
-		for (uint32_t child : FindGameObjectById(rootId, false)->childrenIds) {
+		for (uint32_t child : FindGameObjectById(parentId, false)->childrenIds) {
 			if (const GameObject* c = FindGameObjectById(child, false); c && c->name == name) return true;
 		}
 		return false;
@@ -562,7 +562,7 @@ uint32_t EditorSuite::AddEffectLayer(uint32_t rootId, EffectLayerKind kind)
 	for (int n = 2; taken(name); ++n) name = std::format("{} {}", base, n);
 
 	const uint32_t id = kind == EffectLayerKind::Mesh ? CreateCube(name).id : CreateGameObject(name, GameObjectType::Empty).id;
-	ReparentGameObject(id, static_cast<int>(rootId), false);
+	ReparentGameObject(id, static_cast<int>(parentId), false);
 	GameObject* layer = FindGameObjectById(id, false);
 	if (!layer) return 0;
 	layer->translation = { 0.0f, 0.0f, 0.0f };
@@ -576,6 +576,8 @@ uint32_t EditorSuite::AddEffectLayer(uint32_t rootId, EffectLayerKind kind)
 	case EffectLayerKind::Decal: // a mark on the ground that fades out
 		AddComponentByName(*layer, kDecalComponent);
 		AddComponentByName(*layer, kEffectCurvesComponent);
+		break;
+	case EffectLayerKind::Empty: // a transform only: its children move, turn and scale with it
 		break;
 	}
 	layer = FindGameObjectById(id, false);
@@ -600,6 +602,30 @@ uint32_t EditorSuite::DuplicateEffectLayer(uint32_t layerId)
 		PushUndoSnapshot(); // merges with the duplicate's own step
 	}
 	return copies.front();
+}
+
+bool EditorSuite::ReparentEffectNode(uint32_t nodeId, uint32_t newParentId)
+{
+	const uint32_t root = FindGameObjectById(nodeId, false) ? EffectRootOf(nodeId) : 0;
+	if (root == 0) return false;
+	std::vector<EffectTreeNode> nodes;
+	nodes.reserve(gameObjects_.size());
+	for (const GameObject& obj : gameObjects_) nodes.push_back({ obj.id, obj.childrenIds });
+	if (!CanReparentEffectNode(nodes, root, nodeId, newParentId)) return false;
+	undoMergeAllowed_ = false; // a drop is its own step
+	return ReparentGameObject(nodeId, static_cast<int>(newParentId), true);
+}
+
+bool EditorSuite::RenameEffectNode(uint32_t nodeId, const std::string& name)
+{
+	GameObject* node = FindGameObjectById(nodeId, false);
+	if (!node || name.empty() || EffectRootOf(nodeId) == 0) return false;
+	if (node->name == name) return true;
+	node->name = name;
+	isSceneDirty_ = true;
+	undoMergeAllowed_ = false;
+	PushUndoSnapshot();
+	return true;
 }
 
 bool EditorSuite::DeleteEffectLayer(uint32_t layerId)
@@ -763,77 +789,199 @@ void EditorSuite::DrawEffectLayersPane()
 		const float head = x0 + width * std::clamp(rootTiming->time / timeline, 0.0f, 1.0f);
 		draw->AddTriangleFilled(ImVec2(head - 5.0f, at.y), ImVec2(head + 5.0f, at.y), ImVec2(head, at.y + 8.0f), IM_COL32(255, 255, 255, 230));
 	}
+	// Node Tree: every object of the effect, indented under its parent; lanes for the ones with a time window
+	std::vector<EffectTreeNode> treeNodes;
+	treeNodes.reserve(gameObjects_.size());
+	for (const GameObject& obj : gameObjects_) treeNodes.push_back({ obj.id, obj.childrenIds });
+	const std::vector<EffectTreeRow> rows = BuildEffectTreeRows(treeNodes, rootId, effectTreeFolded_);
+	const auto laneOf = [&](uint32_t id) -> const Lane* {
+		const auto it = std::find_if(lanes.begin(), lanes.end(), [&](const Lane& l) { return l.id == id; });
+		return it != lanes.end() ? &*it : nullptr;
+	};
+	// What a node draws (Effekseer's render types), shown as a coloured letter before its name
+	struct NodeKind { const char* name; ImU32 color; };
+	const auto kindOf = [](const GameObject& obj) -> NodeKind {
+		if (obj.components.Has(kGpuParticlesComponent)) return { "Sprite", IM_COL32(255, 170, 60, 255) };
+		if (obj.components.Has(kTrailComponent)) return { "Ribbon", IM_COL32(120, 200, 255, 255) };
+		if (obj.components.Has(kMeshMaterialComponent) || obj.hasMesh) return { "Model", IM_COL32(150, 230, 130, 255) };
+		if (obj.components.Has(kDecalComponent)) return { "Decal", IM_COL32(220, 150, 230, 255) };
+		return { "Empty", IM_COL32(150, 150, 160, 255) };
+	};
+	constexpr const char* kNodePayload = "RIZE_FX_NODE";
 	uint32_t moveId = 0;
 	int moveDirection = 0;
 	uint32_t deleteId = 0;
 	uint32_t duplicateId = 0;
-	for (const Lane& lane : lanes) {
+	uint32_t reparentId = 0, reparentTo = 0;
+	uint32_t addParent = 0;
+	EffectLayerKind addKind = EffectLayerKind::Particles;
+	const auto addMenu = [&](uint32_t parent) { // the render types a new node can have
+		struct Entry { const char* label; EffectLayerKind kind; const char* tip; };
+		static constexpr Entry kEntries[] = {
+			{ "Sprite", EffectLayerKind::Particles, "GPU particles: sparks, smoke, dust, magic. Pick their shape under Sprite." },
+			{ "Ribbon", EffectLayerKind::Trail, "A ribbon behind a moving node. Pick a Preview Motion to see it in Edit mode." },
+			{ "Model", EffectLayerKind::Mesh, "A 3D shape shown only during the node (a tornado funnel, a shockwave ring): pick its model and mesh graph." },
+			{ "Decal", EffectLayerKind::Decal, "A mark projected on the ground during the node (a scorch, a magic circle) that can fade out." },
+			{ "Empty", EffectLayerKind::Empty, "Draws nothing: a point that moves, turns and scales the nodes under it." } };
+		for (const Entry& entry : kEntries) {
+			if (ImGui::MenuItem(TrId(entry.label))) {
+				addParent = parent;
+				addKind = entry.kind;
+			}
+			ImGui::SetItemTooltip("%s", Tr(entry.tip));
+		}
+	};
+	const float soloWidth = ImGui::CalcTextSize(Tr("Solo")).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+	for (const EffectTreeRow& row : rows) {
+		const GameObject* node = FindGameObjectById(row.id, false);
+		if (!node) continue;
+		const Lane* lane = laneOf(row.id);
+		const bool isRoot = row.id == rootId; // the root is the effect itself: it stays
 		const ImVec2 at = ImGui::GetCursorScreenPos();
-		const bool isSelected = layerId == lane.id;
-		const bool silenced = EffectLayerSilenced(lane.id);
-		ImGui::PushID(static_cast<int>(lane.id));
-		bool visible = effectMutedLayers_.count(lane.id) == 0;
-		if (ImGui::Checkbox("##Visible", &visible)) SetEffectLayerMuted(lane.id, !visible);
-		ImGui::SetItemTooltip("%s", Tr("Show this layer in the preview. Only the preview: the saved effect does not change."));
-		ImGui::SameLine(0.0f, 2.0f);
-		const bool solo = effectSoloLayer_ == lane.id;
-		if (solo) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.55f, 0.15f, 1.0f));
-		if (ImGui::Button(TrId("Solo"), ImVec2(0.0f, laneHeight))) SetEffectLayerSolo(solo ? 0 : lane.id);
-		if (solo) ImGui::PopStyleColor();
-		ImGui::SetItemTooltip("%s", Tr("Preview only this layer. Click again to show every layer."));
+		const bool isSelected = layerId == row.id;
+		const bool silenced = lane && EffectLayerSilenced(row.id);
+		ImGui::PushID(static_cast<int>(row.id));
+		// Preview-only show / solo, for nodes that draw something
+		if (lane) {
+			bool visible = effectMutedLayers_.count(row.id) == 0;
+			if (ImGui::Checkbox("##Visible", &visible)) SetEffectLayerMuted(row.id, !visible);
+			ImGui::SetItemTooltip("%s", Tr("Show this layer in the preview. Only the preview: the saved effect does not change."));
+			ImGui::SameLine(0.0f, 2.0f);
+			const bool solo = effectSoloLayer_ == row.id;
+			if (solo) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.55f, 0.15f, 1.0f));
+			if (ImGui::Button(TrId("Solo"), ImVec2(soloWidth, laneHeight))) SetEffectLayerSolo(solo ? 0 : row.id);
+			if (solo) ImGui::PopStyleColor();
+			ImGui::SetItemTooltip("%s", Tr("Preview only this layer. Click again to show every layer."));
+		} else {
+			ImGui::Dummy(ImVec2(ImGui::GetFrameHeight() + 2.0f + soloWidth, laneHeight));
+		}
+		ImGui::SameLine(0.0f, 4.0f + 12.0f * static_cast<float>(row.depth));
+		// Fold arrow
+		if (row.hasChildren) {
+			const bool folded = effectTreeFolded_.count(row.id) > 0;
+			if (ImGui::ArrowButton("##Fold", folded ? ImGuiDir_Right : ImGuiDir_Down)) {
+				if (folded) effectTreeFolded_.erase(row.id);
+				else effectTreeFolded_.insert(row.id);
+			}
+			ImGui::SetItemTooltip("%s", folded ? Tr("Show the nodes under this one") : Tr("Hide the nodes under this one"));
+		} else {
+			ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), laneHeight));
+		}
+		ImGui::SameLine(0.0f, 4.0f);
+		// Render type: a coloured letter, the name in its tooltip
+		const NodeKind kind = kindOf(*node);
+		const char letter[2] = { isRoot ? '*' : kind.name[0], '\0' };
+		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kind.color));
+		ImGui::TextUnformatted(letter);
+		ImGui::PopStyleColor();
+		ImGui::SetItemTooltip("%s", isRoot ? Tr("The effect itself: its timing and loop") : Tr(kind.name));
 		ImGui::SameLine(0.0f, 4.0f);
 		const float nameRoom = (std::max)(nameWidth - (ImGui::GetCursorScreenPos().x - at.x) - 6.0f, 20.0f);
-		if (silenced) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-		if (ImGui::Selectable(lane.name.c_str(), isSelected, 0, ImVec2(nameRoom, laneHeight))) {
-			selectedObjectIndex_ = FindGameObjectIndexById(lane.id);
-			extraSelection_.clear();
+		if (effectRenamingNode_ == row.id) {
+			// Typing a new name: Enter or clicking elsewhere keeps it, Esc drops it
+			ImGui::SetNextItemWidth(nameRoom);
+			if (effectRenameFocus_) {
+				ImGui::SetKeyboardFocusHere();
+				effectRenameFocus_ = false;
+			}
+			const bool done = ImGui::InputText("##Rename", effectRenameBuffer_, sizeof(effectRenameBuffer_), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+			if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+				effectRenamingNode_ = 0;
+			} else if (done || ImGui::IsItemDeactivated()) {
+				RenameEffectNode(row.id, effectRenameBuffer_);
+				effectRenamingNode_ = 0;
+			}
+		} else {
+			if (silenced) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+			if (ImGui::Selectable(node->name.c_str(), isSelected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(nameRoom, laneHeight))) {
+				selectedObjectIndex_ = FindGameObjectIndexById(row.id);
+				extraSelection_.clear();
+				if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+					effectRenamingNode_ = row.id;
+					effectRenameFocus_ = true;
+					strncpy_s(effectRenameBuffer_, node->name.c_str(), _TRUNCATE);
+				}
+			}
+			if (silenced) ImGui::PopStyleColor();
+			ImGui::SetItemTooltip("%s", Tr("Click to edit this node. Double-click to rename, drag onto another node to move it under that one, right-click for more."));
+			// Drag onto another node: becomes its child (the root cannot move)
+			if (!isRoot && ImGui::BeginDragDropSource()) {
+				const uint32_t id = row.id;
+				ImGui::SetDragDropPayload(kNodePayload, &id, sizeof(id));
+				ImGui::TextUnformatted(node->name.c_str());
+				ImGui::EndDragDropSource();
+			}
+			if (ImGui::BeginDragDropTarget()) {
+				if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kNodePayload)) {
+					reparentId = *static_cast<const uint32_t*>(payload->Data);
+					reparentTo = row.id;
+				}
+				ImGui::EndDragDropTarget();
+			}
 		}
-		if (silenced) ImGui::PopStyleColor();
-		ImGui::SetItemTooltip("%s", Tr("Click to edit this layer below. Right-click for Duplicate, Move and Delete."));
 		if (ImGui::BeginPopupContextItem("##LayerMenu")) {
-			const bool isRoot = lane.id == rootId; // the root is the effect itself: it stays
-			if (ImGui::MenuItem(TrId("Duplicate"), nullptr, false, !isRoot)) duplicateId = lane.id;
-			if (ImGui::MenuItem(TrId("Move Up"), nullptr, false, !isRoot)) { moveId = lane.id; moveDirection = -1; }
-			if (ImGui::MenuItem(TrId("Move Down"), nullptr, false, !isRoot)) { moveId = lane.id; moveDirection = 1; }
+			if (ImGui::BeginMenu(TrId("Add Child"))) {
+				addMenu(row.id);
+				ImGui::EndMenu();
+			}
+			if (ImGui::MenuItem(TrId("Rename"))) {
+				effectRenamingNode_ = row.id;
+				effectRenameFocus_ = true;
+				strncpy_s(effectRenameBuffer_, node->name.c_str(), _TRUNCATE);
+			}
+			if (ImGui::MenuItem(TrId("Duplicate"), nullptr, false, !isRoot)) duplicateId = row.id;
+			if (ImGui::MenuItem(TrId("Move Up"), nullptr, false, !isRoot)) {
+				moveId = row.id;
+				moveDirection = -1;
+			}
+			if (ImGui::MenuItem(TrId("Move Down"), nullptr, false, !isRoot)) {
+				moveId = row.id;
+				moveDirection = 1;
+			}
+			if (ImGui::MenuItem(TrId("Move to Effect Root"), nullptr, false, !isRoot && node->parentId != static_cast<int>(rootId))) {
+				reparentId = row.id;
+				reparentTo = rootId;
+			}
 			ImGui::Separator();
-			if (ImGui::MenuItem(TrId("Delete"), nullptr, false, !isRoot)) deleteId = lane.id;
+			if (ImGui::MenuItem(TrId("Delete"), nullptr, false, !isRoot)) deleteId = row.id;
 			ImGui::EndPopup();
 		}
 		ImGui::PopID();
 		const float x0 = at.x + nameWidth;
-		const auto x = [&](float seconds) { return x0 + width * std::clamp(seconds / timeline, 0.0f, 1.0f); };
 		draw->AddRectFilled(ImVec2(x0, at.y + 2.0f), ImVec2(x0 + width, at.y + laneHeight - 2.0f), IM_COL32(40, 40, 46, 255));
+		if (!lane) continue; // an Empty node: no time window of its own
+		const auto x = [&](float seconds) { return x0 + width * std::clamp(seconds / timeline, 0.0f, 1.0f); };
 		if (!silenced) {
-			draw->AddRectFilled(ImVec2(x(lane.end), at.y + 6.0f), ImVec2(x(lane.end + lane.tail), at.y + laneHeight - 6.0f), IM_COL32(255, 150, 40, 70));
+			draw->AddRectFilled(ImVec2(x(lane->end), at.y + 6.0f), ImVec2(x(lane->end + lane->tail), at.y + laneHeight - 6.0f), IM_COL32(255, 150, 40, 70));
 		}
-		draw->AddRectFilled(ImVec2(x(lane.start), at.y + 3.0f), ImVec2((std::max)(x(lane.end), x(lane.start) + 2.0f), at.y + laneHeight - 3.0f),
-			silenced ? IM_COL32(90, 90, 96, 200) : (lane.emitting ? IM_COL32(255, 170, 60, 255) : IM_COL32(200, 120, 40, 170)));
+		draw->AddRectFilled(ImVec2(x(lane->start), at.y + 3.0f), ImVec2((std::max)(x(lane->end), x(lane->start) + 2.0f), at.y + laneHeight - 3.0f),
+			silenced ? IM_COL32(90, 90, 96, 200) : (lane->emitting ? IM_COL32(255, 170, 60, 255) : IM_COL32(200, 120, 40, 170)));
 		const float cursor = x(rootTiming->time);
 		draw->AddLine(ImVec2(cursor, at.y), ImVec2(cursor, at.y + laneHeight), IM_COL32(255, 255, 255, 220), 1.5f);
 
 		// Drag the bar to move the layer, its edges to change when it starts and stops
-		if (lane.id != rootId) {
+		if (!isRoot) {
 			const ImVec2 next = ImGui::GetCursorScreenPos();
-			const float left = x(lane.start), right = (std::max)(x(lane.end), left + 6.0f);
+			const float left = x(lane->start), right = (std::max)(x(lane->end), left + 6.0f);
 			ImGui::SetCursorScreenPos(ImVec2(left - 4.0f, at.y));
-			ImGui::PushID(static_cast<int>(lane.id));
+			ImGui::PushID(static_cast<int>(row.id));
 			ImGui::InvisibleButton("##LaneBar", ImVec2(right - left + 8.0f, laneHeight));
 			const bool hovered = ImGui::IsItemHovered();
 			const float mouseX = ImGui::GetIO().MousePos.x;
 			const EffectLaneGrab grab = mouseX < left + 5.0f ? EffectLaneGrab::Start : (mouseX > right - 5.0f ? EffectLaneGrab::End : EffectLaneGrab::Body);
 			if (hovered || ImGui::IsItemActive()) {
-				const EffectLaneGrab shown = ImGui::IsItemActive() && effectLaneDrag_.layerId == lane.id ? effectLaneDrag_.grab : grab;
+				const EffectLaneGrab shown = ImGui::IsItemActive() && effectLaneDrag_.layerId == row.id ? effectLaneDrag_.grab : grab;
 				ImGui::SetMouseCursor(shown == EffectLaneGrab::Body ? ImGuiMouseCursor_ResizeAll : ImGuiMouseCursor_ResizeEW);
 			}
 			if (ImGui::IsItemActivated()) {
-				effectLaneDrag_ = { lane.id, grab, { lane.start, lane.duration }, lane.end - lane.start, timeline / width };
+				effectLaneDrag_ = { row.id, grab, { lane->start, lane->duration }, lane->end - lane->start, timeline / width };
 			}
-			if (ImGui::IsItemActive() && effectLaneDrag_.layerId == lane.id) {
-				GameObject* layerObj = FindGameObjectById(lane.id, false);
+			if (ImGui::IsItemActive() && effectLaneDrag_.layerId == row.id) {
+				GameObject* layerObj = FindGameObjectById(row.id, false);
 				// A layer that follows the root's timing gets its own the first time it is dragged
 				if (layerObj && !layerObj->components.Has(kEffectTimingComponent)) {
 					AddComponentByName(*layerObj, kEffectTimingComponent);
-					layerObj = FindGameObjectById(lane.id, false);
+					layerObj = FindGameObjectById(row.id, false);
 				}
 				auto* own = layerObj ? layerObj->components.Get<EffectTimingComponent>(kEffectTimingComponent) : nullptr;
 				if (own) {
@@ -846,7 +994,7 @@ void EditorSuite::DrawEffectLayersPane()
 					}
 				}
 			}
-			if (ImGui::IsItemDeactivated() && effectLaneDrag_.layerId == lane.id) {
+			if (ImGui::IsItemDeactivated() && effectLaneDrag_.layerId == row.id) {
 				effectLaneDrag_ = {};
 				PushUndoSnapshot();
 			}
@@ -855,21 +1003,19 @@ void EditorSuite::DrawEffectLayersPane()
 			ImGui::SetCursorScreenPos(next);
 		}
 	}
-	if (lanes.empty()) ImGui::TextDisabled("%s", Tr("No layers yet: add one below."));
-	if (ImGui::Button(TrId("Add Layer"))) ImGui::OpenPopup("##AddLayer");
-	ImGui::SetItemTooltip("%s", Tr("A new child of the effect that emits particles or draws a trail"));
+	if (rows.size() <= 1) ImGui::TextDisabled("%s", Tr("No layers yet: add one below."));
+	if (ImGui::Button(TrId("Add Node"))) ImGui::OpenPopup("##AddLayer");
+	ImGui::SetItemTooltip("%s", Tr("A new node under the selected one (or under the effect's root). Right-click a node for Add Child."));
 	if (ImGui::BeginPopup("##AddLayer")) {
-		if (ImGui::MenuItem(TrId("Particles"))) AddEffectLayer(rootId, EffectLayerKind::Particles);
-		ImGui::SetItemTooltip("%s", Tr("GPU Particles: sparks, smoke, dust, magic. Pick their shape under Sprite."));
-		if (ImGui::MenuItem(TrId("Trail"))) AddEffectLayer(rootId, EffectLayerKind::Trail);
-		ImGui::SetItemTooltip("%s", Tr("A ribbon behind a moving object. Pick a Preview Motion to see it in Edit mode."));
-		if (ImGui::MenuItem(TrId("Mesh"))) AddEffectLayer(rootId, EffectLayerKind::Mesh);
-		ImGui::SetItemTooltip("%s", Tr("A 3D shape shown only during the layer (a tornado funnel, a shockwave ring): pick its model and mesh graph."));
-		if (ImGui::MenuItem(TrId("Decal"))) AddEffectLayer(rootId, EffectLayerKind::Decal);
-		ImGui::SetItemTooltip("%s", Tr("A mark projected on the ground during the layer (a scorch, a magic circle) that can fade out."));
+		addMenu(layerId != 0 && EffectRootOf(layerId) == rootId ? layerId : rootId);
 		ImGui::EndPopup();
 	}
-	// After the loop: these change the object list the lanes were read from
+	// After the loop: these change the object list the rows were read from
+	if (addParent != 0) {
+		effectTreeFolded_.erase(addParent); // show the new node
+		AddEffectLayer(addParent, addKind);
+	}
+	if (reparentId != 0) ReparentEffectNode(reparentId, reparentTo);
 	if (duplicateId != 0) DuplicateEffectLayer(duplicateId);
 	if (moveId != 0) MoveGameObjectAmongSiblings(moveId, moveDirection);
 	if (deleteId != 0) DeleteEffectLayer(deleteId);

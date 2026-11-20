@@ -1464,5 +1464,20 @@
 	"Starts over instead of ending": "Mulai lagi dari awal, tidak berhenti",
 	"Play On Start": "Putar Saat Mulai",
 	"This is the effect itself: its timing is on the left. Pick a layer to edit how it looks and its graphs:": "Ini adalah efeknya sendiri: timing-nya ada di kiri. Pilih layer untuk mengedit tampilan dan graph-nya:",
-	"Removes the effect's instance once it ended (not while it loops)": "Menghapus instance efek setelah selesai (tidak saat loop)"
+	"Removes the effect's instance once it ended (not while it loops)": "Menghapus instance efek setelah selesai (tidak saat loop)",
+	"Show the nodes under this one": "Tampilkan node di bawahnya",
+	"Hide the nodes under this one": "Sembunyikan node di bawahnya",
+	"The effect itself: its timing and loop": "Efeknya sendiri: timing dan loop",
+	"Click to edit this node. Double-click to rename, drag onto another node to move it under that one, right-click for more.": "Klik untuk mengedit node ini. Klik dua kali untuk mengganti nama, seret ke node lain untuk memindahkannya ke bawah node itu, klik kanan untuk opsi lain.",
+	"A new node under the selected one (or under the effect's root). Right-click a node for Add Child.": "Node baru di bawah node yang dipilih (atau di bawah root efek). Klik kanan node untuk Tambah Anak.",
+	"Add Child": "Tambah Anak",
+	"Move to Effect Root": "Pindah ke Root Efek",
+	"Add Node": "Tambah Node",
+	"Ribbon": "Ribbon",
+	"Model": "Model",
+	"GPU particles: sparks, smoke, dust, magic. Pick their shape under Sprite.": "Partikel GPU: percikan, asap, debu, sihir. Pilih bentuknya di Sprite.",
+	"A ribbon behind a moving node. Pick a Preview Motion to see it in Edit mode.": "Pita di belakang node yang bergerak. Pilih Preview Motion untuk melihatnya di mode Edit.",
+	"A 3D shape shown only during the node (a tornado funnel, a shockwave ring): pick its model and mesh graph.": "Bentuk 3D yang tampil hanya selama node berjalan (corong tornado, cincin gelombang kejut): pilih model dan mesh graph-nya.",
+	"A mark projected on the ground during the node (a scorch, a magic circle) that can fade out.": "Tanda yang diproyeksikan ke tanah selama node berjalan (bekas hangus, lingkaran sihir) dan bisa memudar.",
+	"Draws nothing: a point that moves, turns and scales the nodes under it.": "Tidak menggambar apa pun: titik yang menggerakkan, memutar, dan menskalakan node di bawahnya."
 }

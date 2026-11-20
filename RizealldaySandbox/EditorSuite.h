@@ -529,14 +529,19 @@ public:
 	using StudioPrefabTexts = std::unordered_map<std::string, StudioPrefabText>;
 	void UpdateStudioPrefabScan();
 	// Effect Editor layer list (selected, undoable). Layers are children of the effect root.
-	enum class EffectLayerKind { Particles, Trail, Mesh, Decal };
+	enum class EffectLayerKind { Particles, Trail, Mesh, Decal, Empty }; // Node Tree: Sprite, Ribbon, Model, Decal, Empty
 	/// Mesh / Decal layers outside their time window are not drawn (an effect evaluated this session)
 	bool EffectLayerHidden(uint32_t objectId) const { return effectHiddenLayers_.count(objectId) > 0; }
 	/// What Effect Curves multiply the layer's scale / decal opacity by now (1 = unchanged)
 	float EffectLayerScale(uint32_t objectId) const { const auto it = effectLayerScale_.find(objectId); return it != effectLayerScale_.end() ? it->second : 1.0f; }
 	float EffectLayerOpacity(uint32_t objectId) const { const auto it = effectLayerOpacity_.find(objectId); return it != effectLayerOpacity_.end() ? it->second : 1.0f; }
-	/// A new child of the effect root with GPU Particles or a Trail; 0 when rootId is not an effect root
-	uint32_t AddEffectLayer(uint32_t rootId, EffectLayerKind kind);
+	/// A new node below parentId (the root or any node of an effect), selected, one undo step; 0 when parentId is not in an effect
+	uint32_t AddEffectLayer(uint32_t parentId, EffectLayerKind kind);
+	/// Node Tree: moves node under newParent inside the same effect (keeps its place in the world), one undo step.
+	/// Refused for the root, outside the effect, or under its own children.
+	bool ReparentEffectNode(uint32_t nodeId, uint32_t newParentId);
+	/// Node Tree: renames a node of an effect, one undo step; an empty name is refused
+	bool RenameEffectNode(uint32_t nodeId, const std::string& name);
 	/// A copy of the layer (and its children) next to it, at the same place; 0 when it is not a layer below a root
 	uint32_t DuplicateEffectLayer(uint32_t layerId);
 	/// Removes one layer (with its children) at the end of the frame; the effect's root becomes the selection, so the
@@ -1876,6 +1881,10 @@ private:
 	float effectPreviewCycles_ = 0.5f;
 	std::unordered_set<uint32_t> effectMutedLayers_; // preview only
 	uint32_t effectSoloLayer_ = 0;                   // preview only, 0 = none
+	std::unordered_set<uint32_t> effectTreeFolded_;  // Node Tree: nodes whose children are hidden (this session)
+	uint32_t effectRenamingNode_ = 0;                // Node Tree: the row typing a new name, 0 = none
+	bool effectRenameFocus_ = false;                 // ... give its text field the keyboard on the next frame
+	char effectRenameBuffer_[128] = {};
 	// Effect Editor preview panel: a camera orbiting the previewed effect (drag = turn, wheel = closer / farther)
 	OrbitView effectPanelView_{ 0.5f, 0.3f, 5.0f };
 	OrbitView materialPreviewView_{}; // the graph window's preview, orbiting its preview emitter

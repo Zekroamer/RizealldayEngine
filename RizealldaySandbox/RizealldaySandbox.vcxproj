@@ -209,6 +209,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClCompile Include="VatBounds.cpp" />
     <ClCompile Include="CurveKeyEditor.cpp" />
     <ClCompile Include="StudioGraphs.cpp" />
+    <ClCompile Include="EffectTree.cpp" />
     <ClCompile Include="EditorSuite_EffectStudio.cpp" />
     <ClCompile Include="Timeline.cpp" />
     <ClCompile Include="AutoSave.cpp" />
@@ -291,6 +292,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClInclude Include="CurveKeyEditor.h" />
     <ClInclude Include="StudioLayout.h" />
     <ClInclude Include="StudioGraphs.h" />
+    <ClInclude Include="EffectTree.h" />
     <ClInclude Include="Timeline.h" />
     <ClInclude Include="AutoSave.h" />
     <ClInclude Include="SceneMerge.h" />
