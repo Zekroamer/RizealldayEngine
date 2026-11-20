@@ -35,7 +35,7 @@ GpuParticleVSOutput main(uint vertexId : SV_VertexID, uint instanceId : SV_Insta
     output.uv = baseCorner * float2(0.5f, -0.5f) + 0.5f;
     // A rotation taken from a parent particle turns the quad on screen
     const float angle = p.rotation * 0.01745329f;
-    const float2 corner = float2(baseCorner.x * cos(angle) - baseCorner.y * sin(angle), baseCorner.x * sin(angle) + baseCorner.y * cos(angle));
+    float2 corner = float2(baseCorner.x * cos(angle) - baseCorner.y * sin(angle), baseCorner.x * sin(angle) + baseCorner.y * cos(angle));
     if (p.age >= p.life)
     {
         output.position = float4(0.0f, 0.0f, 0.0f, 0.0f); // clipped
@@ -65,6 +65,7 @@ GpuParticleVSOutput main(uint vertexId : SV_VertexID, uint instanceId : SV_Insta
         along = gCameraRight * dir.x + gCameraUp * dir.y;
         across = gCameraRight * dir.y - gCameraUp * dir.x;
         stretchLength = 1.0f + sqrt(dot(p.velocity, p.velocity)) * gStretch;
+        corner = baseCorner; // a streak follows its velocity: turning it first would shear it
     }
     const float3 world = p.position + (across * corner.x + along * (corner.y * stretchLength)) * size * 0.5f;
     output.position = mul(float4(world, 1.0f), gViewProjection);

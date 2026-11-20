@@ -108,6 +108,9 @@ void EditorSuite::DrawEffectStudioWindow()
 	studioShowsEffect_ = root && root->components.Has(kEffectTimingComponent);
 	GameObject* layer = studioShowsEffect_ ? FindGameObjectById(selected->id, false) : nullptr;
 	const uint32_t layerId = layer ? layer->id : 0; // the pointers are looked up again after the layer area
+	if (!layer) studioGraphHidden_ = false; // the graph alone is always in front
+	// The open graph is in the middle unless the Viewer tab is in front of it (the graph stays open)
+	const auto graphShown = [this] { return !materialEditorPath_.empty() && !studioGraphHidden_; };
 	if (!studioShowsEffect_ && effectPreviewRoot_ != 0) StopEffectPreview();
 	if (studioShowsEffect_ && effectPreviewRoot_ != 0 && effectPreviewRoot_ != rootId) {
 		StopEffectPreview(); // another effect got selected: its layers all show again
@@ -121,7 +124,7 @@ void EditorSuite::DrawEffectStudioWindow()
 		if (effectPreviewRoot_ != rootId) StartEffectPreview(rootId);
 	}
 	// One preview owner: the effect in the Viewer, or the open graph (on its own, or from Advanced)
-	previewLastUsed_ = studioShowsEffect_ && materialEditorPath_.empty() ? PreviewClaimant::EffectEditor : PreviewClaimant::GraphWindow;
+	previewLastUsed_ = studioShowsEffect_ && !graphShown() ? PreviewClaimant::EffectEditor : PreviewClaimant::GraphWindow;
 
 	// ---- Areas ----
 	constexpr float kDivider = 6.0f;
@@ -240,12 +243,14 @@ void EditorSuite::DrawEffectStudioWindow()
 			"Material and particle graphs, curves" };
 		static_assert(std::size(kTabTips) == std::size(kEffectParamTabNames));
 		// The middle: the Viewer, and a graph opened under Advanced as a second tab
-		if (tab(std::format("{}##StudioTabViewer", Tr("Viewer")), materialEditorPath_.empty() && !studioCodeActive_)) {
-			CloseOpenGraph();
+		if (tab(std::format("{}##StudioTabViewer", Tr("Viewer")), !graphShown() && !studioCodeActive_)) {
+			FlushMaterialGraph(); // the graph keeps its tab and its last edit
+			studioGraphHidden_ = true;
 			studioCodeActive_ = false;
 		}
 		ImGui::SetItemTooltip("%s", Tr("The effect alone. Drag to turn around it, mouse wheel to move closer."));
-		if (!materialEditorPath_.empty() && tab(std::format("{}##StudioTabGraph", std::filesystem::path(materialEditorPath_).filename().string()), !studioCodeActive_)) {
+		if (!materialEditorPath_.empty() && tab(std::format("{}##StudioTabGraph", std::filesystem::path(materialEditorPath_).filename().string()), graphShown() && !studioCodeActive_)) {
+			studioGraphHidden_ = false;
 			studioCodeActive_ = false;
 		}
 		if (codeOpen) codeTab();
@@ -253,7 +258,7 @@ void EditorSuite::DrawEffectStudioWindow()
 		ImGui::Separator();
 		// The right: the node's parameter tabs while no graph is open
 		studioParamTabs_.clear();
-		if (showTabs && materialEditorPath_.empty()) {
+		if (showTabs && !graphShown()) {
 			for (size_t i = 0; i < std::size(kEffectParamTabNames); ++i) studioParamTabs_.push_back(kTabTips[i]);
 		}
 	}
@@ -269,7 +274,7 @@ void EditorSuite::DrawEffectStudioWindow()
 	const bool showCode = codeOpen && (studioCodeActive_ || (!layer && materialEditorPath_.empty()));
 	if (showCode) {
 		DrawShaderCodePane();
-	} else if (layer && materialEditorPath_.empty()) {
+	} else if (layer && !graphShown()) {
 		DrawEffectPreviewPane(rootId);
 	} else {
 		if (!materialEditorPath_.empty()) {
@@ -319,7 +324,7 @@ void EditorSuite::DrawEffectStudioWindow()
 		DrawGraphCanvasPane();
 	}
 	// The graph area (canvas, palette, toolbar): Ctrl+Z / Ctrl+Y / Delete belong to the graph, the scene's stay quiet
-	const bool graphAreaFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !materialEditorPath_.empty() && !showCode;
+	const bool graphAreaFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && graphShown() && !showCode;
 	if (showCode && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) shortcutWindowFocusedNow_ = true; // typing code: the scene's keys stay quiet
 	ImGui::EndChild();
 	const auto graphKeys = [this] {
@@ -341,7 +346,7 @@ void EditorSuite::DrawEffectStudioWindow()
 		}
 		ImGui::SetItemTooltip("%s", Tr("Fold this area"));
 		ImGui::SameLine();
-		if (layer && materialEditorPath_.empty()) {
+		if (layer && !graphShown()) {
 			// The node's parameters, one tab per category
 			ImGui::TextDisabled("%s", layer->name.c_str());
 			if (!studioParamTabs_.empty()) {
@@ -365,7 +370,7 @@ void EditorSuite::DrawEffectStudioWindow()
 			if (!materialEditorPath_.empty()) DrawGraphDetailsPane();
 		}
 		// The details edit the graph: its undo keys work here too
-		const bool detailsFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !materialEditorPath_.empty();
+		const bool detailsFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && graphShown();
 		ImGui::EndChild();
 		if (detailsFocused) graphKeys();
 	} else {
@@ -461,6 +466,15 @@ bool EditorSuite::SaveShaderFile()
 	}
 	shaderEditorSavedText_ = shaderEditorText_;
 	shaderEditorErrors_ = CheckShaderFile(shaderEditorPath_, shaderEditorText_);
+	// Graphs that call it look at their files on the next use instead of within half a second
+	const std::filesystem::path saved = ResolveAssetPath(shaderEditorPath_);
+	for (auto& caches : graphCaches_) {
+		for (auto& [path, entry] : caches) {
+			if (std::any_of(entry.shaderFiles.begin(), entry.shaderFiles.end(), [&](const auto& f) { return ResolveAssetPath(f.first) == saved; })) {
+				entry.lastCheck = -1.0;
+			}
+		}
+	}
 	LogMessage("[Shader] Saved " + shaderEditorPath_ + (shaderEditorErrors_.empty() ? std::string() : " (it has errors)"), shaderEditorErrors_.empty() ? 0 : 1);
 	return true;
 }
@@ -488,7 +502,7 @@ std::string EditorSuite::CreateShaderFile(const std::string& name, const std::st
 	for (int n = 1; fs::exists(currentProjectRoot_ / fs::path(assetPath), ec); ++n) assetPath = std::format("Assets/Shaders/{} {}.hlsl", base, n);
 	const std::string fn = function.empty() ? std::string("Effect") : function;
 	const std::string text = std::format(
-		"// Shader functions for the Shader Function node of the effect graphs.\n"
+		"// Shader functions for the Shader Function node of the Material, Particle and Mesh graphs.\n"
 		"// Each one: float4 Name(float4 a, float4 b, float4 c, float4 d) - the node's inputs A..D, widened to float4.\n"
 		"// Saving rebuilds every graph that calls a function of this file.\n"
 		"\n"

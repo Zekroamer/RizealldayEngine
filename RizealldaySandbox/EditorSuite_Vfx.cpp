@@ -180,7 +180,7 @@ void EditorSuite::RegisterVfxComponents()
 		if (name == "sprite" && (p->texture[0] != '\0' || p->DrawsModels())) return false; // a texture or a model decides the shape
 		if (name == "model") return p->DrawsModels();
 		if (name == "parentAgeMin" || name == "inheritVelocity" || name == "inheritSize" || name == "inheritRotation" || name == "followParent") return p->spawnFromParent;
-		if (name == "stretchFactor" && p->DrawsModels()) return false; // models keep their own shape
+		if ((name == "stretchFactor" || name == "material") && p->DrawsModels()) return false; // models keep their own shape and look
 		if (p->graph[0] == '\0') return true;
 		// A graph decides start, motion, size and colour: only emission and the look stay
 		return any({ "capacity", "emitRate", "burst", "emitting", "spawnBurst", "additive", "texture", "sprite", "material", "stretchFactor",
@@ -195,7 +195,7 @@ void EditorSuite::RegisterVfxComponents()
 				suite.PushUndoSnapshot(); // edits of the same object within 0.6 s merge into one step
 			}
 		}
-		suite.DrawMaterialRow(obj, p->material, sizeof(p->material));
+		if (!p->DrawsModels()) suite.DrawMaterialRow(obj, p->material, sizeof(p->material)); // models are lit, not shaded by a material
 		suite.DrawParticleGraphRows(obj, *p);
 		if (ImGui::BeginCombo(TrId("Preset"), Tr("Choose..."))) {
 			for (const char* preset : kGpuParticlePresets) {
@@ -422,7 +422,7 @@ PreviewClaimant EditorSuite::PreviewOwner() const
 	PreviewWants wants;
 	wants.model = previewModel_ && previewObject3d_;
 	// One Effect Studio: the effect's preview while it shows an effect, else the open graph's
-	wants.graph = EffectStudioOpen() && !materialEditorPath_.empty();
+	wants.graph = EffectStudioOpen() && !materialEditorPath_.empty() && !studioGraphHidden_;
 	wants.effect = EffectStudioOpen() && effectPreviewRoot_ != 0 && sceneState_ == EditorSceneState::Edit;
 	return PickPreviewOwner(wants, previewLastUsed_);
 #else

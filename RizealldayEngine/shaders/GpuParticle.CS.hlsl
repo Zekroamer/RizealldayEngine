@@ -13,7 +13,7 @@ struct Particle
 };
 static const uint kNoParent = 0xFFFFFFFFu;
 RWStructuredBuffer<Particle> gParticles : register(u0);
-// Spawn from a parent emitter's particles: its buffer as bytes (32- or 64-byte particles start with the same four fields)
+// Spawn from a parent emitter's particles: its buffer as bytes (48- and 64-byte particles start with the same four fields)
 ByteAddressBuffer gParents : register(t0);
 
 cbuffer Constants : register(b0)

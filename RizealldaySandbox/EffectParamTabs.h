@@ -38,18 +38,19 @@ inline bool IsFixedKeys(const Vector4& start, const Vector4& middle, const Vecto
 /// Fixed: every key takes the start value (the middle flag stays: size and colour share it)
 inline void SetKeysFixed(float& start, float& middle, float& end) { middle = end = start; }
 inline void SetKeysFixed(const Vector4& start, Vector4& middle, Vector4& end) { middle = end = start; }
-/// Curve from Fixed: from the value to nothing (size 0, colour alpha 0), so the change shows at once
+/// Curve from Fixed: from the value to nothing (size 0, colour alpha 0), so the change shows at once;
+/// a value that is already 0 grows to 1 instead (else the keys would stay Fixed)
 inline void SetKeysCurve(float& start, float& middle, float& end)
 {
 	if (start != end) return;
 	middle = start;
-	end = 0.0f;
+	end = start != 0.0f ? 0.0f : 1.0f;
 }
 inline void SetKeysCurve(const Vector4& start, Vector4& middle, Vector4& end)
 {
 	if (IsFixedKeys(start, middle, end, false)) {
 		middle = start;
-		end = { start.x, start.y, start.z, 0.0f };
+		end = { start.x, start.y, start.z, start.w != 0.0f ? 0.0f : 1.0f };
 	}
 }
 

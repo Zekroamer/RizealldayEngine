@@ -178,7 +178,7 @@ void EditorSuite::DrawLayerComponentsPane(GameObject* layer, GameObject* root, E
 			}
 			if (tab == EffectParamTab::Advanced) {
 				ImGui::SeparatorText(Tr("Graphs"));
-				DrawMaterialRow(*layer, p->material, sizeof(p->material));
+				if (!p->DrawsModels()) DrawMaterialRow(*layer, p->material, sizeof(p->material)); // models are lit, not shaded by a material
 				DrawParticleGraphRows(*layer, *p);
 			}
 		}

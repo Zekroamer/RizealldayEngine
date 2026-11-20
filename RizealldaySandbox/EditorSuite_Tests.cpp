@@ -9599,6 +9599,36 @@ TEST_CASE(EffectParams, SizeAndColorKeysAreFixedOrACurve)
 	SetKeysCurve(c0, cm, c1);
 	CHECK(c1.x == 1.0f);
 	CHECK(c1.w == 0.0f);
+	// A fixed 0 (no size, invisible) grows to 1 instead, so it becomes a curve
+	float zero = 0.0f, zeroMid = 0.0f, zeroEnd = 0.0f;
+	SetKeysCurve(zero, zeroMid, zeroEnd);
+	CHECK(zeroEnd == 1.0f);
+	CHECK(!IsFixedKeys(zero, zeroMid, zeroEnd, false));
+	Vector4 h0{ 1.0f, 1.0f, 1.0f, 0.0f }, hm{}, h1{ 1.0f, 1.0f, 1.0f, 0.0f };
+	SetKeysCurve(h0, hm, h1);
+	CHECK(h1.w == 1.0f);
+	CHECK(!IsFixedKeys(h0, hm, h1, false));
+}
+
+TEST_CASE(Graph, ShaderFunctionTakesInputsOfDifferentSizes)
+{
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	NodeGraph g = MakeMaterialTemplate("Blank");
+	const uint32_t output = g.nodes.front().id;
+	const uint32_t uv = g.AddNode("UV", -800.0f, 0.0f, lib);
+	const uint32_t dir = g.AddNode("Vector3", -800.0f, 200.0f, lib);
+	const uint32_t fn = g.AddNode("Shader Function", -400.0f, 0.0f, lib);
+	g.FindMutable(fn)->texts["File"] = "Assets/Shaders/Mix.hlsl";
+	g.FindMutable(fn)->texts["Function"] = "Mix";
+	// A Float2 and a Float3 side by side: each is widened to float4 on its own
+	std::string why;
+	CHECK_MSG(g.Connect(uv, "UV", fn, "A", lib, &why), why);
+	CHECK_MSG(g.Connect(dir, "Value", fn, "B", lib, &why), why);
+	CHECK(g.Connect(fn, "Out", output, "Emissive Color", lib, nullptr));
+	const GeneratedGraphCode code = GenerateGraphCode(g, lib, kDomainMaterial);
+	CHECK_MSG(code.errors.empty(), code.errors.empty() ? std::string() : code.errors.front().message);
+	const std::string call = std::format("Mix(float4(n{}_0, 0, 0), float4(n{}_0, 0), float4(0.0, 0, 0, 0), float4(0.0, 0, 0, 0))", uv, dir);
+	CHECK_MSG(code.body.find(call) != std::string::npos, code.body);
 }
 
 TEST_CASE(EffectParams, RangeModeFollowsTheValues)

@@ -133,6 +133,7 @@ namespace {
 			def.category = "Math";
 			def.tooltip = "Calls a function of a shader file (Assets/Shaders/*.hlsl): float4 Name(float4 a, float4 b, float4 c, float4 d). Inputs A..D are widened to float4.";
 			def.inputs = { In("A", PinType::Any), In("B", PinType::Any), In("C", PinType::Any), In("D", PinType::Any) };
+			def.independentAny = true; // a UV and a colour can go in side by side
 			def.outputs = { Out("Out", PinType::Float4) };
 			ParamDef file{ "File", ParamKind::File, {}, 0.0f, 0.0f, {}, "The shader file (.hlsl) with the function. Edit it in the Studio: saving rebuilds every graph that uses it." };
 			file.extension = ".hlsl";
@@ -149,14 +150,14 @@ namespace {
 					return c.Declare(0) + "float4(0.0, 0.0, 0.0, 0.0);";
 				}
 				static const char* pad[] = { "float4({0}, 0, 0, 0)", "float4({0}, 0, 0, 0)", "float4({0}, 0, 0)", "float4({0}, 0)", "{0}" };
-				const auto widen = [&](const std::string& value) {
-					std::string v = pad[static_cast<int>(c.anyType == PinType::Any ? PinType::Float : c.anyType)];
-					v.replace(v.find("{0}"), 3, value);
+				const auto widen = [&](size_t i) {
+					std::string v = pad[static_cast<int>(c.inTypes[i] == PinType::Any ? PinType::Float : c.inTypes[i])];
+					v.replace(v.find("{0}"), 3, c.in[i]);
 					return v;
 				};
 				// #line: a call to a function the file does not have is reported on this node
-				return std::format("#line 1 \"node{}\"\n", c.node->id) + c.Declare(0) + name + "(" + widen(c.in[0]) + ", " + widen(c.in[1]) + ", " +
-					widen(c.in[2]) + ", " + widen(c.in[3]) + ");\n#line 1 \"graph\"";
+				return std::format("#line 1 \"node{}\"\n", c.node->id) + c.Declare(0) + name + "(" + widen(0) + ", " + widen(1) + ", " +
+					widen(2) + ", " + widen(3) + ");\n#line 1 \"graph\"";
 			};
 			lib.Register(def);
 		}

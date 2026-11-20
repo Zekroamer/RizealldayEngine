@@ -167,6 +167,7 @@ const EffectMaterialEntry* EditorSuite::GetParticleGraph(const std::string& asse
 		ReleaseReplacedGraph(before, entry.key, GraphKind::Particle);
 		return &entry;
 	}
+	ResolveGraphTextures(graph); // a moved texture is found by its GUID
 	const GraphStagesCode code = GenerateGraphStages(graph, NodeLibrary::Effects());
 	const GeneratedGraphCode& spawn = code.stages[0];
 	const GeneratedGraphCode& update = code.stages[1];

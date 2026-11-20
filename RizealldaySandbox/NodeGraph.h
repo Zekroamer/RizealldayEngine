@@ -147,6 +147,7 @@ struct NodeEmitContext {
 	std::vector<std::string> in;   // per input pin
 	std::vector<std::string> out;  // variable name per output pin
 	std::vector<PinType> outTypes; // resolved shape per output pin
+	std::vector<PinType> inTypes;  // per input pin: the shape of in[i]
 	PinType anyType = PinType::Float; // what Any pins of this node became
 	std::vector<std::string>* textures = nullptr; // texture paths of the shader; a node adds its own and gets a slot
 	uint32_t domain = kDomainMaterial; // the stage being generated
@@ -167,6 +168,7 @@ struct NodeDef {
 	std::string tooltip;  // what it does, in one sentence
 	uint32_t domains = kDomainAll;
 	bool isOutput = false;
+	bool independentAny = false; // each Any input keeps the shape it gets (NodeEmitContext::inTypes); they need not agree
 	std::vector<PinDef> inputs;
 	std::vector<PinDef> outputs;
 	std::vector<ParamDef> params;

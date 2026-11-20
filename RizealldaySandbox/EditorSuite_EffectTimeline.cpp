@@ -100,7 +100,8 @@ void EditorSuite::DrawEffectTimelinePane()
 		ImGui::BeginDisabled(!inEdit);
 		ImGui::InvisibleButton("##EffectRuler", ImVec2(width, laneHeight * 0.8f));
 		if (ImGui::IsItemActive()) {
-			const float t = std::clamp((ImGui::GetIO().MousePos.x - x0) / width, 0.0f, 1.0f) * timeline;
+			float t = std::clamp((ImGui::GetIO().MousePos.x - x0) / width, 0.0f, 1.0f) * timeline;
+			if (effectShowFrames_) t = (std::min)(SnapEffectTime(t, kEffectFrameSeconds), timeline);
 			if (std::abs(t - effectPreviewTarget_) > 1e-3f) SeekEffectPreview(rootId, t);
 		}
 		ImGui::EndDisabled();

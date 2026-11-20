@@ -64,6 +64,7 @@ float3 TurnAbout(float3 v, float3 k, float angle)
     return v * c + cross(k, v) * s + k * dot(k, v) * (1.0f - c);
 }
 
+#ifndef RIZE_MESH_PARTICLE_PS // the pixel shader only needs the types above
 MeshParticleVSOutput main(MeshVertex vertex, uint instanceId : SV_InstanceID)
 {
     MeshParticleVSOutput output;
@@ -112,3 +113,4 @@ MeshParticleVSOutput main(MeshVertex vertex, uint instanceId : SV_InstanceID)
     output.data = float4(t, random, sqrt(dot(p.velocity, p.velocity)), 0.0f);
     return output;
 }
+#endif

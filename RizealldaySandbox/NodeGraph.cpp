@@ -249,7 +249,7 @@ bool NodeGraph::Connect(uint32_t fromNode, const std::string& fromPin, uint32_t 
 	if (!CanConvert(given, in->type)) {
 		return fail(std::format("{}.{} needs {}, but {}.{} gives {}.", to->type, toPin, PinTypeName(in->type), from->type, fromPin, PinTypeName(given)));
 	}
-	if (in->type == PinType::Any) {
+	if (in->type == PinType::Any && !toDef->independentAny) {
 		// The Any inputs of one node must agree: a Float goes with everything, two wider values must be the same width
 		for (const PinDef& other : toDef->inputs) {
 			if (other.type != PinType::Any || other.name == toPin) continue;
@@ -595,13 +595,15 @@ GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& 
 		ctx.anyType = ResolveAny(graph, *node, *def, library, visiting);
 		bool inputsOk = true;
 		for (const PinDef& pin : def->inputs) {
-			const PinType wanted = pin.type == PinType::Any ? ctx.anyType : pin.type;
+			const GraphLink* link = graph.LinkInto(node->id, pin.name);
+			auto source = link ? outputs.find({ link->fromNode, link->fromPin }) : outputs.end();
+			PinType wanted = pin.type == PinType::Any ? ctx.anyType : pin.type;
+			if (pin.type == PinType::Any && def->independentAny) wanted = source != outputs.end() ? source->second.second : PinType::Float;
+			ctx.inTypes.push_back(wanted);
 			if (!PinInStage(pin, domain)) {
 				ctx.in.push_back(HlslLiteral(pin.defaultValue, wanted)); // not read in this stage
 				continue;
 			}
-			const GraphLink* link = graph.LinkInto(node->id, pin.name);
-			auto source = link ? outputs.find({ link->fromNode, link->fromPin }) : outputs.end();
 			if (link && source == outputs.end()) {
 				inputsOk = false; // its source failed and already reported
 				ctx.in.push_back("0");

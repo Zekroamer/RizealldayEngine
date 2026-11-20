@@ -1845,6 +1845,7 @@ private:
 	std::string shaderEditorSavedText_; // as on disk
 	std::vector<ShaderFileError> shaderEditorErrors_;
 	bool studioCodeActive_ = false;     // the middle shows the code tab
+	bool studioGraphHidden_ = false;    // the Viewer tab is in front of the open graph (which stays open)
 	bool effectShowFrames_ = false;  // the Studio shows times as frames (60 per second) and snaps lanes to them
 	bool effectViewerGrid_ = true;   // the Viewer draws a ground grid under the effect
 	Vector4 effectViewerBackground_ = { 0.14f, 0.15f, 0.18f, 1.0f };

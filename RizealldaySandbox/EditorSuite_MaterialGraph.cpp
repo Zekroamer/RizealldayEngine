@@ -136,6 +136,7 @@ void EditorSuite::DrawParticleGraphRows(GameObject& obj, GpuParticlesComponent& 
 bool EditorSuite::OpenMaterialGraph(const std::string& assetPath)
 {
 	FlushMaterialGraph(); // the file open until now keeps its last edit
+	studioGraphHidden_ = false; // a graph that gets opened comes to the front
 	if (materialEditor_.dirty && !materialEditorPath_.empty()) {
 		LogMessage("[Material] " + materialEditorPath_ + " has edits that could not be saved: make the file writable first", 2);
 		return false;

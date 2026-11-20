@@ -1,4 +1,5 @@
 ﻿// Model particles: texture x colour, lit by one directional light and a soft ambient (not the scene's light list)
+#define RIZE_MESH_PARTICLE_PS
 #include "GpuParticleMesh.hlsli"
 
 Texture2D<float4> gTexture : register(t1);
