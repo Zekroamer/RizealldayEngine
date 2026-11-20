@@ -203,6 +203,8 @@ StudioLayout LoadStudioLayout()
 	width("studioRight", layout.right);
 	flag("studioLeftFolded", layout.leftFolded);
 	flag("studioRightFolded", layout.rightFolded);
+	width("studioBottom", layout.bottom);
+	flag("studioBottomFolded", layout.bottomFolded);
 	return layout;
 }
 
@@ -215,6 +217,8 @@ void SaveStudioLayout(const StudioLayout& layout)
 	j["studioRight"] = layout.right;
 	j["studioLeftFolded"] = layout.leftFolded;
 	j["studioRightFolded"] = layout.rightFolded;
+	j["studioBottom"] = layout.bottom;
+	j["studioBottomFolded"] = layout.bottomFolded;
 	std::error_code ec;
 	fs::create_directories(file.parent_path(), ec);
 	std::ofstream out(file, std::ios::binary | std::ios::trunc);

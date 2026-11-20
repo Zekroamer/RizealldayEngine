@@ -350,7 +350,7 @@ PreviewClaimant EditorSuite::PreviewOwner() const
 	PreviewWants wants;
 	wants.model = previewModel_ && previewObject3d_;
 	// One Effect Studio: the effect's preview while it shows an effect, else the open graph's
-	wants.graph = EffectStudioOpen() && !materialEditorPath_.empty() && !studioShowsEffect_;
+	wants.graph = EffectStudioOpen() && !materialEditorPath_.empty();
 	wants.effect = EffectStudioOpen() && effectPreviewRoot_ != 0 && sceneState_ == EditorSceneState::Edit;
 	return PickPreviewOwner(wants, previewLastUsed_);
 #else
@@ -566,17 +566,29 @@ void EditorSuite::RenderPreviewPanel(ID3D12GraphicsCommandList* cmdList)
 	camera.nearClip = 0.05f;
 	camera.orthographic = false;
 	// The effect's root moves with its preview motion: orbiting it keeps the effect in view wherever it is
-	const Vector3 target = graph ? kMaterialPreviewOrigin : Vector3{ root->worldMatrix.m[3][0], root->worldMatrix.m[3][1], root->worldMatrix.m[3][2] };
+	// The Viewer aims a little above the effect's feet (most effects rise from where they stand); the grid stays at the feet
+	const Vector3 feet = graph ? kMaterialPreviewOrigin : Vector3{ root->worldMatrix.m[3][0], root->worldMatrix.m[3][1], root->worldMatrix.m[3][2] };
+	const Vector3 target = graph ? feet : Vector3{ feet.x, feet.y + 1.0f, feet.z };
 	const OrbitPose pose = OrbitAround(target, graph ? materialPreviewView_ : effectPanelView_);
 	camera.fovY = graph ? 0.6f : 0.7f;
 	camera.farClip = graph ? 100.0f : 1000.0f;
 	camera.translation = pose.translation;
 	camera.rotation = pose.rotation;
 	camera.Update();
+	static constexpr float kGraphBackground[4] = { 0.14f, 0.15f, 0.18f, 1.0f };
+	previewSceneRT_.SetClearColor(graph ? kGraphBackground : &effectViewerBackground_.x);
 	previewSceneRT_.BeginRender();
 	if (graph && materialEditor_.graph.kind == GraphKind::Mesh) DrawMeshGraphPreview(cmdList, camera);
 	else if (graph) GpuParticles::GetInstance()->DrawEmitter(cmdList, camera, GpuParticles::kPreviewEmitterId);
-	else DrawEffects(cmdList, camera, previewSceneRT_, effectPreviewRoot_);
+	else {
+		if (effectViewerGrid_) {
+			// A ground grid at the effect's feet: size and height read at a glance
+			PrimitiveDrawer::GetInstance()->DrawEditorGrid(feet, 6, { 0.45f, 0.45f, 0.5f, 0.6f }, { 0.8f, 0.35f, 0.35f, 0.8f }, { 0.35f, 0.45f, 0.85f, 0.8f });
+			PrimitiveDrawer::GetInstance()->Render(cmdList, camera);
+		}
+		DrawEffectMeshLayers(cmdList, camera, effectPreviewRoot_);
+		DrawEffects(cmdList, camera, previewSceneRT_, effectPreviewRoot_);
+	}
 	previewSceneRT_.EndRender();
 	modelPreviewRT_.BeginRender(false);
 	postProcess_.Resolve(cmdList, previewSceneRT_);
@@ -584,6 +596,28 @@ void EditorSuite::RenderPreviewPanel(ID3D12GraphicsCommandList* cmdList)
 #else
 	(void)cmdList;
 #endif
+}
+
+void EditorSuite::DrawEffectMeshLayers(ID3D12GraphicsCommandList* cmdList, Camera& camera, uint32_t rootId)
+{
+	// The Scene view prepared these objects this frame (model, mesh graph, constants): draw them again with this camera,
+	// then give them their own camera back. Hidden layers (outside their time window) stay hidden.
+	if (previewLights_) {
+		previewLights_->SetCameraPosition(camera.translation);
+		previewLights_->SetView(camera, previewSceneRT_.GetWidth(), previewSceneRT_.GetHeight());
+		Object3d::StaticSetLightGroup(previewLights_.get());
+	}
+	for (GameObject& obj : gameObjects_) {
+		if (!obj.isActive || !obj.hasMesh || !obj.meshEnabled || !obj.editObject3d || EffectLayerHidden(obj.id)) continue;
+		if (EffectRootOf(obj.id) != rootId) continue;
+		Object3d& look = *obj.editObject3d;
+		look.SetCamera(&camera);
+		look.Update(0.0f);
+		look.Draw(cmdList);
+		look.SetCamera(&editorCamera_);
+		look.Update(0.0f);
+	}
+	if (lights_) Object3d::StaticSetLightGroup(lights_);
 }
 
 void EditorSuite::DrawEffects(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target, uint32_t onlyEffectRoot)

@@ -113,13 +113,22 @@ void EditorSuite::DrawEffectStudioWindow()
 		effectMutedLayers_.clear();
 		effectSoloLayer_ = 0;
 	}
-	previewLastUsed_ = studioShowsEffect_ ? PreviewClaimant::EffectEditor : PreviewClaimant::GraphWindow; // one preview owner
+	// An effect that just came up plays at once (once: Stop keeps it stopped)
+	if (!studioShowsEffect_) studioAutoPreviewRoot_ = 0;
+	else if (rootId != studioAutoPreviewRoot_ && sceneState_ == EditorSceneState::Edit) {
+		studioAutoPreviewRoot_ = rootId;
+		if (effectPreviewRoot_ != rootId) StartEffectPreview(rootId);
+	}
+	// One preview owner: the effect in the Viewer, or the open graph (on its own, or from Advanced)
+	previewLastUsed_ = studioShowsEffect_ && materialEditorPath_.empty() ? PreviewClaimant::EffectEditor : PreviewClaimant::GraphWindow;
 
 	// ---- Areas ----
 	constexpr float kDivider = 6.0f;
 	const ImVec2 avail = ImGui::GetContentRegionAvail();
 	const float width = (std::max)(0.0f, avail.x - 2.0f * kDivider);
-	const float h = avail.y;
+	// An effect gets the timeline under the three areas
+	const StudioBottom bottom = studioShowsEffect_ ? SolveStudioBottom(avail.y - kDivider, studioLayout_) : StudioBottom{};
+	const float h = studioShowsEffect_ ? (std::max)(avail.y - kDivider - bottom.height, 50.0f) : avail.y;
 	StudioLayout effective = studioLayout_;
 	if (!showEffectEditor_) effective.leftFolded = true; // opened for a graph: the layer area waits behind its button
 	const StudioAreas areas = SolveStudioLayout(width, effective);
@@ -201,7 +210,7 @@ void EditorSuite::DrawEffectStudioWindow()
 		for (const GraphSlot& s : slots) {
 			if (!s.path.empty() && s.path == materialEditorPath_) openSlot = &s;
 		}
-		// The root without a look of its own has only its timing (left): no tabs, a list of nodes instead
+		// The root without a look of its own has only its timing (left): no parameter tabs, a list of nodes instead
 		showTabs = layer != root;
 		for (const char* c : { kGpuParticlesComponent, kTrailComponent, kMeshMaterialComponent, kDecalComponent, kEffectCurvesComponent }) {
 			showTabs = showTabs || layer->components.Has(c);
@@ -221,25 +230,21 @@ void EditorSuite::DrawEffectStudioWindow()
 			"How it is drawn: texture, sprite shape, blending, a model's or a decal's look",
 			"Material and particle graphs, curves" };
 		static_assert(std::size(kTabTips) == std::size(kEffectParamTabNames));
-		if (showTabs) {
-			for (size_t i = 0; i < std::size(kEffectParamTabNames); ++i) {
-				const EffectParamTab which = static_cast<EffectParamTab>(i);
-				if (tab(std::format("{}##StudioParamTab{}", Tr(kEffectParamTabNames[i]), i), materialEditorPath_.empty() && studioParamTab_ == which)) {
-					CloseOpenGraph();
-					studioParamTab_ = which;
-				}
-				ImGui::SetItemTooltip("%s", Tr(kTabTips[i]));
-			}
-		}
+		// The middle: the Viewer, and a graph opened under Advanced as a second tab
+		if (tab(std::format("{}##StudioTabViewer", Tr("Viewer")), materialEditorPath_.empty())) CloseOpenGraph();
+		ImGui::SetItemTooltip("%s", Tr("The effect alone. Drag to turn around it, mouse wheel to move closer."));
 		if (!materialEditorPath_.empty()) tab(std::format("{}##StudioTabGraph", std::filesystem::path(materialEditorPath_).filename().string()), true);
 		ImGui::NewLine();
 		ImGui::Separator();
+		// The right: the node's parameter tabs while no graph is open
+		studioParamTabs_.clear();
+		if (showTabs && materialEditorPath_.empty()) {
+			for (size_t i = 0; i < std::size(kEffectParamTabNames); ++i) studioParamTabs_.push_back(kTabTips[i]);
+		}
 	}
 
 	if (layer && materialEditorPath_.empty()) {
-		ImGui::BeginChild("##StudioSettings", ImVec2(0.0f, 0.0f), false);
-		DrawLayerComponentsPane(layer, root, showTabs ? studioParamTab_ : EffectParamTab::Common);
-		ImGui::EndChild();
+		DrawEffectPreviewPane(rootId);
 	} else {
 		if (!materialEditorPath_.empty()) {
 			// Where else this graph is used: the open scene now, prefabs from the background scan
@@ -309,10 +314,29 @@ void EditorSuite::DrawEffectStudioWindow()
 		}
 		ImGui::SetItemTooltip("%s", Tr("Fold this area"));
 		ImGui::SameLine();
-		ImGui::TextDisabled("%s", Tr("Preview"));
-		if (studioShowsEffect_) DrawEffectPreviewPane(rootId);
-		else DrawGraphPreviewPane();
-		if (!materialEditorPath_.empty()) DrawGraphDetailsPane();
+		if (layer && materialEditorPath_.empty()) {
+			// The node's parameters, one tab per category
+			ImGui::TextDisabled("%s", layer->name.c_str());
+			if (!studioParamTabs_.empty()) {
+				for (size_t i = 0; i < studioParamTabs_.size(); ++i) {
+					const EffectParamTab which = static_cast<EffectParamTab>(i);
+					const std::string label = std::format("{}##StudioParamTab{}", Tr(kEffectParamTabNames[i]), i);
+					if (i > 0 && ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(label.c_str(), nullptr, true).x + 16.0f) ImGui::NewLine();
+					if (ImGui::Selectable(label.c_str(), studioParamTab_ == which, 0, ImVec2(ImGui::CalcTextSize(label.c_str(), nullptr, true).x + 10.0f, 0.0f))) studioParamTab_ = which;
+					ImGui::SetItemTooltip("%s", Tr(studioParamTabs_[i]));
+					ImGui::SameLine();
+				}
+				ImGui::NewLine();
+			}
+			ImGui::Separator();
+			ImGui::BeginChild("##StudioSettings", ImVec2(0.0f, 0.0f), false);
+			DrawLayerComponentsPane(layer, root, studioParamTabs_.empty() ? EffectParamTab::Common : studioParamTab_);
+			ImGui::EndChild();
+		} else {
+			ImGui::TextDisabled("%s", Tr("Preview"));
+			DrawGraphPreviewPane();
+			if (!materialEditorPath_.empty()) DrawGraphDetailsPane();
+		}
 		// The details edit the graph: its undo keys work here too
 		const bool detailsFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !materialEditorPath_.empty();
 		ImGui::EndChild();
@@ -321,6 +345,44 @@ void EditorSuite::DrawEffectStudioWindow()
 		if (foldedStrip("##StudioRightFolded", "<##StudioUnfoldRight", areas.right, studioLayout_.rightFolded)) {
 			studioLayout_.rightFolded = false;
 			saveLayout();
+		}
+	}
+	// ---- Bottom: transport + timeline (effects only); its divider drags up and down ----
+	if (studioShowsEffect_) {
+		if (bottom.shown) {
+			ImGui::InvisibleButton("##StudioDividerBottom", ImVec2(avail.x, kDivider));
+			const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+			if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+			if (ImGui::IsItemActivated()) studioDragStart_ = studioLayout_;
+			if (ImGui::IsItemActive()) studioLayout_.bottom = DragBottomDivider(studioDragStart_, ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).y, avail.y - kDivider).bottom;
+			if (ImGui::IsItemDeactivated()) saveLayout();
+			const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+			const float y = (a.y + b.y) * 0.5f;
+			ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), ImGui::GetColorU32(hot ? ImGuiCol_SeparatorActive : ImGuiCol_Separator), hot ? 2.0f : 1.0f);
+			ImGui::BeginChild("##StudioBottom", ImVec2(0.0f, bottom.height), true);
+			if (ImGui::SmallButton("v##StudioFoldBottom")) {
+				studioLayout_.bottomFolded = true;
+				saveLayout();
+			}
+			ImGui::SetItemTooltip("%s", Tr("Fold this area"));
+			ImGui::SameLine();
+			ImGui::TextDisabled("%s", Tr("Timeline"));
+			ImGui::SameLine();
+			DrawEffectTimelinePane();
+			ImGui::EndChild();
+		} else {
+			ImGui::Dummy(ImVec2(avail.x, kDivider));
+			ImGui::BeginChild("##StudioBottomFolded", ImVec2(0.0f, bottom.height), true, ImGuiWindowFlags_NoScrollbar);
+			ImGui::BeginDisabled(!studioLayout_.bottomFolded);
+			if (ImGui::SmallButton("^##StudioUnfoldBottom")) {
+				studioLayout_.bottomFolded = false;
+				saveLayout();
+			}
+			ImGui::EndDisabled();
+			ImGui::SetItemTooltip("%s", studioLayout_.bottomFolded ? Tr("Show this area") : Tr("The window is too short for this area: make it taller"));
+			ImGui::SameLine();
+			ImGui::TextDisabled("%s", Tr("Timeline"));
+			ImGui::EndChild();
 		}
 	}
 	ImGui::End();

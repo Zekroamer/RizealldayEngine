@@ -516,7 +516,12 @@ public:
 	void DrawLayerComponentsPane(GameObject* layer, GameObject* root, EffectParamTab tab);
 	/// One field of a data component as the Inspector draws it (label, tooltip, prefab override line, dirty + undo)
 	void DrawComponentFieldRow(GameObject& obj, const ComponentInfo& info, unsigned char* base, const ComponentField& field);
-	void DrawEffectPreviewPane(uint32_t rootId);                // right: the effect alone
+	void DrawEffectPreviewPane(uint32_t rootId);                // middle (Viewer): the effect alone, large, with its view options
+	void DrawEffectTimelinePane();                              // bottom: transport, time line, one lane per node
+	/// A time field stored in seconds: seconds, or frames (60 per second) while the timeline shows frames
+	bool DragEffectSeconds(const char* label, float& seconds, float maxSeconds);
+	/// The effect's model nodes (mesh layers) drawn with another camera (the Viewer); their Scene view state stays
+	void DrawEffectMeshLayers(ID3D12GraphicsCommandList* cmdList, Camera& camera, uint32_t rootId);
 	void DrawGraphCanvasPane();                                 // middle: toolbar, node list, canvas (or the start page)
 	void DrawGraphPreviewPane();                                // right: the open graph alone
 	void DrawGraphDetailsPane();                                // right: node settings, parameters, tips, problems
@@ -1815,6 +1820,11 @@ private:
 	bool studioLayoutLoaded_ = false;
 	uint32_t studioLayerId_ = 0;     // the layer the middle area was set up for
 	EffectParamTab studioParamTab_ = EffectParamTab::Common; // the parameter tab shown while no graph is open
+	std::vector<const char*> studioParamTabs_; // this frame's parameter tabs (their tooltips); empty = none
+	uint32_t studioAutoPreviewRoot_ = 0; // the effect whose preview the Studio started by itself
+	bool effectShowFrames_ = false;  // the Studio shows times as frames (60 per second) and snaps lanes to them
+	bool effectViewerGrid_ = true;   // the Viewer draws a ground grid under the effect
+	Vector4 effectViewerBackground_ = { 0.14f, 0.15f, 0.18f, 1.0f };
 	bool studioShowsEffect_ = false; // the window shows an effect this frame (its preview wins)
 	std::vector<GraphError> materialProblems_; // the open graph's problems (canvas toolbar + details pane)
 	StudioPrefabTexts studioPrefabs_;
@@ -1892,7 +1902,7 @@ private:
 	bool effectRenameFocus_ = false;                 // ... give its text field the keyboard on the next frame
 	char effectRenameBuffer_[128] = {};
 	// Effect Editor preview panel: a camera orbiting the previewed effect (drag = turn, wheel = closer / farther)
-	OrbitView effectPanelView_{ 0.5f, 0.3f, 5.0f };
+	OrbitView effectPanelView_{ 0.5f, 0.25f, 8.0f };
 	OrbitView materialPreviewView_{}; // the graph window's preview, orbiting its preview emitter
 	int meshPreviewShape_ = 0;        // mesh graphs: 0 sphere, 1 cube, 2 the selected object's model
 	std::unique_ptr<Object3d> meshPreviewObject_;

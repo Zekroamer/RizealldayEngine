@@ -23,6 +23,8 @@ public:
 	);
 
 	void BeginRender(bool clearColor = true);
+	/// The colour the next BeginRender clears to (the resource keeps its optimized clear value)
+	void SetClearColor(const float color[4]) { for (int i = 0; i < 4; ++i) clearColor_[i] = color[i]; }
 	void EndRender();
 	/// Depth becomes readable through GetDepthSrvGPUHandle until the next BeginRender
 	void BeginDepthRead(ID3D12GraphicsCommandList* cmdList);

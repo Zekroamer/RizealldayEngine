@@ -354,7 +354,7 @@ void EditorSuite::Initialize(
 	const float previewClearColor[4] = { 0.14f, 0.15f, 0.18f, 1.0f };
 	editViewRT_.Initialize(dxCommon_, 1920, 1080, 2, 1, 128, editClearColor);
 	gameViewRT_.Initialize(dxCommon_, 1920, 1080, 3, 2, 129, gameClearColor);
-	modelPreviewRT_.Initialize(dxCommon_, 256, 256, 4, 4, 132, previewClearColor);
+	modelPreviewRT_.Initialize(dxCommon_, 512, 512, 4, 4, 132, previewClearColor);
 	postProcess_.Initialize(dxCommon_, &dxc_, DirectXCommon::kPostRtvBaseIndex);
 #ifdef USE_IMGUI
 	scenePostProcess_.Initialize(dxCommon_, &dxc_, DirectXCommon::kScenePostRtvBaseIndex);
@@ -362,7 +362,7 @@ void EditorSuite::Initialize(
 #endif
 #ifdef USE_IMGUI
 	editSceneRT_.Initialize(dxCommon_, 1920, 1080, DirectXCommon::kSceneRtvBaseIndex, DirectXCommon::kSceneDsvBaseIndex, dxCommon_->AllocateSrvIndex(), editClearColor, true, dxCommon_->AllocateSrvIndex());
-	previewSceneRT_.Initialize(dxCommon_, 256, 256, DirectXCommon::kSceneRtvBaseIndex + 2, DirectXCommon::kSceneDsvBaseIndex + 2, dxCommon_->AllocateSrvIndex(), previewClearColor, true);
+	previewSceneRT_.Initialize(dxCommon_, 512, 512, DirectXCommon::kSceneRtvBaseIndex + 2, DirectXCommon::kSceneDsvBaseIndex + 2, dxCommon_->AllocateSrvIndex(), previewClearColor, true);
 	InitializeGameSceneTarget(1920, 1080);
 #else
 	InitializeGameSceneTarget(dxCommon_->GetClientWidth(), dxCommon_->GetClientHeight());

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <format>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -122,11 +123,23 @@ struct EffectLaneTiming {
 /// A lane dragged by `deltaSeconds` since the mouse went down (always from the lane as it was then, so snapping does
 /// not stick). Body moves it, Start / End move one edge. Times snap to 0.05 s; a lane is at least 0.05 s long.
 /// An open-ended lane (duration 0) is drawn `shownDuration` long: moving it keeps it open, an edge gives it a length.
-inline EffectLaneTiming DragEffectLane(EffectLaneTiming lane, EffectLaneGrab grab, float deltaSeconds, float shownDuration)
+/// Effect time: stored in seconds, shown as seconds or frames (60 per second)
+inline constexpr float kEffectFps = 60.0f;
+inline constexpr float kEffectFrameSeconds = 1.0f / kEffectFps;
+inline int EffectSecondsToFrames(float seconds) { return static_cast<int>(std::lround(seconds * kEffectFps)); }
+inline float EffectFramesToSeconds(int frames) { return static_cast<float>(frames) / kEffectFps; }
+/// The nearest multiple of step (step <= 0: unchanged)
+inline float SnapEffectTime(float seconds, float step) { return step > 0.0f ? std::round(seconds / step) * step : seconds; }
+/// "1.50 s" or "90 f"
+inline std::string FormatEffectTime(float seconds, bool frames)
 {
-	constexpr float kSnap = 0.05f;
-	constexpr float kShortest = 0.05f;
-	const auto snap = [](float t) { return std::round(t / kSnap) * kSnap; };
+	return frames ? std::format("{} f", EffectSecondsToFrames(seconds)) : std::format("{:.2f} s", seconds);
+}
+
+inline EffectLaneTiming DragEffectLane(EffectLaneTiming lane, EffectLaneGrab grab, float deltaSeconds, float shownDuration, float snapSeconds = 0.05f)
+{
+	const float kShortest = (std::max)(snapSeconds, kEffectFrameSeconds);
+	const auto snap = [&](float t) { return SnapEffectTime(t, snapSeconds); };
 	if (!std::isfinite(deltaSeconds)) deltaSeconds = 0.0f;
 	float start = (std::max)(lane.start, 0.0f);
 	float end = start + (lane.duration > 0.0f ? lane.duration : (std::max)(shownDuration, kShortest));

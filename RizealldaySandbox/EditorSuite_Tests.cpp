@@ -9595,6 +9595,32 @@ TEST_CASE(Studio, DraggingADividerStopsBeforeTheGraphGetsTooNarrow)
 	CHECK_NEAR(DragDivider(folded, StudioDivider::Left, 100.0f, 1400.0f).left, 320.0f, 1e-3f);
 }
 
+TEST_CASE(Studio, TimelineAreaFoldsAndKeepsTheViewerTallEnough)
+{
+	StudioLayout user;
+	user.bottom = 220.0f;
+	// Tall window: the user's timeline height
+	StudioBottom b = SolveStudioBottom(900.0f, user);
+	CHECK(b.shown);
+	CHECK_NEAR(b.height, 220.0f, 1e-3f);
+	// Folded by the user: a thin strip with its unfold button
+	user.bottomFolded = true;
+	b = SolveStudioBottom(900.0f, user);
+	CHECK(!b.shown);
+	CHECK_NEAR(b.height, kStudioFoldedStrip, 1e-3f);
+	// A short window folds it by itself; the user's height comes back when there is room again
+	user.bottomFolded = false;
+	CHECK(!SolveStudioBottom(kStudioMinViewer + 100.0f, user).shown);
+	CHECK(SolveStudioBottom(900.0f, user).shown);
+	// Dragging the divider: never below the minimum, never squeezing the viewer
+	CHECK_NEAR(DragBottomDivider(user, -50.0f, 900.0f).bottom, 270.0f, 1e-3f);   // up = taller timeline
+	CHECK_NEAR(DragBottomDivider(user, 500.0f, 900.0f).bottom, kStudioMinBottom, 1e-3f);
+	CHECK_NEAR(DragBottomDivider(user, -900.0f, 900.0f).bottom, 900.0f - kStudioMinViewer, 1e-3f);
+	StudioLayout folded = user;
+	folded.bottomFolded = true;
+	CHECK_NEAR(DragBottomDivider(folded, -50.0f, 900.0f).bottom, 220.0f, 1e-3f); // folded: nothing to drag
+}
+
 TEST_CASE(Studio, LayerGraphSlotsListEveryGraphALayerCanCarry)
 {
 	GpuParticlesComponent particles;
@@ -9663,8 +9689,12 @@ TEST_CASE(Studio, LayoutIsRememberedInTheEditorSettings)
 	mine.left = 410.0f;
 	mine.right = 260.0f;
 	mine.leftFolded = true;
+	mine.bottom = 240.0f;
+	mine.bottomFolded = true;
 	SaveStudioLayout(mine);
 	const StudioLayout back = LoadStudioLayout();
+	CHECK_NEAR(back.bottom, 240.0f, 1e-3f);
+	CHECK(back.bottomFolded);
 	CHECK_NEAR(back.left, 410.0f, 1e-3f);
 	CHECK_NEAR(back.right, 260.0f, 1e-3f);
 	CHECK(back.leftFolded);
@@ -9707,6 +9737,26 @@ TEST_CASE(Studio, MakeUniqueCopiesTheGraphForOneLayerOnly)
 	// Nothing to copy: an empty slot or an unknown field
 	CHECK(s.MakeGraphUnique(a, kGpuParticlesComponent, "material").empty());
 	CHECK(s.MakeGraphUnique(a, kMeshMaterialComponent, "nosuchfield").empty());
+}
+
+TEST_CASE(Effects, FramesShowSecondsAt60PerSecond)
+{
+	// Time is stored in seconds; the Studio can show it as frames (60 per second) and snap to them
+	CHECK(EffectSecondsToFrames(0.0f) == 0);
+	CHECK(EffectSecondsToFrames(1.0f) == 60);
+	CHECK(EffectSecondsToFrames(0.5f) == 30);
+	CHECK(EffectSecondsToFrames(0.0249f) == 1);  // nearest frame
+	CHECK(EffectSecondsToFrames(-1.0f) == -60);
+	CHECK_NEAR(EffectFramesToSeconds(90), 1.5f, 1e-6f);
+	CHECK_NEAR(SnapEffectTime(0.026f, kEffectFrameSeconds), 2.0f / 60.0f, 1e-6f);
+	CHECK_NEAR(SnapEffectTime(0.12f, 0.05f), 0.1f, 1e-6f);
+	CHECK(SnapEffectTime(0.37f, 0.0f) == 0.37f); // no step: unchanged
+	CHECK(FormatEffectTime(1.5f, false) == "1.50 s");
+	CHECK(FormatEffectTime(1.5f, true) == "90 f");
+	// Lanes snap to frames when the Studio shows frames
+	const EffectLaneTiming lane{ 0.5f, 1.0f };
+	CHECK_NEAR(DragEffectLane(lane, EffectLaneGrab::Body, 0.02f, 1.0f, kEffectFrameSeconds).start, 0.5f + 1.0f / 60.0f, 1e-5f);
+	CHECK_NEAR(DragEffectLane(lane, EffectLaneGrab::End, -0.1f, 1.0f, kEffectFrameSeconds).duration, 54.0f / 60.0f, 1e-5f);
 }
 
 TEST_CASE(Effects, LanesDragAndSnap)
@@ -11183,9 +11233,10 @@ TEST_CASE(Studio, OpeningAGraphOpensTheStudioWithoutAnEffect)
 	REQUIRE(root != 0);
 	s.StartEffectPreview(root);
 	CHECK(s.PreviewOwner() == PreviewClaimant::GraphWindow);
-	// While the Studio shows an effect, the one preview is the effect's
+	// While the Studio shows an effect, its Viewer has the preview once no graph tab is open
 	A::ShowEffectEditor(s) = true;
 	A::StudioShowsEffect(s) = true;
+	A::CloseMaterialGraph(s);
 	CHECK(s.PreviewOwner() == PreviewClaimant::EffectEditor);
 	s.StopEffectPreview();
 	A::StudioShowsEffect(s) = false;

@@ -581,6 +581,7 @@ void DirectXCommon::CreateDevice()
 		D3D12_MESSAGE_ID denyIDs[] =
 		{
 			D3D12_MESSAGE_ID_RESOURCE_BARRIER_MISMATCHING_COMMAND_LIST_TYPE,
+			D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE, // preview targets change their background
 		};
 		D3D12_MESSAGE_SEVERITY severities[] =
 		{

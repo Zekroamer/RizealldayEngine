@@ -1508,5 +1508,15 @@
 	"Tornado": "竜巻",
 	"Tornado Wind": "竜巻の風",
 	"Tornado Debris": "竜巻の破片",
-	"Tornado Effect (new scene)": "竜巻エフェクト（新しいシーン）"
+	"Tornado Effect (new scene)": "竜巻エフェクト（新しいシーン）",
+	"Show times as frames (60 per second) and snap lanes to frames. Times are saved in seconds.": "時間をフレーム（毎秒60）で表示し、レーンをフレーム単位で吸着します。保存は秒のままです。",
+	"A ground grid under the effect (1 m squares)": "エフェクトの下の地面グリッド（1 m 四方）",
+	"Only the Viewer: dark shows glows, light shows smoke": "ビューアーだけ：暗いと光が、明るいと煙が見やすくなります",
+	"The camera back to where it started": "カメラを最初の位置に戻します",
+	"Frames": "フレーム",
+	"Background": "背景",
+	"Reset View": "視点をリセット",
+	"Viewer": "ビューアー",
+	"The effect alone. Drag to turn around it, mouse wheel to move closer.": "エフェクトだけを表示。ドラッグで回り込み、ホイールで近づきます。",
+	"The window is too short for this area: make it taller": "ウィンドウが低すぎてこの領域を表示できません。高くしてください"
 }

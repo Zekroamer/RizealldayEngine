@@ -1508,5 +1508,15 @@
 	"Tornado": "Tornado",
 	"Tornado Wind": "Angin Tornado",
 	"Tornado Debris": "Puing Tornado",
-	"Tornado Effect (new scene)": "Efek Tornado (scene baru)"
+	"Tornado Effect (new scene)": "Efek Tornado (scene baru)",
+	"Show times as frames (60 per second) and snap lanes to frames. Times are saved in seconds.": "Tampilkan waktu dalam frame (60 per detik) dan snap lane ke frame. Waktu tetap disimpan dalam detik.",
+	"A ground grid under the effect (1 m squares)": "Grid tanah di bawah efek (kotak 1 m)",
+	"Only the Viewer: dark shows glows, light shows smoke": "Hanya Viewer: gelap untuk cahaya, terang untuk asap",
+	"The camera back to where it started": "Kamera kembali ke posisi awal",
+	"Frames": "Frame",
+	"Background": "Latar",
+	"Reset View": "Reset Tampilan",
+	"Viewer": "Viewer",
+	"The effect alone. Drag to turn around it, mouse wheel to move closer.": "Efeknya saja. Seret untuk berputar mengelilinginya, roda mouse untuk mendekat.",
+	"The window is too short for this area: make it taller": "Jendela terlalu pendek untuk area ini: buat lebih tinggi"
 }

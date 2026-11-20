@@ -9,8 +9,10 @@ inline constexpr float kStudioFoldedStrip = 24.0f;  // what a folded side keeps:
 struct StudioLayout {
 	float left = 320.0f;
 	float right = 300.0f;
+	float bottom = 220.0f; // the timeline under the three areas (effects only)
 	bool leftFolded = false;
 	bool rightFolded = false;
+	bool bottomFolded = false;
 };
 
 /// What is drawn now
@@ -45,6 +47,36 @@ inline StudioAreas SolveStudioLayout(float windowWidth, const StudioLayout& user
 	const float rest = windowWidth - a.left - a.right;
 	a.center = rest > 0.0f ? rest : 0.0f;
 	return a;
+}
+
+inline constexpr float kStudioMinViewer = 240.0f; // the areas above the timeline are never shorter (else it folds)
+inline constexpr float kStudioMinBottom = 120.0f; // a shown timeline is never shorter
+
+/// The timeline's height now
+struct StudioBottom {
+	float height = 0.0f;
+	bool shown = false;
+};
+
+/// The user's timeline height at `windowHeight`: folded by the user, or by itself while the areas above would get
+/// shorter than kStudioMinViewer (`user` is not changed, so it comes back)
+inline StudioBottom SolveStudioBottom(float windowHeight, const StudioLayout& user)
+{
+	const float height = user.bottom > kStudioMinBottom ? user.bottom : kStudioMinBottom;
+	if (user.bottomFolded || windowHeight - height < kStudioMinViewer) return { kStudioFoldedStrip, false };
+	return { height, true };
+}
+
+/// The timeline divider moved by `deltaPx` (down = positive = a shorter timeline), from the layout at mouse-down.
+/// Never below kStudioMinBottom, never leaving less than kStudioMinViewer above. Folded: nothing to drag.
+inline StudioLayout DragBottomDivider(StudioLayout user, float deltaPx, float windowHeight)
+{
+	if (user.bottomFolded || !(deltaPx == deltaPx)) return user;
+	float most = windowHeight - kStudioMinViewer;
+	if (most < kStudioMinBottom) most = kStudioMinBottom;
+	const float value = user.bottom - deltaPx;
+	user.bottom = value < kStudioMinBottom ? kStudioMinBottom : (value > most ? most : value);
+	return user;
 }
 
 /// The layout in the editor settings (studioLeft / studioRight / studioLeftFolded / studioRightFolded); keys that are
