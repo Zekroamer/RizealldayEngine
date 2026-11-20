@@ -64,6 +64,11 @@ struct GpuParticleSettings {
 	uint64_t graph = 0;
 	Vector4 graphParams[8] = {}; // the graph's parameters, in its order
 	GpuParticleMesh mesh;        // indexCount > 0: Model particles (a lit mesh per particle, materials not used)
+	// Spawn from a parent emitter's particles (fixed settings only; a particle graph spawns from its own origin):
+	// new particles start where living particles of the emitter `parentEmitter` are
+	uint64_t parentEmitter = 0;  // 0 = from origin
+	float parentAgeMin = 0.0f;   // only parents at least this far through their life (0..1): bursts at the end
+	float inheritVelocity = 0.0f; // how much of the parent's velocity a new particle keeps (0..1)
 };
 
 enum class GpuParticleShape : uint32_t { Point = 0, Sphere = 1, Box = 2, Cone = 3, Ring = 4, Count };
@@ -245,6 +250,8 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphMeshAlphaPso_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphMeshAdditivePso_;
 	Vector3 lightDirection_{ 0.35f, 0.85f, 0.4f };
+	// What the compute shader's parent slot (t0) reads when an emitter has no parent: never its own buffer (it is the UAV)
+	Microsoft::WRL::ComPtr<ID3D12Resource> noParentBuffer_;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> graphComputeSignature_;
 	std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID3D12PipelineState>> graphs_;
 	std::unordered_map<uint64_t, MaterialPsos> materials_;

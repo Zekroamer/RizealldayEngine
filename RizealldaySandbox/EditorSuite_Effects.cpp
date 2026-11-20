@@ -529,6 +529,70 @@ uint32_t EditorSuite::CreateEffectFromTemplate(const std::string& name, const Ve
 			}
 		}
 		if (GpuParticlesComponent* sparks = particles(make("Sparks", root), "Sparks")) sparks->emitRate = 60.0f;
+	} else if (name == "Firework") {
+		// Rockets fly up; a trail follows each one and a burst of sparks comes out of each at the end of its flight
+		t->loop = true;
+		t->despawnWhenDone = false;
+		t->duration = 2.0f;
+		const uint32_t rocketsId = make("Rockets", root);
+		if (GpuParticlesComponent* rockets = particles(rocketsId, "Sparks")) {
+			rockets->emitRate = 2.0f;
+			rockets->capacity = 16;
+			rockets->speedMin = 8.0f;
+			rockets->speedMax = 10.0f;
+			rockets->spreadDegrees = 12.0f;
+			rockets->direction = { 0.0f, 1.0f, 0.0f };
+			rockets->gravity = { 0.0f, -4.0f, 0.0f };
+			rockets->drag = 0.0f;
+			rockets->lifeMin = 1.3f;
+			rockets->lifeMax = 1.5f;
+			rockets->sizeStart = 0.18f;
+			rockets->sizeEnd = 0.12f;
+			rockets->colorStart = { 1.0f, 0.9f, 0.7f, 1.0f };
+			rockets->colorEnd = { 1.0f, 0.7f, 0.4f, 1.0f };
+			rockets->intensity = 3.0f;
+			rockets->stretchFactor = 0.15f;
+		}
+		const auto child = [&](const char* childName, uint32_t parentId) -> GpuParticlesComponent* {
+			GpuParticlesComponent* c = particles(make(childName, parentId), "Sparks");
+			if (c) c->spawnFromParent = true;
+			return c;
+		};
+		if (GpuParticlesComponent* trail = child("Trail", rocketsId)) {
+			trail->emitRate = 90.0f;
+			trail->capacity = 200;
+			trail->speedMin = 0.0f;
+			trail->speedMax = 0.3f;
+			trail->spreadDegrees = 180.0f;
+			trail->gravity = { 0.0f, -1.0f, 0.0f };
+			trail->lifeMin = 0.3f;
+			trail->lifeMax = 0.5f;
+			trail->sizeStart = 0.08f;
+			trail->sizeEnd = 0.0f;
+			trail->colorStart = { 1.0f, 0.6f, 0.2f, 1.0f };
+			trail->colorEnd = { 0.8f, 0.2f, 0.05f, 0.0f };
+			trail->intensity = 2.0f;
+			trail->parentAgeMin = 0.0f; // all along the way
+		}
+		if (GpuParticlesComponent* burst = child("Burst", rocketsId)) {
+			burst->emitRate = 1500.0f;
+			burst->capacity = 3000;
+			burst->speedMin = 2.5f;
+			burst->speedMax = 4.0f;
+			burst->spreadDegrees = 180.0f;
+			burst->gravity = { 0.0f, -2.5f, 0.0f };
+			burst->drag = 0.6f;
+			burst->lifeMin = 0.9f;
+			burst->lifeMax = 1.5f;
+			burst->sizeStart = 0.12f;
+			burst->sizeEnd = 0.0f;
+			burst->colorStart = { 1.0f, 0.45f, 0.95f, 1.0f };
+			burst->colorEnd = { 0.4f, 0.6f, 1.0f, 0.0f };
+			burst->intensity = 3.0f;
+			burst->stretchFactor = 0.2f;
+			burst->parentAgeMin = 0.93f; // the end of the flight: one burst per rocket
+			burst->inheritVelocity = 0.2f;
+		}
 	} else if (name == "Tornado") {
 		// A wind funnel (a model with the Tornado Wind mesh graph), a smaller one inside turned and faster,
 		// debris that spins up (Tornado Debris particle graph) and dust on the ground. Without a project: empty funnels.

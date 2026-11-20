@@ -1534,5 +1534,12 @@
 	"Compiles": "コンパイル成功",
 	"Edit Shader File": "シェーダーファイルを編集",
 	"New Shader File": "新しいシェーダーファイル",
-	"Makes Assets/Shaders/<function>.hlsl with this function and opens it": "この関数でAssets/Shaders/<関数>.hlslを作って開きます"
+	"Makes Assets/Shaders/<function>.hlsl with this function and opens it": "この関数でAssets/Shaders/<関数>.hlslを作って開きます",
+	"Firework": "花火",
+	"Spawn From Parent": "親から生成",
+	"Parent Age Min": "親の最小経過",
+	"Inherit Velocity": "速度を引き継ぐ",
+	"New particles start where the particles of the parent node are (trails behind sparks, firework bursts).\nThe parent node needs GPU Particles. Not with a particle graph on this node.": "新しいパーティクルは親ノードのパーティクルの位置から始まります（火花の軌跡、花火の破裂）。\n親ノードにGPUパーティクルが必要です。このノードにパーティクルグラフがある場合は使えません。",
+	"Only parent particles at least this far through their life: 0 = all along their way (a trail), 0.9 = at their end (a burst).": "寿命のうち少なくともこれだけ進んだ親パーティクルだけ：0＝道のりすべて（軌跡）、0.9＝最後（破裂）。",
+	"How much of the parent particle's speed and direction a new particle keeps (0 = none, 1 = all).": "新しいパーティクルが親パーティクルの速さと向きをどれだけ引き継ぐか（0＝なし、1＝すべて）。"
 }

@@ -10874,6 +10874,79 @@ TEST_CASE(Vfx, ModelParticlesDrawAMeshThatFollowsSizeAndColour)
 	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
 }
 
+TEST_CASE(Vfx, ChildParticlesSpawnFromTheirParentsParticles)
+{
+	// Firework-style: rockets fly up on the left; their child node (placed on the right) bursts from the rockets' ends
+	AimParticleTestCamera(s);
+	s.UpdateWorldMatrices();
+	A::State(s) = EditorSceneState::Play;
+	A::GameTime(s) = 0.0;
+	GpuParticles::GetInstance()->Clear();
+	CaptureGameViewSignature(s);
+	const std::vector<float> empty = CaptureGameViewSignature(s);
+	double clock = 0.0;
+	const auto shoot = [&](bool fromParent) {
+		const uint32_t rocketId = s.CreateGameObject("Rockets", GameObjectType::Empty).id;
+		s.FindGameObjectById(rocketId, false)->translation = { -3.0f, 0.0f, 0.0f }; // above the scene's ground plane (top -0.5)
+		CHECK(s.AddComponentByName(*s.FindGameObjectById(rocketId, false), kGpuParticlesComponent));
+		auto* rockets = Particles(s, rocketId);
+		rockets->emitRate = 20.0f;
+		rockets->capacity = 64;
+		rockets->speedMin = rockets->speedMax = 4.0f;
+		rockets->spreadDegrees = 0.0f;
+		rockets->lifeMin = rockets->lifeMax = 1.0f;
+		rockets->sizeStart = rockets->sizeEnd = 0.0f; // the rockets themselves stay unseen: only the sparks count
+		const uint32_t sparkId = s.CreateGameObject("Sparks", GameObjectType::Empty).id;
+		CHECK(s.ReparentGameObject(sparkId, static_cast<int>(rocketId), false));
+		s.FindGameObjectById(sparkId, false)->translation = { 6.0f, 0.0f, 0.0f }; // world x = +3
+		CHECK(s.AddComponentByName(*s.FindGameObjectById(sparkId, false), kGpuParticlesComponent));
+		auto* sparks = Particles(s, sparkId);
+		sparks->emitRate = 400.0f;
+		sparks->capacity = 800;
+		sparks->speedMin = sparks->speedMax = 2.0f; // a ball of sparks a few cells wide
+		sparks->spreadDegrees = 180.0f;
+		sparks->lifeMin = sparks->lifeMax = 0.4f;
+		sparks->sizeStart = sparks->sizeEnd = 0.4f;
+		sparks->colorStart = sparks->colorEnd = { 1.0f, 0.6f, 0.2f, 1.0f };
+		sparks->additive = false;
+		sparks->spawnFromParent = fromParent;
+		sparks->parentAgeMin = 0.7f; // only rockets near the end of their flight: a burst up high
+		s.UpdateWorldMatrices();
+		std::vector<float> picture;
+		for (double t = 0.0; t < 1.5; t += 0.05) {
+			clock += 0.05;
+			A::GameTime(s) = clock;
+			picture = CaptureGameViewSignature(s);
+		}
+		s.QueueDeleteGameObjectById(rocketId);
+		s.ProcessPendingDeletes();
+		return BlobOf(empty, picture);
+	};
+	const ScreenBlob fromRockets = shoot(true);
+	const ScreenBlob ownPlace = shoot(false);
+	CHECK_MSG(fromRockets.weight > 20.0f, std::format("no sparks from the rockets ({:.0f})", fromRockets.weight));
+	CHECK_MSG(ownPlace.weight > 20.0f, std::format("no sparks at their own place ({:.0f})", ownPlace.weight));
+	// From the rockets: on the left and up high; on their own: on the right, where the node is
+	CHECK_MSG(fromRockets.x + 2.0f < ownPlace.x, std::format("sparks at x {:.1f}, own place at {:.1f}", fromRockets.x, ownPlace.x));
+	CHECK_MSG(fromRockets.y + 1.0f < ownPlace.y, std::format("sparks at y {:.1f}, own place at {:.1f}", fromRockets.y, ownPlace.y));
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Effects, FireworkTemplateBurstsFromItsRockets)
+{
+	const uint32_t root = s.CreateEffectFromTemplate("Firework", { 0.0f, 0.0f, 0.0f });
+	REQUIRE(root != 0);
+	const uint32_t rockets = ChildNamed(s, root, "Rockets");
+	REQUIRE(Particles(s, rockets) != nullptr);
+	const uint32_t burst = ChildNamed(s, rockets, "Burst");
+	REQUIRE(Particles(s, burst) != nullptr);
+	CHECK(Particles(s, burst)->spawnFromParent);
+	CHECK(Particles(s, burst)->parentAgeMin > 0.5f);
+	s.QueueDeleteGameObjectById(root);
+	s.ProcessPendingDeletes();
+}
+
 TEST_CASE(Vfx, ParticleGraphsMoveParticles)
 {
 	const NodeLibrary& lib = NodeLibrary::Effects();

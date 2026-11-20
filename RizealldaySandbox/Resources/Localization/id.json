@@ -1534,5 +1534,12 @@
 	"Compiles": "Terkompilasi",
 	"Edit Shader File": "Edit File Shader",
 	"New Shader File": "File Shader Baru",
-	"Makes Assets/Shaders/<function>.hlsl with this function and opens it": "Membuat Assets/Shaders/<fungsi>.hlsl berisi fungsi ini lalu membukanya"
+	"Makes Assets/Shaders/<function>.hlsl with this function and opens it": "Membuat Assets/Shaders/<fungsi>.hlsl berisi fungsi ini lalu membukanya",
+	"Firework": "Kembang Api",
+	"Spawn From Parent": "Muncul dari Induk",
+	"Parent Age Min": "Umur Induk Minimum",
+	"Inherit Velocity": "Warisi Kecepatan",
+	"New particles start where the particles of the parent node are (trails behind sparks, firework bursts).\nThe parent node needs GPU Particles. Not with a particle graph on this node.": "Partikel baru muncul di posisi partikel node induk (jejak di belakang percikan, ledakan kembang api).\nNode induk harus punya GPU Particles. Tidak berlaku jika node ini memakai particle graph.",
+	"Only parent particles at least this far through their life: 0 = all along their way (a trail), 0.9 = at their end (a burst).": "Hanya partikel induk yang sudah sejauh ini dari umurnya: 0 = sepanjang jalan (jejak), 0.9 = di ujungnya (ledakan).",
+	"How much of the parent particle's speed and direction a new particle keeps (0 = none, 1 = all).": "Seberapa banyak kecepatan dan arah partikel induk yang dibawa partikel baru (0 = tidak ada, 1 = semua)."
 }

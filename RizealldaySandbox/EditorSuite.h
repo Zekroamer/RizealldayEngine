@@ -949,8 +949,8 @@ public:
 	bool CreateBenchmarkScene();
 	/// Two GPU Particles objects, one with a material graph and one with a particle graph (export smoke test: --sample effects)
 	bool CreateEffectGraphSample();
-	/// Assets/Scenes/Tornado.scene.json: the Tornado effect template in front of the camera (also `--sample tornado`)
-	bool CreateTornadoSample();
+	/// Assets/Scenes/<Template>.scene.json: one effect template in front of the camera at dusk (`--sample tornado|firework`)
+	bool CreateEffectTemplateSample(const std::string& templateName);
 	bool CreateThirdPersonDemo();
 	bool CancelPendingSpawn(uint32_t id);
 	void ProcessPendingSpawns();

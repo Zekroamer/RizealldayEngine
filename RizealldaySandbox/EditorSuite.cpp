@@ -537,7 +537,8 @@ void EditorSuite::Initialize(
 				if (ok && sample == L"survivors") ok = CreateSurvivorsDemo();
 				if (ok && sample == L"benchmark") ok = CreateBenchmarkScene();
 				if (ok && sample == L"effects") ok = CreateEffectGraphSample();
-				if (ok && sample == L"tornado") ok = CreateTornadoSample();
+				if (ok && sample == L"tornado") ok = CreateEffectTemplateSample("Tornado");
+				if (ok && sample == L"firework") ok = CreateEffectTemplateSample("Firework");
 				if (ok && sample == L"thirdperson") ok = CreateThirdPersonDemo();
 			}
 			if (ok && !exportDir.empty()) {

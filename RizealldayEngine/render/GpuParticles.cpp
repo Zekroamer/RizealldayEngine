@@ -33,9 +33,10 @@ namespace {
 		uint32_t collideWithFloor, shape;
 		Vector3 shapeAxisX; float shapeRadius; // float3 + scalar per 16 bytes, as the HLSL cbuffer packs them
 		Vector3 shapeAxisY; uint32_t velocityMode;
-		Vector3 shapeAxisZ; float pad;
+		Vector3 shapeAxisZ; uint32_t parentCount;
+		uint32_t parentStride; float parentAgeMin, inheritVelocity, pad;
 	};
-	static_assert(sizeof(ComputeConstants) == 36 * 4, "keep in sync with the Constants cbuffer in GpuParticle.CS.hlsl");
+	static_assert(sizeof(ComputeConstants) == 40 * 4, "keep in sync with the Constants cbuffer in GpuParticle.CS.hlsl");
 
 	struct DrawConstants {
 		Matrix4x4 viewProjection;
@@ -94,14 +95,31 @@ void GpuParticles::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	};
 
 	// Compute: constants + the particle buffer
-	D3D12_ROOT_PARAMETER computeParameters[2] = {};
+	D3D12_ROOT_PARAMETER computeParameters[3] = {};
 	computeParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 	computeParameters[0].Constants.Num32BitValues = sizeof(ComputeConstants) / 4;
 	computeParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+	computeParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // t0: the parent emitter's particles
 	D3D12_ROOT_SIGNATURE_DESC computeDesc{};
 	computeDesc.pParameters = computeParameters;
 	computeDesc.NumParameters = _countof(computeParameters);
 	computeSignature_ = MakeSignature(device, computeDesc);
+	{
+		// A small zeroed buffer for the parent slot of emitters without a parent (COMMON promotes to a shader resource)
+		D3D12_HEAP_PROPERTIES heap{};
+		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+		D3D12_RESOURCE_DESC resource{};
+		resource.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		resource.Width = kGraphParticleBytes;
+		resource.Height = 1;
+		resource.DepthOrArraySize = 1;
+		resource.MipLevels = 1;
+		resource.SampleDesc.Count = 1;
+		resource.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		const HRESULT made = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &resource, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&noParentBuffer_));
+		assert(SUCCEEDED(made));
+		(void)made;
+	}
 	Microsoft::WRL::ComPtr<IDxcBlob> cs = compile(L"shaders/GpuParticle.CS.hlsl", L"cs_6_0");
 	assert(cs);
 	if (!cs) return;
@@ -351,6 +369,7 @@ void GpuParticles::Finalize()
 	graphMeshAlphaPso_.Reset();
 	graphMeshAdditivePso_.Reset();
 	graphComputeSignature_.Reset();
+	noParentBuffer_.Reset();
 	computePso_.Reset();
 	computeSignature_.Reset();
 	alphaPso_.Reset();
@@ -433,6 +452,17 @@ void GpuParticles::Simulate(ID3D12GraphicsCommandList* cmdList, uint64_t id, con
 	constants.shapeAxisX = settings.shapeAxisX;
 	constants.shapeAxisY = settings.shapeAxisY;
 	constants.shapeAxisZ = settings.shapeAxisZ;
+	// A parent emitter that has particles to read (simulated at least once: its buffer is a shader resource)
+	const Emitter* parent = nullptr;
+	if (settings.parentEmitter != 0 && settings.parentEmitter != id) {
+		const auto found = emitters_.find(settings.parentEmitter);
+		if (found != emitters_.end() && found->second.buffer && found->second.isShaderResource && found->second.idleFrames == 0) parent = &found->second;
+	}
+	constants.parentCount = parent ? std::clamp(parent->settings.capacity, 1u, kMaxCapacity) : 0u; // the size its buffer was made with
+	constants.parentStride = parent ? (parent->usesGraph ? kGraphParticleBytes : kParticleBytes) : 0u;
+	constants.parentAgeMin = std::isfinite(settings.parentAgeMin) ? std::clamp(settings.parentAgeMin, 0.0f, 1.0f) : 0.0f;
+	constants.inheritVelocity = std::isfinite(settings.inheritVelocity) ? settings.inheritVelocity : 0.0f;
+	if (settings.parentEmitter != 0 && !parent) constants.emitCount = 0; // nothing to spawn from yet
 	emitter.seed = emitter.seed * 1664525u + 1013904223u;
 	emitter.ringHead = (emitter.ringHead + count) % capacity;
 
@@ -476,6 +506,9 @@ void GpuParticles::Simulate(ID3D12GraphicsCommandList* cmdList, uint64_t id, con
 	cmdList->SetComputeRootSignature(computeSignature_.Get());
 	cmdList->SetPipelineState(computePso_.Get());
 	cmdList->SetComputeRootUnorderedAccessView(1, emitter.buffer->GetGPUVirtualAddress());
+	// t0 must be set even when unused: without a parent the shader never reads it (parentCount 0)
+	ID3D12Resource* parentBuffer = parent ? parent->buffer.Get() : (noParentBuffer_ ? noParentBuffer_.Get() : emitter.buffer.Get());
+	cmdList->SetComputeRootShaderResourceView(2, parentBuffer->GetGPUVirtualAddress());
 	if (clearStale) {
 		// One step of an hour without emitting ages every old particle past its life (lives are at most a minute)
 		ComputeConstants expire = constants;

@@ -136,6 +136,9 @@ struct GpuParticlesComponent {
 	char parameters[512] = {};     // this object's values of the graph's parameters (FormatEffectParameterValues)
 	int renderMode = 0;            // 0 Sprite (camera-facing quads), 1 Model (a lit mesh per particle; kParticleRenderModeNames)
 	char model[260] = {};          // Model: the mesh (.obj/.fbx/.gltf); empty = a cube
+	bool spawnFromParent = false;  // new particles start at the living particles of the parent node's emitter
+	float parentAgeMin = 0.0f;     // ... only those at least this far through their life (0..1; 0.9 = a burst at the end)
+	float inheritVelocity = 0.0f;  // ... keeping this much of their velocity (0..1)
 
 	// Runtime, not saved
 	ParsedGraphParameters parsedParameters;

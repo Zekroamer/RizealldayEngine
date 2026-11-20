@@ -250,16 +250,17 @@ bool EditorSuite::CreateBenchmarkScene()
 	return ok;
 }
 
-bool EditorSuite::CreateTornadoSample()
+bool EditorSuite::CreateEffectTemplateSample(const std::string& templateName)
 {
 	if (currentProjectRoot_.empty() || sceneState_ != EditorSceneState::Edit) return false;
 	NewScene();
-	const uint32_t tornado = CreateEffectFromTemplate("Tornado", { 0.0f, 0.0f, 0.0f });
-	if (tornado == 0) return false;
+	const uint32_t effect = CreateEffectFromTemplate(templateName, { 0.0f, 0.0f, 0.0f });
+	if (effect == 0) return false;
 	for (GameObject& obj : gameObjects_) {
 		if (obj.name == "Ground Plane") obj.materialColor = { 0.08f, 0.1f, 0.09f, 1.0f }; // dark ground, the glow stands out
 		if (obj.tag != "MainCamera") continue;
-		obj.translation = { 0.0f, 2.4f, -8.5f }; // the whole funnel (4 m high) in view
+		// The whole effect in view: the funnel is 4 m high, the rockets burst about 8 m up
+		obj.translation = templateName == "Firework" ? Vector3{ 0.0f, 5.5f, -17.0f } : Vector3{ 0.0f, 2.4f, -8.5f };
 		obj.rotation = { 0.06f, 0.0f, 0.0f };
 		obj.rotationQuat = Quaternion::FromEuler(obj.rotation);
 	}
@@ -269,8 +270,8 @@ bool EditorSuite::CreateTornadoSample()
 	skybox_.SetTopColor({ 0.02f, 0.035f, 0.05f, 1.0f });
 	skybox_.SetHorizonColor({ 0.07f, 0.1f, 0.1f, 1.0f });
 	skybox_.SetBottomColor({ 0.03f, 0.04f, 0.04f, 1.0f });
-	currentSceneName_ = "Tornado";
-	const bool ok = SaveScene((GetScenesDirectory() / "Tornado.scene.json").string());
+	currentSceneName_ = templateName;
+	const bool ok = SaveScene((GetScenesDirectory() / (templateName + ".scene.json")).string());
 	ResetUndoHistory();
 	return ok;
 }

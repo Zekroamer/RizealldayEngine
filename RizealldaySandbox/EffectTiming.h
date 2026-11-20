@@ -54,7 +54,7 @@ struct EffectTimingComponent {
 };
 
 /// Starting points of the Effect Editor and GameObject > Visual Effects
-inline constexpr const char* kEffectTemplates[] = { "Blank", "Hit Spark", "Explosion", "Magic Aura", "Slash Trail", "Tornado" };
+inline constexpr const char* kEffectTemplates[] = { "Blank", "Hit Spark", "Explosion", "Magic Aura", "Slash Trail", "Tornado", "Firework" };
 
 enum class EffectPhase { Waiting, Emitting, Done };
 

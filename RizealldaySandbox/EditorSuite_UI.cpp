@@ -928,7 +928,7 @@ void EditorSuite::DrawHierarchyCreationMenu()
 			CreateThirdPersonDemo();
 		}
 		if (ImGui::MenuItem(TrId("Tornado Effect (new scene)"), nullptr, false, canCreate)) {
-			CreateTornadoSample();
+			CreateEffectTemplateSample("Tornado");
 		}
 		ImGui::SetItemTooltip("%s", Tr("Creates Assets/Scenes/SurvivorsDemo.scene.json and the Enemy / Bullet prefabs,\n"
 			"using the Survivors* sample scripts in GameScripts. Unsaved changes in the current scene are discarded."));

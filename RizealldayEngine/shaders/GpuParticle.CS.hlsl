@@ -7,6 +7,8 @@ struct Particle
     float life; // age >= life: dead
 };
 RWStructuredBuffer<Particle> gParticles : register(u0);
+// Spawn from a parent emitter's particles: its buffer as bytes (32- or 64-byte particles start with the same four fields)
+ByteAddressBuffer gParents : register(t0);
 
 cbuffer Constants : register(b0)
 {
@@ -33,6 +35,10 @@ cbuffer Constants : register(b0)
     float3 gShapeAxisY;
     uint gVelocityMode; // 0 Direction (cone around gDirection), 1 Radial (away from the centre)
     float3 gShapeAxisZ;
+    uint gParentCount;      // > 0: new particles start at a living particle of the parent emitter
+    uint gParentStride;     // bytes per parent particle
+    float gParentAgeMin;    // only parents at least this far through their life (0..1)
+    float gInheritVelocity; // how much of the parent's velocity a new particle keeps
     float gPad;
 };
 
@@ -120,9 +126,35 @@ void main(uint3 id : SV_DispatchThreadID)
         const float u2 = Random(state);
         const float u3 = Random(state);
         const float3 offset = SpawnOffset(u1, u2, u3);
-        p.position = gOrigin + offset;
+        float3 origin = gOrigin;
+        float3 inherited = float3(0.0f, 0.0f, 0.0f);
+        if (gParentCount > 0u)
+        {
+            // A few random parents: the first one alive and old enough is the birthplace; none = this slot stays empty
+            bool found = false;
+            [loop] for (uint tries = 0u; tries < 8u && !found; ++tries)
+            {
+                const uint parent = min((uint)(Random(state) * gParentCount), gParentCount - 1u);
+                const float4 positionAge = asfloat(gParents.Load4(parent * gParentStride));
+                const float4 velocityLife = asfloat(gParents.Load4(parent * gParentStride + 16u));
+                if (positionAge.w < velocityLife.w && positionAge.w >= velocityLife.w * gParentAgeMin)
+                {
+                    origin = positionAge.xyz;
+                    inherited = velocityLife.xyz * gInheritVelocity;
+                    found = true;
+                }
+            }
+            if (!found)
+            {
+                p.age = 1.0f;
+                p.life = 0.0f;
+                gParticles[index] = p;
+                return;
+            }
+        }
+        p.position = origin + offset;
         const float3 heading = gVelocityMode == 1u ? RadialDirection(offset, Random(state), Random(state)) : RandomInCone(state);
-        p.velocity = heading * lerp(gSpeedMin, gSpeedMax, Random(state));
+        p.velocity = heading * lerp(gSpeedMin, gSpeedMax, Random(state)) + inherited;
         p.life = lerp(gLifeMin, gLifeMax, Random(state));
         p.age = 0.0f;
     }
