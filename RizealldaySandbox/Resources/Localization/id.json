@@ -1457,10 +1457,12 @@
 	"Effects in this project": "Efek di proyek ini",
 	"No effect assets yet: make one with New Effect.": "Belum ada aset efek: buat dengan New Effect.",
 	"Or select an effect in the scene (an object with Effect Timing, or one of its layers).": "Atau pilih efek di scene (objek dengan Effect Timing, atau salah satu layernya).",
-	"Makes a new effect asset in the project's prefab folder and opens it here. Place it in a scene with an Effect Player, or from a script with PlayEffect.": "Membuat aset efek baru di folder prefab proyek dan membukanya di sini. Taruh di scene dengan Effect Player, atau dari script dengan PlayEffect.",
+	"Makes a new effect asset in Assets/Effects and opens it here. Place it in a scene with an Effect Player, or from a script with PlayEffect.": "Membuat aset efek baru di Assets/Effects dan membukanya di sini. Taruh di scene dengan Effect Player, atau dari script dengan PlayEffect.",
 	"Double-click to place in the scene (an effect opens in the Effect Studio). Scripts: InstantiatePrefab(\"%s\")": "Klik dua kali untuk menaruh di scene (efek dibuka di Effect Studio). Script: InstantiatePrefab(\"%s\")",
 	"Effect asset (an effect prefab, .prefab.json). Drop one from the Project panel.": "Aset efek (prefab efek, .prefab.json). Seret dari Project panel.",
 	"In Play: the effect starts when this object does": "Saat Play: efek mulai bersamaan dengan objek ini",
 	"Starts over instead of ending": "Mulai lagi dari awal, tidak berhenti",
-	"Play On Start": "Putar Saat Mulai"
+	"Play On Start": "Putar Saat Mulai",
+	"This is the effect itself: its timing is on the left. Pick a layer to edit how it looks and its graphs:": "Ini adalah efeknya sendiri: timing-nya ada di kiri. Pilih layer untuk mengedit tampilan dan graph-nya:",
+	"Removes the effect's instance once it ended (not while it loops)": "Menghapus instance efek setelah selesai (tidak saat loop)"
 }

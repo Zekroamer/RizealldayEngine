@@ -19,6 +19,7 @@ struct EffectPlayerComponent {
 	char effect[260] = "";  // Assets/.../<Name>.prefab.json (root with Effect Timing)
 	bool playOnStart = true;
 	bool loop = false;      // start over instead of ending (overrides the asset's own Loop)
+	bool despawnWhenDone = false; // remove the instance once it ended (else it stays, quiet, under the player)
 	// Runtime, not saved
 	bool played = false;
 };

@@ -711,8 +711,9 @@ public:
 	}
 	/// Plays an effect asset (an effect prefab made in the Effect Studio, found by file name anywhere in Assets) at position.
 	/// It plays from the start on every call and removes itself when done (unless the asset loops).
-	GameObject* PlayEffect(const char* effectName, Vector3 position = { 0.0f, 0.0f, 0.0f }) const {
-		return InstantiatePrefab(effectName, position);
+	/// Takes the name ("Hit Spark") or the asset path ("Assets/Effects/Hit Spark.prefab.json").
+	GameObject* PlayEffect(const char* effect, Vector3 position = { 0.0f, 0.0f, 0.0f }) const {
+		return InstantiatePrefab(effect, position);
 	}
 	/// Returns a prefab instance to its pool (cheap, use for bullets/enemies/pickups); other objects are destroyed
 	void Despawn(uint32_t id) const {

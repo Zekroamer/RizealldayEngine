@@ -947,9 +947,7 @@ void EditorSuite::DrawGraphCanvasPane()
 	if (focused && !io.WantTextInput) {
 		if (ImGui::IsKeyPressed(ImGuiKey_Delete)) m.DeleteSelection();
 		if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D)) m.Duplicate();
-		if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)) m.Undo();
-		if (io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_Y) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)))) m.Redo();
-		if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F)) materialGraphFit_ = true;
+		if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F)) materialGraphFit_ = true; // Ctrl+Z / Ctrl+Y: the whole graph area (Studio)
 	}
 	if (m.graph.nodes.size() <= 1) {
 		dl->AddText(ImVec2(origin.x + 16.0f, canvasMax.y - 28.0f), IM_COL32(170, 170, 180, 255),

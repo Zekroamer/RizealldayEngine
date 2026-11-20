@@ -106,6 +106,7 @@ void EditorSuite::DrawEffectStudioWindow()
 	GameObject* root = rootId != 0 ? FindGameObjectById(rootId, false) : nullptr;
 	studioShowsEffect_ = root && root->components.Has(kEffectTimingComponent);
 	GameObject* layer = studioShowsEffect_ ? FindGameObjectById(selected->id, false) : nullptr;
+	const uint32_t layerId = layer ? layer->id : 0; // the pointers are looked up again after the layer area
 	if (!studioShowsEffect_ && effectPreviewRoot_ != 0) StopEffectPreview();
 	if (studioShowsEffect_ && effectPreviewRoot_ != 0 && effectPreviewRoot_ != rootId) {
 		StopEffectPreview(); // another effect got selected: its layers all show again
@@ -178,6 +179,12 @@ void EditorSuite::DrawEffectStudioWindow()
 		}
 	}
 	divider("##StudioDividerLeft", StudioDivider::Left, areas.leftShown);
+	// The layer area can add, delete or replace objects (New Effect opens Prefab Mode): look both up again
+	if (layer) {
+		root = FindGameObjectById(rootId, false);
+		layer = root ? FindGameObjectById(layerId, false) : nullptr;
+		if (!layer) root = nullptr;
+	}
 
 	// ---- Middle: the layer's graph slots (or settings), or the graph opened on its own ----
 	ImGui::BeginChild("##StudioCenter", ImVec2(areas.center, h), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -266,12 +273,18 @@ void EditorSuite::DrawEffectStudioWindow()
 					obj.components.Get<TrailComponent>(kTrailComponent), obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent));
 				if (std::any_of(objSlots.begin(), objSlots.end(), [&](const GraphSlot& s) { return s.path == materialEditorPath_; })) users.push_back(obj.name);
 			}
-			if (studioUsesPath_ != materialEditorPath_ || studioUsesGeneration_ != studioPrefabGeneration_) {
+			// In Prefab Mode the objects above ARE the open prefab: skip its file, count the scene waiting behind it
+			const std::string openPrefab = prefabMode_.active ? prefabMode_.prefab : std::string();
+			if (studioUsesPath_ != materialEditorPath_ || studioUsesGeneration_ != studioPrefabGeneration_ || studioUsesPrefabMode_ != openPrefab) {
 				studioUsesPath_ = materialEditorPath_;
 				studioUsesGeneration_ = studioPrefabGeneration_;
+				studioUsesPrefabMode_ = openPrefab;
 				std::vector<std::pair<std::string, std::string>> texts;
-				for (const auto& [key, prefab] : studioPrefabs_) texts.emplace_back(prefab.name, prefab.text);
-				studioPrefabUsers_ = CountGraphUses(AssetDb().FindGuid(materialEditorPath_), materialEditorPath_, "", texts).users;
+				for (const auto& [key, prefab] : studioPrefabs_) {
+					if (openPrefab.empty() || prefab.name != openPrefab) texts.emplace_back(prefab.name, prefab.text);
+				}
+				studioPrefabUsers_ = CountGraphUses(AssetDb().FindGuid(materialEditorPath_), materialEditorPath_,
+					prefabMode_.active ? prefabMode_.sceneJson : std::string(), texts).users;
 			}
 			users.insert(users.end(), studioPrefabUsers_.begin(), studioPrefabUsers_.end());
 			const std::string usesLabel = studioPrefabsScanned_ ? std::format("{} {}##StudioUses", Tr("Used in"), users.size())
@@ -297,10 +310,17 @@ void EditorSuite::DrawEffectStudioWindow()
 		}
 		DrawGraphCanvasPane();
 	}
-	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !materialEditorPath_.empty()) {
-		shortcutWindowFocusedNow_ = true; // the graph area: Ctrl+Z / Delete belong to the graph
-	}
+	// The graph area (canvas, palette, toolbar): Ctrl+Z / Ctrl+Y / Delete belong to the graph, the scene's stay quiet
+	const bool graphAreaFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !materialEditorPath_.empty();
 	ImGui::EndChild();
+	const auto graphKeys = [this] {
+		shortcutWindowFocusedNow_ = true;
+		const ImGuiIO& io = ImGui::GetIO();
+		if (io.WantTextInput || !io.KeyCtrl) return;
+		if (!io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)) materialEditor_.Undo();
+		if (ImGui::IsKeyPressed(ImGuiKey_Y) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z))) materialEditor_.Redo();
+	};
+	if (graphAreaFocused) graphKeys();
 	divider("##StudioDividerRight", StudioDivider::Right, areas.rightShown);
 
 	// ---- Right: preview + details ----
@@ -316,14 +336,10 @@ void EditorSuite::DrawEffectStudioWindow()
 		if (studioShowsEffect_) DrawEffectPreviewPane(rootId);
 		else DrawGraphPreviewPane();
 		if (!materialEditorPath_.empty()) DrawGraphDetailsPane();
-		// The details edit the graph: its undo keys work here too, and the scene's stay quiet
-		if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !materialEditorPath_.empty()) {
-			shortcutWindowFocusedNow_ = true;
-			const ImGuiIO& io = ImGui::GetIO();
-			if (!io.WantTextInput && io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)) materialEditor_.Undo();
-			if (!io.WantTextInput && io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_Y) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)))) materialEditor_.Redo();
-		}
+		// The details edit the graph: its undo keys work here too
+		const bool detailsFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !materialEditorPath_.empty();
 		ImGui::EndChild();
+		if (detailsFocused) graphKeys();
 	} else {
 		if (foldedStrip("##StudioRightFolded", "<##StudioUnfoldRight", areas.right, studioLayout_.rightFolded)) {
 			studioLayout_.rightFolded = false;

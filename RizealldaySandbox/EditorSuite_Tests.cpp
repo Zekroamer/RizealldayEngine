@@ -163,6 +163,7 @@ struct EditorSuiteTestAccess {
 	static bool& MaterialValueEditing(EditorSuite& s) { return s.materialValueEditing_; }
 	static bool MaterialSaveFailed(EditorSuite& s) { return s.materialSaveFailed_; }
 	static bool& ShowEffectEditor(EditorSuite& s) { return s.showEffectEditor_; }
+	static uint32_t EffectPreviewRoot(const EditorSuite& s) { return s.effectPreviewRoot_; }
 	static bool& StudioShowsEffect(EditorSuite& s) { return s.studioShowsEffect_; }
 	static size_t UndoCount(EditorSuite& s) { return s.undoCommands_.size(); }
 	static void Select(EditorSuite& s, uint32_t id) { s.selectedObjectIndex_ = s.FindGameObjectIndexById(id); s.extraSelection_.clear(); }
@@ -9270,6 +9271,7 @@ TEST_CASE(Effects, NewEffectAssetOpensAloneAndLeavesTheSceneAsItWas)
 {
 	A::ProjectRoot(s) = A::TempRoot() / "EffectAssetProject";
 	std::filesystem::remove_all(A::TempRoot() / "EffectAssetProject" / "Assets" / "Prefabs");
+	std::filesystem::remove_all(A::TempRoot() / "EffectAssetProject" / "Assets" / "Effects");
 	s.ClearPrefabCache();
 	const size_t objects = A::Objects(s).size();
 	const size_t undo = A::UndoCount(s);
@@ -9277,14 +9279,23 @@ TEST_CASE(Effects, NewEffectAssetOpensAloneAndLeavesTheSceneAsItWas)
 	REQUIRE(!name.empty());
 	CHECK(name == "Hit Spark");
 	CHECK(s.HasPrefab(name));
-	// Opened on its own: Prefab Mode, the root selected, the Studio showing it
+	// Next to the graphs, not among the plain prefabs
+	CHECK(std::filesystem::exists(A::TempRoot() / "EffectAssetProject" / "Assets" / "Effects" / "Hit Spark.prefab.json"));
+	CHECK(!std::filesystem::exists(A::TempRoot() / "EffectAssetProject" / "Assets" / "Prefabs" / "Hit Spark.prefab.json"));
+	// Opened on its own: Prefab Mode, the Studio showing it, its first emitting layer selected
+	// (the root's timing is on the left, so a selected root left the middle Settings empty)
 	CHECK(s.IsInPrefabMode());
 	CHECK(A::ShowEffectEditor(s));
 	REQUIRE(A::Primary(s) >= 0);
-	CHECK(A::Objects(s)[A::Primary(s)].components.Has(kEffectTimingComponent));
+	const GameObject& picked = A::Objects(s)[A::Primary(s)];
+	CHECK(picked.components.Has(kGpuParticlesComponent));
+	CHECK(s.FindGameObjectById(s.EffectRootOf(picked.id), false)->components.Has(kEffectTimingComponent));
+	CHECK(A::EffectPreviewRoot(s) == s.EffectRootOf(picked.id)); // its preview plays at once
+	s.StopEffectPreview();
 	// A second one gets its own name
 	const std::string second = s.CreateEffectAsset("Hit Spark");
 	CHECK(second == "Hit Spark 2");
+	s.StopEffectPreview();
 	s.ClosePrefabMode();
 	CHECK(A::Objects(s).size() == objects);
 	CHECK(A::UndoCount(s) == undo);
@@ -9330,6 +9341,47 @@ TEST_CASE(Effects, EffectPlayerPlaysItsAssetInPlayOnce)
 	CHECK_NEAR(inst->worldMatrix.m[3][0], 3.0f, 1e-4f); // at the player
 	s.StopPlayMode();
 	CHECK(s.FindGameObjectById(hostId, false)->childrenIds.empty());
+	s.QueueDeleteGameObjectById(hostId);
+	s.ProcessPendingDeletes();
+}
+
+TEST_CASE(Effects, EffectPlayerCanDespawnItsInstanceWhenDone)
+{
+	A::ProjectRoot(s) = A::TempRoot() / "EffectPlayerProject";
+	s.ClearPrefabCache();
+	const uint32_t fx = s.CreateEffectFromTemplate("Hit Spark", { 0.0f, 0.0f, 0.0f });
+	REQUIRE(fx != 0);
+	REQUIRE(s.SavePrefab(fx, "Spark"));
+	s.QueueDeleteGameObjectById(fx);
+	s.ProcessPendingDeletes();
+
+	const uint32_t hostId = s.CreateGameObject("Wand", GameObjectType::Empty).id;
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(hostId, false), kEffectPlayerComponent));
+	auto* player = s.FindGameObjectById(hostId, false)->components.Get<EffectPlayerComponent>(kEffectPlayerComponent);
+	REQUIRE(player != nullptr);
+	strncpy_s(player->effect, "Assets/Prefabs/Spark.prefab.json", _TRUNCATE);
+	player->despawnWhenDone = true;
+
+	s.StartPlayMode();
+	s.UpdateEffectPlayers();
+	s.RebuildHierarchyLinks();
+	const GameObject* h = s.FindGameObjectById(hostId, false);
+	REQUIRE(h != nullptr);
+	REQUIRE(h->childrenIds.size() == 1);
+	const uint32_t instanceId = h->childrenIds[0];
+	const auto* timing = s.FindGameObjectById(instanceId, false)->components.Get<EffectTimingComponent>(kEffectTimingComponent);
+	REQUIRE(timing != nullptr);
+	CHECK(timing->despawnWhenDone);
+	const auto active = [&] { const GameObject* o = s.FindGameObjectById(instanceId, false); return o && o->isActive; };
+	for (int i = 0; i < 600 && active(); ++i) { // up to 10 s of game time
+		s.UpdateEffects(1.0f / 60.0f);
+		s.ProcessPendingDespawns();
+	}
+	CHECK(!active()); // back in its pool
+	// Scripts (PlayEffect / InstantiatePrefab) may pass the asset path instead of the name
+	CHECK(s.QueuePrefabSpawn("Assets/Effects/Spark.prefab.json", { 0.0f, 0.0f, 0.0f }) != nullptr);
+	CHECK(s.QueuePrefabSpawn("NoSuchEffect", { 0.0f, 0.0f, 0.0f }) == nullptr);
+	s.StopPlayMode();
 	s.QueueDeleteGameObjectById(hostId);
 	s.ProcessPendingDeletes();
 }

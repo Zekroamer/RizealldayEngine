@@ -1815,6 +1815,7 @@ private:
 	std::shared_ptr<std::atomic<bool>> studioPrefabCancel_;
 	std::string studioUsesPath_;     // the prefab uses below are for this graph and scan generation
 	int studioUsesGeneration_ = -1;
+	std::string studioUsesPrefabMode_; // ... and with this prefab open (its file is skipped, the scene behind it counted)
 	std::vector<std::string> studioPrefabUsers_;
 	// A window with its own Delete / Undo / Duplicate keys (graph editors) was focused last frame:
 	// the scene's shortcuts stay quiet, or Delete in a graph would also delete the selected object

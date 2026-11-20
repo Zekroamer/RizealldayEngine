@@ -737,7 +737,8 @@ uint32_t EditorSuite::InstantiatePrefabNow(const std::string& prefabName, const 
 ScriptGameObjectView* EditorSuite::QueuePrefabSpawn(const char* prefabName, const Vector3& position)
 {
 	if (!prefabName || prefabName[0] == '\0') return nullptr;
-	const std::string name = prefabName;
+	const std::string fromPath = EffectPrefabName(prefabName); // "Assets/.../Name.prefab.json" works as well as "Name"
+	const std::string name = fromPath.empty() ? std::string(prefabName) : fromPath;
 	if (!prefabCache_) prefabCache_ = std::make_shared<PrefabCache>();
 	std::string error;
 	const SceneJson::Json* prefab = LoadPrefab(*prefabCache_, [this](const std::string& n) { return ResolvePrefabFile(n); }, name, error);

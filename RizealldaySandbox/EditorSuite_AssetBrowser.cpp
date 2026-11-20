@@ -480,6 +480,7 @@ void EditorSuite::DrawProjectAndConsolePanel()
 									} else if (ext == ".cpp" || ext == ".h" || ext == ".hpp") {
 										OpenFileInVisualStudio(entry.path());
 									} else if (GraphDomainForFile(filename)) {
+										showEffectEditor_ = false; // the graph on its own (the layer area waits behind its button)
 										OpenMaterialGraph(managedAssetPath(entry.path()));
 									} else if (filename.ends_with(".prefab.json")) {
 										// Double-click: an effect opens in the Effect Studio, any other prefab gets one instance at the origin

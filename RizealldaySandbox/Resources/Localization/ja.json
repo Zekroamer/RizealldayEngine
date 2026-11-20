@@ -1457,10 +1457,12 @@
 	"Effects in this project": "このプロジェクトのエフェクト",
 	"No effect assets yet: make one with New Effect.": "エフェクトアセットはまだありません。「新しいエフェクト」で作成してください。",
 	"Or select an effect in the scene (an object with Effect Timing, or one of its layers).": "またはシーン内のエフェクト（Effect Timingを持つオブジェクト、またはそのレイヤー）を選択してください。",
-	"Makes a new effect asset in the project's prefab folder and opens it here. Place it in a scene with an Effect Player, or from a script with PlayEffect.": "プロジェクトのプレハブフォルダーに新しいエフェクトアセットを作り、ここで開きます。シーンにはエフェクトプレイヤーで、スクリプトからはPlayEffectで配置します。",
+	"Makes a new effect asset in Assets/Effects and opens it here. Place it in a scene with an Effect Player, or from a script with PlayEffect.": "Assets/Effectsに新しいエフェクトアセットを作り、ここで開きます。シーンにはエフェクトプレイヤーで、スクリプトからはPlayEffectで配置します。",
 	"Double-click to place in the scene (an effect opens in the Effect Studio). Scripts: InstantiatePrefab(\"%s\")": "ダブルクリックでシーンに配置（エフェクトはエフェクトスタジオで開きます）。スクリプト: InstantiatePrefab(\"%s\")",
 	"Effect asset (an effect prefab, .prefab.json). Drop one from the Project panel.": "エフェクトアセット（エフェクトのプレハブ、.prefab.json）。プロジェクトパネルからドロップしてください。",
 	"In Play: the effect starts when this object does": "プレイ中：このオブジェクトの開始と同時にエフェクトが始まります",
 	"Starts over instead of ending": "終わらずに最初から繰り返します",
-	"Play On Start": "開始時に再生"
+	"Play On Start": "開始時に再生",
+	"This is the effect itself: its timing is on the left. Pick a layer to edit how it looks and its graphs:": "これはエフェクト本体です。タイミングは左側にあります。見た目やグラフを編集するレイヤーを選んでください：",
+	"Removes the effect's instance once it ended (not while it loops)": "終わったらエフェクトのインスタンスを片付けます（ループ中は除く）"
 }
