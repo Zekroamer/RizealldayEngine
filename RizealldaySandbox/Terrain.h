@@ -23,6 +23,12 @@ TerrainHeights TerrainFromImage(const std::vector<uint8_t>& pixels, int width, i
 /// Wavefront OBJ text, centered on the origin, y = height * value. uvRepeat = how often a texture tiles.
 std::string BuildTerrainObj(const TerrainHeights& heights, float size, float height, float uvRepeat);
 
+/// An open funnel around +Y as OBJ text: `segments` sides, `rings` steps up to `height`, the radius flaring from bottomRadius to
+/// topRadius. Faces both ways (an outside and an inside layer) so see-through effects show the far wall.
+/// UV as the engine loads it (the file stores V flipped): x = once around (the seam column twice), y = 0 at the bottom,
+/// 1 at the top. Empty when segments < 3 or rings < 1.
+std::string BuildFunnelObj(int segments, int rings, float height, float bottomRadius, float topRadius);
+
 enum class TerrainBrush : int { Raise, Lower, Smooth, Flatten };
 
 /// One dab at (u, v) in 0..1 (u along x, v along z). radius = part of the terrain's width, soft towards its edge.

@@ -1,6 +1,7 @@
 ﻿#include "EditorSuiteInternal.h"
 #include "CurveKeyEditor.h"
 #include "EffectTree.h"
+#include "Terrain.h"
 
 // Layered effects (Effect Editor plan, Fase C): an effect is a prefab whose root has an "Effect Timing" component.
 // Every object of the root's hierarchy with GPU Particles or a Trail is a layer. A layer uses its own Effect Timing
@@ -528,6 +529,62 @@ uint32_t EditorSuite::CreateEffectFromTemplate(const std::string& name, const Ve
 			}
 		}
 		if (GpuParticlesComponent* sparks = particles(make("Sparks", root), "Sparks")) sparks->emitRate = 60.0f;
+	} else if (name == "Tornado") {
+		// A wind funnel (a model with the Tornado Wind mesh graph), a smaller one inside turned and faster,
+		// debris that spins up (Tornado Debris particle graph) and dust on the ground. Without a project: empty funnels.
+		t->loop = true;
+		t->despawnWhenDone = false;
+		t->duration = 4.0f;
+		std::string model;
+		if (!currentProjectRoot_.empty()) {
+			model = "Assets/Models/TornadoFunnel.obj";
+			const std::filesystem::path file = currentProjectRoot_ / std::filesystem::path(model);
+			std::error_code ec;
+			std::filesystem::create_directories(file.parent_path(), ec);
+			if (!std::filesystem::exists(file, ec) && !WriteProjectFile(file, BuildFunnelObj(48, 24, 4.0f, 0.25f, 1.6f))) model.clear();
+			if (!model.empty()) AssetDb().Refresh();
+		}
+		const std::string wind = model.empty() ? std::string() : CreateGraphFile(GraphKind::Mesh, "Tornado Wind", "Tornado Wind");
+		struct Funnel { const char* name; Vector3 scale; float yaw; const char* parameters; };
+		for (const Funnel& funnel : { Funnel{ "Funnel", { 1.0f, 1.0f, 1.0f }, 0.0f, "" }, Funnel{ "Inner Wind", { 0.65f, 0.9f, 0.65f }, 1.3f, "Speed=1.7 0 0 0" } }) {
+			const uint32_t id = make(funnel.name, root);
+			GameObject* obj = FindGameObjectById(id, false);
+			if (!obj) continue;
+			obj->scale = funnel.scale;
+			obj->rotation = { 0.0f, funnel.yaw, 0.0f };
+			obj->rotationQuat = Quaternion::FromEuler(obj->rotation);
+			if (model.empty()) continue;
+			obj->hasMesh = true;
+			obj->meshEnabled = true;
+			obj->meshType = GameObject::MeshType::CustomModel;
+			obj->modelPath = model;
+			if (wind.empty() || !AssignMeshGraph(id, wind)) continue;
+			if (auto* mesh = FindGameObjectById(id, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent)) {
+				strncpy_s(mesh->parameters, funnel.parameters, _TRUNCATE);
+			}
+		}
+		const std::string debrisGraph = model.empty() ? std::string() : CreateParticleGraph("Tornado Debris", "Tornado Debris");
+		if (GpuParticlesComponent* debris = particles(make("Debris", root), "Sparks")) {
+			strncpy_s(debris->graph, debrisGraph.c_str(), _TRUNCATE);
+			debris->emitRate = 90.0f;
+			debris->capacity = 800;
+			debris->additive = true;
+			debris->direction = { 0.0f, 1.0f, 0.0f }; // the ring lies flat around it
+			debris->stretchFactor = 0.6f;            // streaks along their flight
+		}
+		if (GpuParticlesComponent* dust = particles(make("Dust", root), "Smoke")) {
+			dust->emitRate = 14.0f;
+			dust->shapeRadius = 0.9f;
+			dust->speedMin = 0.1f;
+			dust->speedMax = 0.4f;
+			dust->spreadDegrees = 80.0f;
+			dust->lifeMin = 1.5f;
+			dust->lifeMax = 2.5f;
+			dust->sizeStart = 0.5f;
+			dust->sizeEnd = 1.8f;
+			dust->colorStart = { 0.35f, 0.45f, 0.38f, 0.35f };
+			dust->colorEnd = { 0.25f, 0.3f, 0.27f, 0.0f };
+		}
 	}
 
 	RebuildHierarchyLinks();
@@ -1081,21 +1138,13 @@ void EditorSuite::DrawEffectLayersPane()
 #endif
 }
 
-void EditorSuite::DrawLayerComponentsPane(GameObject* layer, GameObject* root)
+void EditorSuite::DrawLayerComponentsPane(GameObject* layer, GameObject* root, EffectParamTab tab)
 {
 #ifdef USE_IMGUI
-	// Effect Studio, middle (Settings): the layer's own components, the same fields as in the Inspector
+	// Effect Studio, middle: one parameter tab of the node. Every field stays in its component (the Inspector shows the same values).
 	if (!layer || !root) return;
-	bool hasEmitter = false;
-	for (const char* componentName : { kGpuParticlesComponent, kTrailComponent, kMeshMaterialComponent, kDecalComponent, kEffectCurvesComponent }) {
-		if (!layer->components.Has(componentName)) continue;
-		hasEmitter = true;
-		if (const ComponentInfo* info = ComponentRegistry::Get().Find(componentName)) DrawDataComponentInspector(*layer, *info);
-	}
-	if (!pendingDataComponentRemoval_.empty()) { // the header's x / Remove Component, applied after drawing
-		RemoveComponentByName(*layer, pendingDataComponentRemoval_);
-		pendingDataComponentRemoval_.clear();
-	}
+	const bool hasEmitter = layer->components.Has(kGpuParticlesComponent) || layer->components.Has(kTrailComponent) ||
+		layer->components.Has(kMeshMaterialComponent) || layer->components.Has(kDecalComponent) || layer->components.Has(kEffectCurvesComponent);
 	if (!hasEmitter && layer == root) { // the root's timing is on the left: point at the layers that have a look to edit
 		ImGui::TextWrapped("%s", Tr("This is the effect itself: its timing is on the left. Pick a layer to edit how it looks and its graphs:"));
 		for (const EffectLayer& entry : CollectEffectLayers(*this, root->id)) {
@@ -1106,19 +1155,160 @@ void EditorSuite::DrawLayerComponentsPane(GameObject* layer, GameObject* root)
 				extraSelection_.clear();
 			}
 		}
+		return;
 	}
-	if (!hasEmitter && layer != root) {
+	bool drewSomething = false;
+
+	// The node's own transform: its children and its particles' birthplace follow it
+	constexpr float kRadToDeg = 180.0f / 3.1415926535f;
+	if (tab == EffectParamTab::Position) {
+		DrawVec3Control(TrId("Node Position"), layer->translation, 0.0f, 85.0f, 1.0f, "translation");
+		ImGui::SetItemTooltip("%s", Tr("Where this node sits, relative to its parent node"));
+		drewSomething = true;
+	} else if (tab == EffectParamTab::Rotation) {
+		if (DrawVec3Control(TrId("Node Rotation"), layer->rotation, 0.0f, 85.0f, kRadToDeg, "rotation")) {
+			layer->rotationQuat = Quaternion::FromEuler(layer->rotation);
+		}
+		ImGui::SetItemTooltip("%s", Tr("Turns this node and everything under it (degrees). Particles turn their Direction and shape with it."));
+		drewSomething = true;
+	} else if (tab == EffectParamTab::Scale) {
+		DrawVec3Control(TrId("Node Scale"), layer->scale, 1.0f, 85.0f, 1.0f, "scale");
+		ImGui::SetItemTooltip("%s", Tr("Scales this node and everything under it"));
+		drewSomething = true;
+	}
+
+	// The emitter's fields of this tab, in the tab's order
+	for (const char* componentName : { kGpuParticlesComponent, kTrailComponent }) {
+		ComponentData* data = layer->components.Find(componentName);
+		const ComponentInfo* info = data ? ComponentRegistry::Get().Find(componentName) : nullptr;
+		if (!info) continue;
+		auto* base = static_cast<unsigned char*>(data->Data());
+		const auto fieldNamed = [&](const char* name) -> const ComponentField* {
+			const auto it = std::find_if(info->fields.begin(), info->fields.end(), [&](const ComponentField& f) { return std::string_view(f.name) == name; });
+			return it != info->fields.end() ? &*it : nullptr;
+		};
+		ImGui::PushID(componentName);
+		for (const EffectParamEntry& entry : EffectParamEntries()) {
+			if (entry.tab != tab || std::string_view(entry.component) != componentName) continue;
+			const ComponentField* field = fieldNamed(entry.field);
+			if (!field || field->hidden || (info->fieldShown && !info->fieldShown(base, *field))) continue;
+			drewSomething = true;
+			const ComponentField* maxField = entry.rangeMax ? fieldNamed(entry.rangeMax) : nullptr;
+			if (!maxField) {
+				DrawComponentFieldRow(*layer, *info, base, *field);
+				continue;
+			}
+			// A min/max pair: one row, Fixed (one value) or Random (a range)
+			float& lo = *reinterpret_cast<float*>(base + field->offset);
+			float& hi = *reinterpret_cast<float*>(base + maxField->offset);
+			std::string name = field->name;
+			if (name.ends_with("Min")) name.resize(name.size() - 3);
+			ImGui::PushID(field->name);
+			const bool random = IsRandomRange(lo, hi);
+			ImGui::SetNextItemWidth(90.0f);
+			if (ImGui::BeginCombo("##Mode", random ? Tr("Random") : Tr("Fixed"))) {
+				bool switched = false;
+				if (ImGui::Selectable(Tr("Fixed"), !random) && random) {
+					SetRangeFixed(lo, hi);
+					switched = true;
+				}
+				if (ImGui::Selectable(Tr("Random"), random) && !random) {
+					SetRangeRandom(lo, hi);
+					if (maxField->minValue < maxField->maxValue) hi = (std::min)(hi, maxField->maxValue);
+					switched = true;
+				}
+				if (switched) {
+					isSceneDirty_ = true;
+					PushUndoSnapshot();
+				}
+				ImGui::EndCombo();
+			}
+			ImGui::SetItemTooltip("%s", Tr("Fixed: every particle gets the same value. Random: each one gets its own value between the two."));
+			ImGui::SameLine();
+			const bool limited = field->minValue < field->maxValue;
+			const std::string label = std::string(Tr(HumanizeFieldName(name.c_str()).c_str())) + "###Value";
+			const ImGuiSliderFlags flags = limited ? ImGuiSliderFlags_AlwaysClamp : ImGuiSliderFlags_None;
+			bool changed = false;
+			if (random) {
+				changed = ImGui::DragFloatRange2(label.c_str(), &lo, &hi, 0.05f, limited ? field->minValue : 0.0f, limited ? field->maxValue : 0.0f, "%.3f", "%.3f", flags);
+			} else if (ImGui::DragFloat(label.c_str(), &lo, 0.05f, limited ? field->minValue : 0.0f, limited ? field->maxValue : 0.0f, "%.3f", flags)) {
+				hi = lo; // Fixed: both ends move together
+				changed = true;
+			}
+			if (field->tooltip) ImGui::SetItemTooltip("%s", Tr(field->tooltip));
+			if (changed) isSceneDirty_ = true;
+			if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
+			ImGui::PopID();
+		}
+		ImGui::PopID();
+		// Size curve (Scale) and colour gradient (Color): the start / middle / end keys of the particles' life
+		if (auto* p = componentName == kGpuParticlesComponent ? static_cast<GpuParticlesComponent*>(data->Data()) : nullptr) {
+			if (p->graph[0] == '\0' && (tab == EffectParamTab::Scale || tab == EffectParamTab::Color)) {
+				drewSomething = true;
+				if (DrawParticleLifetimeCurves(*p, tab == EffectParamTab::Scale, tab == EffectParamTab::Color)) {
+					isSceneDirty_ = true;
+					PushUndoSnapshot(); // edits of the same object within 0.6 s merge into one step
+				}
+			}
+			if (tab == EffectParamTab::Common) {
+				if (ImGui::BeginCombo(TrId("Preset"), Tr("Choose..."))) {
+					for (const char* preset : kGpuParticlePresets) {
+						if (ImGui::Selectable(Tr(preset))) {
+							ApplyGpuParticlePreset(*p, preset);
+							isSceneDirty_ = true;
+							PushUndoSnapshot();
+						}
+					}
+					ImGui::EndCombo();
+				}
+				ImGui::SetItemTooltip("%s", Tr("Starts the particles from a ready look (fire, smoke, sparks...). Every value can be changed afterwards."));
+				if (ImGui::Button(TrId("Burst 100"))) p->burst += 100; // preview only: consumed on the next frame
+			}
+			if (tab == EffectParamTab::Advanced) {
+				ImGui::SeparatorText(Tr("Graphs"));
+				DrawMaterialRow(*layer, p->material, sizeof(p->material));
+				DrawParticleGraphRows(*layer, *p);
+			}
+		}
+		if (auto* t = componentName == kTrailComponent ? static_cast<TrailComponent*>(data->Data()) : nullptr; t && tab == EffectParamTab::Advanced) {
+			ImGui::SeparatorText(Tr("Graphs"));
+			DrawMaterialRow(*layer, t->material, sizeof(t->material));
+		}
+	}
+
+	// Components without their own tabs: a model's or a decal's look under Render, the curves under Advanced
+	const auto whole = [&](const char* componentName) {
+		if (!layer->components.Has(componentName)) return;
+		if (const ComponentInfo* info = ComponentRegistry::Get().Find(componentName)) DrawDataComponentInspector(*layer, *info);
+		drewSomething = true;
+	};
+	if (tab == EffectParamTab::Render) {
+		whole(kMeshMaterialComponent);
+		whole(kDecalComponent);
+	}
+	if (tab == EffectParamTab::Advanced) whole(kEffectCurvesComponent);
+	if (!pendingDataComponentRemoval_.empty()) { // the header's x / Remove Component, applied after drawing
+		RemoveComponentByName(*layer, pendingDataComponentRemoval_);
+		pendingDataComponentRemoval_.clear();
+	}
+
+	if (tab == EffectParamTab::Common && !hasEmitter) {
 		ImGui::TextDisabled("%s", Tr("This layer emits nothing yet."));
 		if (ImGui::Button(TrId("Add Particles"))) AddComponentByName(*layer, kGpuParticlesComponent);
 		ImGui::SameLine();
 		if (ImGui::Button(TrId("Add Trail"))) AddComponentByName(*layer, kTrailComponent);
+		drewSomething = true;
 	}
-	if (layer != root && !layer->components.Has(kEffectCurvesComponent) && ImGui::Button(TrId("Add Curves"))) {
-		AddComponentByName(*layer, kEffectCurvesComponent);
+	if (tab == EffectParamTab::Advanced && layer != root && !layer->components.Has(kEffectCurvesComponent)) {
+		if (ImGui::Button(TrId("Add Curves"))) AddComponentByName(*layer, kEffectCurvesComponent);
+		ImGui::SetItemTooltip("%s", Tr("Curves that change this node's scale, a decal's opacity or a graph parameter over the effect's time"));
+		drewSomething = true;
 	}
+	if (!drewSomething) ImGui::TextDisabled("%s", Tr("Nothing to set here for this node."));
 #else
 	(void)layer;
 	(void)root;
+	(void)tab;
 #endif
 }
 

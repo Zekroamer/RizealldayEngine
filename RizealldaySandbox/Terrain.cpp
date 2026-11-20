@@ -83,6 +83,59 @@ TerrainHeights TerrainFromImage(const std::vector<uint8_t>& pixels, int width, i
 	return result;
 }
 
+std::string BuildFunnelObj(int segments, int rings, float height, float bottomRadius, float topRadius)
+{
+	if (segments < 3 || rings < 1) return {};
+	constexpr float kTwoPi = 6.2831853f;
+	const int columns = segments + 1; // the seam column twice: u = 0 and u = 1
+	const int perSide = columns * (rings + 1);
+	std::string obj = "# Generated funnel (tornado)\n";
+	// Outside, then inside: the same rings, the inside's normals point to the axis
+	for (int side = 0; side < 2; ++side) {
+		for (int r = 0; r <= rings; ++r) {
+			const float v = static_cast<float>(r) / static_cast<float>(rings);
+			const float radius = bottomRadius + (topRadius - bottomRadius) * v * v; // flares out towards the top
+			for (int c = 0; c < columns; ++c) {
+				const float angle = kTwoPi * static_cast<float>(c % segments) / static_cast<float>(segments);
+				obj += std::format("v {:.4f} {:.4f} {:.4f}\n", radius * std::cos(angle) + 0.0f, height * v + 0.0f, radius * std::sin(angle) + 0.0f);
+			}
+		}
+	}
+	for (int side = 0; side < 2; ++side) {
+		for (int r = 0; r <= rings; ++r) {
+			// Written upside down: the model loader flips V (DirectX), so shaders see 0 at the bottom
+			for (int c = 0; c < columns; ++c) obj += std::format("vt {:.4f} {:.4f}\n", static_cast<float>(c) / segments, 1.0f - static_cast<float>(r) / rings);
+		}
+	}
+	for (int side = 0; side < 2; ++side) {
+		const float facing = side == 0 ? 1.0f : -1.0f;
+		for (int r = 0; r <= rings; ++r) {
+			for (int c = 0; c < columns; ++c) {
+				const float angle = kTwoPi * static_cast<float>(c % segments) / static_cast<float>(segments);
+				obj += std::format("vn {:.4f} 0.0000 {:.4f}\n", facing * std::cos(angle) + 0.0f, facing * std::sin(angle) + 0.0f);
+			}
+		}
+	}
+	const auto face = [&](int a, int b, int c) { obj += std::format("f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}\n", a, b, c); };
+	for (int side = 0; side < 2; ++side) {
+		for (int r = 0; r < rings; ++r) {
+			for (int c = 0; c < segments; ++c) {
+				const int here = side * perSide + r * columns + c + 1; // OBJ counts from 1
+				const int up = here + columns;
+				// The terrain's winding (up x around = outwards); the inside turns the other way
+				if (side == 0) {
+					face(here, up, here + 1);
+					face(here + 1, up, up + 1);
+				} else {
+					face(here, here + 1, up);
+					face(here + 1, up + 1, up);
+				}
+			}
+		}
+	}
+	return obj;
+}
+
 std::string BuildTerrainObj(const TerrainHeights& heights, float size, float height, float uvRepeat)
 {
 	const int n = heights.resolution;

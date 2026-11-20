@@ -35,6 +35,8 @@
 #include "StudioLayout.h"
 #include "StudioGraphs.h"
 #include "EffectTree.h"
+#include "EffectParamTabs.h"
+#include "Terrain.h"
 #include "base/DXCManager.h"
 #include <random>
 #include <set>
@@ -9132,6 +9134,65 @@ TEST_CASE(Effects, EditorPreviewMovesOnlyThePicture)
 	}
 }
 
+TEST_CASE(Effects, FunnelObjIsAClosedRingOfQuadsBothSides)
+{
+	const std::string obj = BuildFunnelObj(8, 4, 3.0f, 0.5f, 1.5f);
+	REQUIRE(!obj.empty());
+	const auto count = [&](std::string_view prefix) {
+		size_t n = 0;
+		std::istringstream in(obj);
+		for (std::string line; std::getline(in, line);) n += line.starts_with(prefix) ? 1 : 0;
+		return n;
+	};
+	// (8 + 1) x (4 + 1) vertices per side (the seam column twice for its UVs), outside and inside
+	CHECK(count("v ") == 2u * 9u * 5u);
+	CHECK(count("vt ") == 2u * 9u * 5u);
+	CHECK(count("vn ") == 2u * 9u * 5u);
+	CHECK(count("f ") == 2u * 2u * 8u * 4u);
+	// Bottom ring at y 0 with the bottom radius, top ring at the height with the top radius
+	CHECK(obj.find("v 0.5000 0.0000 0.0000") != std::string::npos);
+	CHECK(obj.find("v 1.5000 3.0000 0.0000") != std::string::npos);
+	CHECK(BuildFunnelObj(2, 4, 3.0f, 0.5f, 1.5f).empty()); // too few sides to enclose anything
+}
+
+TEST_CASE(Effects, TornadoTemplateBuildsAFunnelWindDebrisAndDust)
+{
+	A::ProjectRoot(s) = A::TempRoot() / "TornadoProject";
+	std::filesystem::remove_all(A::ProjectRoot(s) / "Assets");
+	const uint32_t root = s.CreateEffectFromTemplate("Tornado", { 0.0f, 0.0f, 0.0f });
+	REQUIRE(root != 0);
+	const auto* timing = s.FindGameObjectById(root, false)->components.Get<EffectTimingComponent>(kEffectTimingComponent);
+	REQUIRE(timing != nullptr);
+	CHECK(timing->loop);
+	// The funnel: its own model on disk, a wind mesh graph that compiles and adds light
+	const uint32_t funnel = ChildNamed(s, root, "Funnel");
+	REQUIRE(funnel != 0);
+	const GameObject* f = s.FindGameObjectById(funnel, false);
+	CHECK(f->hasMesh);
+	CHECK(f->modelPath == "Assets/Models/TornadoFunnel.obj");
+	CHECK(std::filesystem::exists(A::ProjectRoot(s) / "Assets" / "Models" / "TornadoFunnel.obj"));
+	const auto* mesh = f->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	REQUIRE(mesh != nullptr);
+	const EffectMaterialEntry* wind = s.GetMeshMaterial(mesh->graph);
+	REQUIRE(wind != nullptr);
+	CHECK_MSG(wind->ok, wind->errors.empty() ? std::string() : wind->errors.front().message);
+	CHECK(ChildNamed(s, root, "Inner Wind") != 0);
+	// Debris spins up through a particle graph; dust stays on the ground
+	const uint32_t debris = ChildNamed(s, root, "Debris");
+	REQUIRE(Particles(s, debris) != nullptr);
+	const EffectMaterialEntry* debrisGraph = s.GetParticleGraph(Particles(s, debris)->graph);
+	REQUIRE(debrisGraph != nullptr);
+	CHECK_MSG(debrisGraph->ok, debrisGraph->errors.empty() ? std::string() : debrisGraph->errors.front().message);
+	CHECK(Particles(s, ChildNamed(s, root, "Dust")) != nullptr);
+	// A second one reuses the model and makes its own graph files
+	const uint32_t again = s.CreateEffectFromTemplate("Tornado", { 3.0f, 0.0f, 0.0f });
+	REQUIRE(again != 0);
+	CHECK(s.FindGameObjectById(ChildNamed(s, again, "Funnel"), false)->modelPath == "Assets/Models/TornadoFunnel.obj");
+	s.QueueDeleteGameObjectById(root);
+	s.QueueDeleteGameObjectById(again);
+	s.ProcessPendingDeletes();
+}
+
 TEST_CASE(Effects, ParentCycleDoesNotHang)
 {
 	// A broken file can link two objects as each other's parent; effects must not walk around forever
@@ -9385,6 +9446,56 @@ TEST_CASE(Effects, EffectPlayerCanDespawnItsInstanceWhenDone)
 	s.StopPlayMode();
 	s.QueueDeleteGameObjectById(hostId);
 	s.ProcessPendingDeletes();
+}
+
+TEST_CASE(EffectParams, EveryParticleAndTrailFieldIsInExactlyOneTab)
+{
+	for (const char* component : { kGpuParticlesComponent, kTrailComponent }) {
+		const ComponentInfo* info = ComponentRegistry::Get().Find(component);
+		REQUIRE(info != nullptr);
+		for (const ComponentField& field : info->fields) {
+			int found = 0;
+			for (const EffectParamEntry& entry : EffectParamEntries()) {
+				if (std::string_view(entry.component) == component && std::string_view(entry.field) == field.name) ++found;
+				// A range's max is drawn with its min: it is never listed on its own
+				if (entry.rangeMax && std::string_view(entry.component) == component && std::string_view(entry.rangeMax) == field.name) ++found;
+			}
+			CHECK_MSG(found == 1, std::format("{}.{} is in {} tabs", component, field.name, found));
+		}
+	}
+	// No entry names a field that does not exist
+	for (const EffectParamEntry& entry : EffectParamEntries()) {
+		const ComponentInfo* info = ComponentRegistry::Get().Find(entry.component);
+		REQUIRE(info != nullptr);
+		const auto has = [&](const char* name) {
+			return std::any_of(info->fields.begin(), info->fields.end(), [&](const ComponentField& f) { return std::string_view(f.name) == name; });
+		};
+		CHECK(has(entry.field));
+		if (entry.rangeMax) CHECK(has(entry.rangeMax));
+	}
+	// The graphs live under Advanced, the lifetime is a Random range under Common
+	const EffectParamEntry* graph = FindEffectParam(kGpuParticlesComponent, "graph");
+	REQUIRE(graph != nullptr);
+	CHECK(graph->tab == EffectParamTab::Advanced);
+	const EffectParamEntry* life = FindEffectParam(kGpuParticlesComponent, "lifeMin");
+	REQUIRE(life != nullptr);
+	CHECK(life->tab == EffectParamTab::Common);
+	CHECK(std::string_view(life->rangeMax) == "lifeMax");
+	CHECK(FindEffectParam(kGpuParticlesComponent, "lifeMax") == nullptr); // drawn with lifeMin
+	CHECK(FindEffectParam(kTrailComponent, "material")->tab == EffectParamTab::Advanced);
+}
+
+TEST_CASE(EffectParams, RangeModeFollowsTheValues)
+{
+	CHECK(!IsRandomRange(1.0f, 1.0f));
+	CHECK(IsRandomRange(0.5f, 1.5f));
+	float lo = 0.5f, hi = 1.5f;
+	SetRangeFixed(lo, hi); // Fixed: max follows min
+	CHECK(lo == 0.5f);
+	CHECK(hi == 0.5f);
+	SetRangeRandom(lo, hi); // Random from Fixed: a visible spread around the value
+	CHECK(lo == 0.5f);
+	CHECK(hi > lo);
 }
 
 TEST_CASE(EffectTree, RowsFollowTheTreeDepthFirstAndSkipFoldedChildren)

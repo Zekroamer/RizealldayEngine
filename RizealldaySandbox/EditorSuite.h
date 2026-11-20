@@ -12,6 +12,7 @@
 #include "EffectCurves.h"
 #include "PostLooks.h"
 #include "EffectTiming.h"
+#include "EffectParamTabs.h"
 #include "NodeGraph.h"
 #include "GraphEditorModel.h"
 #include "PreviewPanel.h"
@@ -511,7 +512,10 @@ public:
 	void DrawEffectStudioWindow();
 	bool EffectStudioOpen() const { return showEffectEditor_ || showMaterialGraph_; }
 	void DrawEffectLayersPane();                                // left: effect, transport, lanes, layer timing
-	void DrawLayerComponentsPane(GameObject* layer, GameObject* root); // middle "Settings": the layer's components
+	/// Effect Studio, middle: one parameter tab of the node (its emitter's fields of that tab, its transform, the graphs under Advanced)
+	void DrawLayerComponentsPane(GameObject* layer, GameObject* root, EffectParamTab tab);
+	/// One field of a data component as the Inspector draws it (label, tooltip, prefab override line, dirty + undo)
+	void DrawComponentFieldRow(GameObject& obj, const ComponentInfo& info, unsigned char* base, const ComponentField& field);
 	void DrawEffectPreviewPane(uint32_t rootId);                // right: the effect alone
 	void DrawGraphCanvasPane();                                 // middle: toolbar, node list, canvas (or the start page)
 	void DrawGraphPreviewPane();                                // right: the open graph alone
@@ -865,7 +869,7 @@ public:
 	std::string MeshMaterialProblem(const GameObject& obj);
 	/// VAT Sample nodes: the numbers of their Bounds File, before the code is generated; problems name the node
 	std::vector<GraphError> ResolveVatBounds(NodeGraph& graph);
-	bool DrawParticleLifetimeCurves(GpuParticlesComponent& particles); // size curve + colour gradient, true while changed
+	bool DrawParticleLifetimeCurves(GpuParticlesComponent& particles, bool size = true, bool color = true); // size curve / colour gradient, true while changed
 	// Material Graph window (EditorSuite_MaterialGraph.cpp)
 	/// A new material from one of kMaterialTemplates in Assets/Effects ("Fire 1" when "Fire" exists); "" without a project
 	std::string CreateEffectMaterial(const std::string& name, const std::string& templateName);
@@ -929,6 +933,8 @@ public:
 	bool CreateBenchmarkScene();
 	/// Two GPU Particles objects, one with a material graph and one with a particle graph (export smoke test: --sample effects)
 	bool CreateEffectGraphSample();
+	/// Assets/Scenes/Tornado.scene.json: the Tornado effect template in front of the camera (also `--sample tornado`)
+	bool CreateTornadoSample();
 	bool CreateThirdPersonDemo();
 	bool CancelPendingSpawn(uint32_t id);
 	void ProcessPendingSpawns();
@@ -1808,7 +1814,7 @@ private:
 	StudioLayout studioDragStart_{};
 	bool studioLayoutLoaded_ = false;
 	uint32_t studioLayerId_ = 0;     // the layer the middle area was set up for
-	int studioEmptyTab_ = 0;         // with no graph open: 0 = Settings, i + 1 = the empty slot i ("New Graph...")
+	EffectParamTab studioParamTab_ = EffectParamTab::Common; // the parameter tab shown while no graph is open
 	bool studioShowsEffect_ = false; // the window shows an effect this frame (its preview wins)
 	std::vector<GraphError> materialProblems_; // the open graph's problems (canvas toolbar + details pane)
 	StudioPrefabTexts studioPrefabs_;

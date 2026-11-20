@@ -428,6 +428,38 @@ NodeGraph MakeParticleTemplate(const std::string& name)
 		link(wind, "Velocity", curl, "Velocity");
 		link(curl, "Velocity", update, "Velocity");
 		link(color, "RGBA", update, "Color");
+	} else if (name == "Tornado Debris") {
+		// Born on a ring at the bottom, thrown up, spun around the axis by a Vortex
+		const uint32_t ring = add("Ring Shape", -700.0f, 0.0f);
+		set(ring, "Radius", one(0.5f));
+		const uint32_t up = add("Vector3", -950.0f, 200.0f);
+		set(up, "Value", { 0.0f, 1.0f, 0.0f, 0.0f });
+		const uint32_t rise = add("Random Range", -950.0f, 380.0f);
+		set(rise, "Min", one(1.5f));
+		set(rise, "Max", one(3.0f));
+		const uint32_t velocity = add("Multiply", -700.0f, 260.0f);
+		const uint32_t life = add("Random Range", -400.0f, 260.0f);
+		set(life, "Min", one(1.6f));
+		set(life, "Max", one(2.6f));
+		link(ring, "Position", spawn, "Position");
+		link(up, "Value", velocity, "A");
+		link(rise, "Value", velocity, "B");
+		link(velocity, "Result", spawn, "Velocity");
+		link(life, "Value", spawn, "Lifetime");
+		const uint32_t vortex = add("Vortex", -650.0f, 700.0f);
+		set(vortex, "Pull", one(0.8f));
+		const uint32_t spin = param("Spin", PinType::Float, one(5.0f), -950.0f, 760.0f);
+		const uint32_t drag = add("Drag", -400.0f, 700.0f);
+		set(drag, "Amount", one(0.3f));
+		const uint32_t color = add("Gradient", -150.0f, 900.0f);
+		keys(color, "Gradient", { { 0.0f, { 0.6f, 2.2f, 1.0f, 0.0f } }, { 0.15f, { 0.6f, 2.2f, 1.0f, 0.9f } }, { 0.8f, { 0.3f, 1.2f, 0.6f, 0.6f } }, { 1.0f, { 0.2f, 0.6f, 0.3f, 0.0f } } });
+		const uint32_t size = add("Curve", -150.0f, 1080.0f);
+		keys(size, "Curve", { { 0.0f, { 0.02f, 0, 0, 0 } }, { 0.3f, { 0.05f, 0, 0, 0 } }, { 1.0f, { 0.015f, 0, 0, 0 } } });
+		link(spin, "Value", vortex, "Spin");
+		link(vortex, "Velocity", drag, "Velocity");
+		link(drag, "Velocity", update, "Velocity");
+		link(color, "RGBA", update, "Color");
+		link(size, "Value", update, "Size");
 	}
 	return g;
 }
@@ -462,6 +494,44 @@ NodeGraph MakeMeshTemplate(const std::string& name)
 		const uint32_t vat = g.AddNode("VAT Sample", -300.0f, 320.0f, lib);
 		g.Connect(vat, "Offset", out, "Vertex Offset", lib, nullptr);
 		g.Connect(vat, "Normal", out, "Vertex Normal", lib, nullptr);
+	} else if (name == "Tornado Wind") {
+		// Unlit, additive wind streaks that wind up a funnel model (UV x around, y up), fading towards the top;
+		// the top sways. Speed and Wind Color are parameters (Inspector, scripts, Timeline).
+		GraphNode& o = *g.FindMutable(out);
+		o.values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+		o.values["Blend Mode"] = { 3.0f, 0.0f, 0.0f, 0.0f };
+		o.values["Shadow"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+		o.values["Base Color"] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		o.values["Offset Bounds"] = { 0.5f, 0.0f, 0.0f, 0.0f };
+		const auto param = [&](const char* paramName, PinType type, Vector4 value, float x, float y) {
+			g.parameters.push_back({ paramName, type, value });
+			const uint32_t id = g.AddNode("Parameter", x, y, lib);
+			g.FindMutable(id)->texts["Name"] = paramName;
+			return id;
+		};
+		const uint32_t uv = g.AddNode("Mesh UV", -1000.0f, 0.0f, lib);
+		const uint32_t time = g.AddNode("Time", -1000.0f, 200.0f, lib);
+		const uint32_t speed = param("Speed", PinType::Float, { 1.0f, 1.0f, 1.0f, 1.0f }, -1000.0f, 340.0f);
+		const uint32_t clock = g.AddNode("Multiply", -750.0f, 260.0f, lib);
+		const uint32_t streaks = g.AddNode("Custom Code", -500.0f, 0.0f, lib);
+		g.FindMutable(streaks)->texts["Code"] = "// A = Mesh UV (x once around, y bottom to top), B.x = time x Speed\n// Streaks wind up the funnel; whole numbers around keep the seam invisible\nfloat a = A.x * 6.2831853;\nfloat s1 = sin(a * 3.0 + A.y * 10.0 - B.x * 6.0);\nfloat s2 = sin(a * 5.0 - A.y * 6.0 - B.x * 9.0 + 1.7);\nfloat streak = pow(saturate(s1 * 0.5 + 0.5), 8.0) + 0.7 * pow(saturate(s2 * 0.5 + 0.5), 12.0);\n// Brightest near the ground, fading out towards the top\nfloat fade = smoothstep(0.0, 0.06, A.y) * pow(saturate(1.0 - A.y), 1.2);\nOut = (saturate(streak) * fade).xxxx;";
+		const uint32_t mask = g.AddNode("Split", -250.0f, 0.0f, lib);
+		const uint32_t color = param("Wind Color", PinType::Float3, { 0.3f, 3.2f, 1.3f, 0.0f }, -500.0f, 300.0f);
+		const uint32_t glow = g.AddNode("Multiply", 0.0f, 240.0f, lib);
+		const uint32_t sway = g.AddNode("Custom Code", -500.0f, 520.0f, lib);
+		g.FindMutable(sway)->texts["Code"] = "// Sways the top of the funnel around its axis (object space); the bottom stays put\nfloat w = A.y * 5.0 + B.x * 2.0;\nOut = float4(sin(w), 0.0, cos(w), 0.0) * 0.2 * A.y * A.y;";
+		g.Connect(time, "Time", clock, "A", lib, nullptr);
+		g.Connect(speed, "Value", clock, "B", lib, nullptr);
+		g.Connect(uv, "Mesh UV", streaks, "A", lib, nullptr);
+		g.Connect(clock, "Result", streaks, "B", lib, nullptr);
+		g.Connect(streaks, "Out", mask, "Value", lib, nullptr);
+		g.Connect(mask, "R", out, "Opacity", lib, nullptr);
+		g.Connect(color, "Value", glow, "A", lib, nullptr);
+		g.Connect(mask, "R", glow, "B", lib, nullptr);
+		g.Connect(glow, "Result", out, "Emissive", lib, nullptr);
+		g.Connect(uv, "Mesh UV", sway, "A", lib, nullptr);
+		g.Connect(clock, "Result", sway, "B", lib, nullptr);
+		g.Connect(sway, "Out", out, "Vertex Offset", lib, nullptr);
 	} else if (name == "Glass") {
 		// See-through in the middle, more solid and a little bright at the edges, sharp highlight, no shadow
 		GraphNode& o = *g.FindMutable(out);

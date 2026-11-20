@@ -142,6 +142,87 @@ void EditorSuite::DrawComponentInspectors(GameObject& obj)
 #endif
 }
 
+void EditorSuite::DrawComponentFieldRow(GameObject& obj, const ComponentInfo& info, unsigned char* base, const ComponentField& field)
+{
+#ifdef USE_IMGUI
+	void* ptr = base + field.offset;
+	const std::string overrideKey = std::string("components/") + info.name + "/" + field.name;
+	// "emitRate" -> "Emit Rate", translated; the field name stays the ImGui ID
+	const std::string labelText = std::string(Tr(HumanizeFieldName(field.name).c_str())) + "###" + field.name;
+	const char* label = labelText.c_str();
+	const bool limited = field.minValue < field.maxValue;
+	bool changed = false;
+	bool commitNow = false; // checkbox-like widgets record undo immediately, drags when released
+	switch (field.type) {
+	case ComponentFieldType::Float:
+		changed = ImGui::DragFloat(label, static_cast<float*>(ptr), 0.05f,
+			limited ? field.minValue : 0.0f, limited ? field.maxValue : 0.0f, "%.3f",
+			limited ? ImGuiSliderFlags_AlwaysClamp : ImGuiSliderFlags_None);
+		break;
+	case ComponentFieldType::Int:
+		if (field.choiceCount > 0) {
+			int& value = *static_cast<int*>(ptr);
+			const int current = std::clamp(value, 0, field.choiceCount - 1);
+			if (ImGui::BeginCombo(label, Tr(field.choices[current]))) {
+				for (int i = 0; i < field.choiceCount; ++i) {
+					if (ImGui::Selectable(Tr(field.choices[i]), i == current) && i != value) {
+						value = i;
+						changed = commitNow = true;
+					}
+				}
+				ImGui::EndCombo();
+			}
+			break;
+		}
+		changed = ImGui::DragInt(label, static_cast<int*>(ptr), 0.2f,
+			limited ? static_cast<int>(field.minValue) : 0, limited ? static_cast<int>(field.maxValue) : 0, "%d",
+			limited ? ImGuiSliderFlags_AlwaysClamp : ImGuiSliderFlags_None);
+		break;
+	case ComponentFieldType::Bool:
+		changed = ImGui::Checkbox(label, static_cast<bool*>(ptr));
+		commitNow = changed;
+		break;
+	case ComponentFieldType::Vector3:
+		changed = DrawVec3Control(label, *static_cast<Vector3*>(ptr), 0.0f, 85.0f, 1.0f, overrideKey.c_str());
+		commitNow = changed; // merged into one undo step while dragging
+		break;
+	case ComponentFieldType::Color:
+		changed = (field.size >= sizeof(float) * 4)
+			? ImGui::ColorEdit4(label, static_cast<float*>(ptr))
+			: ImGui::ColorEdit3(label, static_cast<float*>(ptr));
+		break;
+	case ComponentFieldType::Text:
+		changed = ImGui::InputText(label, static_cast<char*>(ptr), field.size);
+		break;
+	case ComponentFieldType::Asset:
+		changed = ImGui::InputText(label, static_cast<char*>(ptr), field.size);
+		// Drop a file from the Project panel onto the field
+		if (ImGui::BeginDragDropTarget()) {
+			if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("RIZE_ASSET_PATH")) {
+				strncpy_s(static_cast<char*>(ptr), field.size, static_cast<const char*>(payload->Data), _TRUNCATE);
+				changed = true;
+				commitNow = true;
+			}
+			ImGui::EndDragDropTarget();
+		}
+		break;
+	}
+	if (field.tooltip) ImGui::SetItemTooltip("%s", Tr(field.tooltip));
+	if (field.type != ComponentFieldType::Vector3) {
+		DrawPrefabOverrideSideline(obj, overrideKey.c_str());
+	}
+	if (changed) isSceneDirty_ = true;
+	if (commitNow || (field.type != ComponentFieldType::Vector3 && ImGui::IsItemDeactivatedAfterEdit())) {
+		PushUndoSnapshot();
+	}
+#else
+	(void)obj;
+	(void)info;
+	(void)base;
+	(void)field;
+#endif
+}
+
 void EditorSuite::DrawDataComponentInspector(GameObject& obj, const ComponentInfo& info)
 {
 #ifdef USE_IMGUI
@@ -176,76 +257,7 @@ void EditorSuite::DrawDataComponentInspector(GameObject& obj, const ComponentInf
 		auto* base = static_cast<unsigned char*>(data->Data());
 		for (const ComponentField& field : info.fields) {
 			if (field.hidden || (info.fieldShown && !info.fieldShown(base, field))) continue;
-			void* ptr = base + field.offset;
-			const std::string overrideKey = std::string("components/") + info.name + "/" + field.name;
-			// "emitRate" -> "Emit Rate", translated; the field name stays the ImGui ID
-			const std::string labelText = std::string(Tr(HumanizeFieldName(field.name).c_str())) + "###" + field.name;
-			const char* label = labelText.c_str();
-			const bool limited = field.minValue < field.maxValue;
-			bool changed = false;
-			bool commitNow = false; // checkbox-like widgets record undo immediately, drags when released
-			switch (field.type) {
-			case ComponentFieldType::Float:
-				changed = ImGui::DragFloat(label, static_cast<float*>(ptr), 0.05f,
-					limited ? field.minValue : 0.0f, limited ? field.maxValue : 0.0f, "%.3f",
-					limited ? ImGuiSliderFlags_AlwaysClamp : ImGuiSliderFlags_None);
-				break;
-			case ComponentFieldType::Int:
-				if (field.choiceCount > 0) {
-					int& value = *static_cast<int*>(ptr);
-					const int current = std::clamp(value, 0, field.choiceCount - 1);
-					if (ImGui::BeginCombo(label, Tr(field.choices[current]))) {
-						for (int i = 0; i < field.choiceCount; ++i) {
-							if (ImGui::Selectable(Tr(field.choices[i]), i == current) && i != value) {
-								value = i;
-								changed = commitNow = true;
-							}
-						}
-						ImGui::EndCombo();
-					}
-					break;
-				}
-				changed = ImGui::DragInt(label, static_cast<int*>(ptr), 0.2f,
-					limited ? static_cast<int>(field.minValue) : 0, limited ? static_cast<int>(field.maxValue) : 0, "%d",
-					limited ? ImGuiSliderFlags_AlwaysClamp : ImGuiSliderFlags_None);
-				break;
-			case ComponentFieldType::Bool:
-				changed = ImGui::Checkbox(label, static_cast<bool*>(ptr));
-				commitNow = changed;
-				break;
-			case ComponentFieldType::Vector3:
-				changed = DrawVec3Control(label, *static_cast<Vector3*>(ptr), 0.0f, 85.0f, 1.0f, overrideKey.c_str());
-				commitNow = changed; // merged into one undo step while dragging
-				break;
-			case ComponentFieldType::Color:
-				changed = (field.size >= sizeof(float) * 4)
-					? ImGui::ColorEdit4(label, static_cast<float*>(ptr))
-					: ImGui::ColorEdit3(label, static_cast<float*>(ptr));
-				break;
-			case ComponentFieldType::Text:
-				changed = ImGui::InputText(label, static_cast<char*>(ptr), field.size);
-				break;
-			case ComponentFieldType::Asset:
-				changed = ImGui::InputText(label, static_cast<char*>(ptr), field.size);
-				// Drop a file from the Project panel onto the field
-				if (ImGui::BeginDragDropTarget()) {
-					if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("RIZE_ASSET_PATH")) {
-						strncpy_s(static_cast<char*>(ptr), field.size, static_cast<const char*>(payload->Data), _TRUNCATE);
-						changed = true;
-						commitNow = true;
-					}
-					ImGui::EndDragDropTarget();
-				}
-				break;
-			}
-			if (field.tooltip) ImGui::SetItemTooltip("%s", Tr(field.tooltip));
-			if (field.type != ComponentFieldType::Vector3) {
-				DrawPrefabOverrideSideline(obj, overrideKey.c_str());
-			}
-			if (changed) isSceneDirty_ = true;
-			if (commitNow || (field.type != ComponentFieldType::Vector3 && ImGui::IsItemDeactivatedAfterEdit())) {
-				PushUndoSnapshot();
-			}
+			DrawComponentFieldRow(obj, info, base, field);
 		}
 		if (info.drawExtra && data) info.drawExtra(*this, obj, *data);
 	}

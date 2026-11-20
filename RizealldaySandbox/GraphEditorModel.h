@@ -71,8 +71,8 @@ std::vector<const NodeDef*> SearchNodes(const NodeLibrary& library, const std::s
 inline constexpr const char* kMaterialTemplates[] = { "Soft Glow", "Scrolling Fire", "Dissolve", "Flipbook Smoke", "Energy Ring", "Blank" };
 NodeGraph MakeMaterialTemplate(const std::string& name);
 /// Starting points of a new particle graph ("Blank" = only Spawn Output and Update Output)
-inline constexpr const char* kParticleTemplates[] = { "Fountain", "Magic Swirl", "Burst", "Rising Embers", "Blank" };
+inline constexpr const char* kParticleTemplates[] = { "Fountain", "Magic Swirl", "Burst", "Rising Embers", "Tornado Debris", "Blank" };
 NodeGraph MakeParticleTemplate(const std::string& name);
 /// Starting points of a Mesh-domain Material Graph (the surface of a 3D object); "Blank" = just the Mesh Output
-inline constexpr const char* kMeshTemplates[] = { "Solid Color", "Dissolve", "Glass", "VAT Playback", "Blank" };
+inline constexpr const char* kMeshTemplates[] = { "Solid Color", "Dissolve", "Glass", "VAT Playback", "Tornado Wind", "Blank" };
 NodeGraph MakeMeshTemplate(const std::string& name);

@@ -192,58 +192,61 @@ void EditorSuite::RegisterVfxComponents()
 #endif
 }
 
-bool EditorSuite::DrawParticleLifetimeCurves(GpuParticlesComponent& p)
+bool EditorSuite::DrawParticleLifetimeCurves(GpuParticlesComponent& p, bool size, bool color)
 {
 #ifdef USE_IMGUI
 	bool changed = false;
 	ImDrawList* draw = ImGui::GetWindowDrawList();
-	// Size over lifetime: drag the keys up and down (the middle one also left and right)
-	ImGui::TextDisabled("%s", Tr("Size over Lifetime"));
-	const ImVec2 box = ImGui::GetCursorScreenPos();
-	const ImVec2 size(ImGui::GetContentRegionAvail().x, 90.0f);
-	const float top = (std::max)({ p.sizeStart, p.sizeEnd, p.useMiddleKey ? p.sizeMiddle : 0.0f, 0.1f }) * 1.25f;
-	draw->AddRectFilled(box, ImVec2(box.x + size.x, box.y + size.y), IM_COL32(30, 30, 36, 255));
-	const auto point = [&](float t, float value) { return ImVec2(box.x + size.x * t, box.y + size.y * (1.0f - value / top)); };
 	const float middleTime = std::clamp(p.middleTime, 0.01f, 0.99f);
-	if (p.useMiddleKey) {
-		draw->AddLine(point(0.0f, p.sizeStart), point(middleTime, p.sizeMiddle), IM_COL32(255, 170, 60, 255), 2.0f);
-		draw->AddLine(point(middleTime, p.sizeMiddle), point(1.0f, p.sizeEnd), IM_COL32(255, 170, 60, 255), 2.0f);
-	} else {
-		draw->AddLine(point(0.0f, p.sizeStart), point(1.0f, p.sizeEnd), IM_COL32(255, 170, 60, 255), 2.0f);
-	}
-	const auto key = [&](const char* id, float t, float& value, float* time) {
-		const ImVec2 at = point(t, value);
-		ImGui::SetCursorScreenPos(ImVec2(at.x - 6.0f, at.y - 6.0f));
-		ImGui::InvisibleButton(id, ImVec2(12.0f, 12.0f));
-		const bool active = ImGui::IsItemActive();
-		draw->AddCircleFilled(at, 5.0f, active || ImGui::IsItemHovered() ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 200, 120, 255));
-		if (active) {
-			const ImVec2 delta = ImGui::GetIO().MouseDelta;
-			value = (std::max)(0.0f, value - delta.y / size.y * top);
-			if (time) *time = std::clamp(*time + delta.x / size.x, 0.01f, 0.99f);
-			return true;
+	if (size) {
+		// Size over lifetime: drag the keys up and down (the middle one also left and right)
+		ImGui::TextDisabled("%s", Tr("Size over Lifetime"));
+		const ImVec2 box = ImGui::GetCursorScreenPos();
+		const ImVec2 area(ImGui::GetContentRegionAvail().x, 90.0f);
+		const float top = (std::max)({ p.sizeStart, p.sizeEnd, p.useMiddleKey ? p.sizeMiddle : 0.0f, 0.1f }) * 1.25f;
+		draw->AddRectFilled(box, ImVec2(box.x + area.x, box.y + area.y), IM_COL32(30, 30, 36, 255));
+		const auto point = [&](float t, float value) { return ImVec2(box.x + area.x * t, box.y + area.y * (1.0f - value / top)); };
+		if (p.useMiddleKey) {
+			draw->AddLine(point(0.0f, p.sizeStart), point(middleTime, p.sizeMiddle), IM_COL32(255, 170, 60, 255), 2.0f);
+			draw->AddLine(point(middleTime, p.sizeMiddle), point(1.0f, p.sizeEnd), IM_COL32(255, 170, 60, 255), 2.0f);
+		} else {
+			draw->AddLine(point(0.0f, p.sizeStart), point(1.0f, p.sizeEnd), IM_COL32(255, 170, 60, 255), 2.0f);
 		}
-		return false;
-	};
-	changed |= key("##SizeStart", 0.0f, p.sizeStart, nullptr);
-	changed |= key("##SizeEnd", 1.0f, p.sizeEnd, nullptr);
-	if (p.useMiddleKey) changed |= key("##SizeMiddle", middleTime, p.sizeMiddle, &p.middleTime);
-	ImGui::SetCursorScreenPos(ImVec2(box.x, box.y + size.y + 4.0f));
-	changed |= ImGui::Checkbox(TrId("Use Middle Key"), &p.useMiddleKey);
+		const auto key = [&](const char* id, float t, float& value, float* time) {
+			const ImVec2 at = point(t, value);
+			ImGui::SetCursorScreenPos(ImVec2(at.x - 6.0f, at.y - 6.0f));
+			ImGui::InvisibleButton(id, ImVec2(12.0f, 12.0f));
+			const bool active = ImGui::IsItemActive();
+			draw->AddCircleFilled(at, 5.0f, active || ImGui::IsItemHovered() ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 200, 120, 255));
+			if (active) {
+				const ImVec2 delta = ImGui::GetIO().MouseDelta;
+				value = (std::max)(0.0f, value - delta.y / area.y * top);
+				if (time) *time = std::clamp(*time + delta.x / area.x, 0.01f, 0.99f);
+				return true;
+			}
+			return false;
+		};
+		changed |= key("##SizeStart", 0.0f, p.sizeStart, nullptr);
+		changed |= key("##SizeEnd", 1.0f, p.sizeEnd, nullptr);
+		if (p.useMiddleKey) changed |= key("##SizeMiddle", middleTime, p.sizeMiddle, &p.middleTime);
+		ImGui::SetCursorScreenPos(ImVec2(box.x, box.y + area.y + 4.0f));
+		changed |= ImGui::Checkbox(TrId("Use Middle Key"), &p.useMiddleKey);
+	}
+	if (!color) return changed;
 
 	// Colour over lifetime: the gradient the particles go through, alpha drawn as darkness
 	ImGui::TextDisabled("%s", Tr("Color over Lifetime"));
 	const ImVec2 bar = ImGui::GetCursorScreenPos();
 	const float barWidth = ImGui::GetContentRegionAvail().x;
-	const auto color = [](const Vector4& c) {
+	const auto toU32 = [](const Vector4& c) {
 		const auto u8 = [](float v) { return static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f); };
 		return IM_COL32(u8(c.x * c.w), u8(c.y * c.w), u8(c.z * c.w), 255);
 	};
 	const float split = p.useMiddleKey ? middleTime : 0.5f;
-	const ImU32 mid = color(p.useMiddleKey ? p.colorMiddle : Vector4{ (p.colorStart.x + p.colorEnd.x) * 0.5f, (p.colorStart.y + p.colorEnd.y) * 0.5f,
+	const ImU32 mid = toU32(p.useMiddleKey ? p.colorMiddle : Vector4{ (p.colorStart.x + p.colorEnd.x) * 0.5f, (p.colorStart.y + p.colorEnd.y) * 0.5f,
 		(p.colorStart.z + p.colorEnd.z) * 0.5f, (p.colorStart.w + p.colorEnd.w) * 0.5f });
-	draw->AddRectFilledMultiColor(bar, ImVec2(bar.x + barWidth * split, bar.y + 18.0f), color(p.colorStart), mid, mid, color(p.colorStart));
-	draw->AddRectFilledMultiColor(ImVec2(bar.x + barWidth * split, bar.y), ImVec2(bar.x + barWidth, bar.y + 18.0f), mid, color(p.colorEnd), color(p.colorEnd), mid);
+	draw->AddRectFilledMultiColor(bar, ImVec2(bar.x + barWidth * split, bar.y + 18.0f), toU32(p.colorStart), mid, mid, toU32(p.colorStart));
+	draw->AddRectFilledMultiColor(ImVec2(bar.x + barWidth * split, bar.y), ImVec2(bar.x + barWidth, bar.y + 18.0f), mid, toU32(p.colorEnd), toU32(p.colorEnd), mid);
 	ImGui::Dummy(ImVec2(barWidth, 20.0f));
 	changed |= ImGui::ColorEdit4(TrId("Start##FxColor"), &p.colorStart.x, ImGuiColorEditFlags_NoInputs);
 	ImGui::SameLine();
@@ -255,6 +258,8 @@ bool EditorSuite::DrawParticleLifetimeCurves(GpuParticlesComponent& p)
 	return changed;
 #else
 	(void)p;
+	(void)size;
+	(void)color;
 	return false;
 #endif
 }

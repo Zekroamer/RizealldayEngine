@@ -186,83 +186,60 @@ void EditorSuite::DrawEffectStudioWindow()
 		if (!layer) root = nullptr;
 	}
 
-	// ---- Middle: the layer's graph slots (or settings), or the graph opened on its own ----
+	// ---- Middle: the node's parameter tabs, or a graph (opened under Advanced, from the Project panel or a list) ----
 	ImGui::BeginChild("##StudioCenter", ImVec2(areas.center, h), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 	std::vector<GraphSlot> slots;
-	int activeTab = 0; // 0 = Settings, i + 1 = slot i, -1 = a graph that is not one of the layer's
+	const GraphSlot* openSlot = nullptr; // the node's graph slot that holds the open graph
+	bool showTabs = false;
 	if (layer) {
 		slots = LayerGraphSlots(layer->components.Get<GpuParticlesComponent>(kGpuParticlesComponent),
 			layer->components.Get<TrailComponent>(kTrailComponent), layer->components.Get<MeshMaterialComponent>(kMeshMaterialComponent));
-		if (layer->id != studioLayerId_) { // another layer: its first graph opens, else its settings show
+		if (layer->id != studioLayerId_) { // another node: its parameters show; a graph that is not one of its own closes
 			studioLayerId_ = layer->id;
-			studioEmptyTab_ = 0;
-			const auto first = std::find_if(slots.begin(), slots.end(), [](const GraphSlot& s) { return !s.path.empty(); });
-			if (first != slots.end()) OpenMaterialGraph(first->path);
-			else CloseOpenGraph();
+			if (std::none_of(slots.begin(), slots.end(), [&](const GraphSlot& s) { return !s.path.empty() && s.path == materialEditorPath_; })) CloseOpenGraph();
 		}
-		if (!materialEditorPath_.empty()) {
-			activeTab = -1;
-			for (size_t i = 0; i < slots.size(); ++i) {
-				if (slots[i].path == materialEditorPath_) activeTab = static_cast<int>(i) + 1;
-			}
-		} else {
-			activeTab = std::clamp(studioEmptyTab_, 0, static_cast<int>(slots.size()));
-			if (activeTab > 0 && !slots[activeTab - 1].path.empty()) activeTab = 0;
+		for (const GraphSlot& s : slots) {
+			if (!s.path.empty() && s.path == materialEditorPath_) openSlot = &s;
 		}
-		// Tabs: Settings, one per graph slot, and a graph opened from elsewhere
+		// The root without a look of its own has only its timing (left): no tabs, a list of nodes instead
+		showTabs = layer != root;
+		for (const char* c : { kGpuParticlesComponent, kTrailComponent, kMeshMaterialComponent, kDecalComponent, kEffectCurvesComponent }) {
+			showTabs = showTabs || layer->components.Has(c);
+		}
 		const auto tab = [](const std::string& label, bool active) {
 			const bool clicked = ImGui::Selectable(label.c_str(), active, 0, ImVec2(ImGui::CalcTextSize(label.c_str(), nullptr, true).x + 10.0f, 0.0f));
 			ImGui::SameLine();
 			return clicked;
 		};
-		if (tab(std::format("{}##StudioTabSettings", Tr("Settings")), activeTab == 0)) {
-			CloseOpenGraph();
-			studioEmptyTab_ = 0;
-		}
-		ImGui::SetItemTooltip("%s", Tr("The layer's own components, as in the Inspector"));
-		for (size_t i = 0; i < slots.size(); ++i) {
-			const std::string label = std::format("{}{}##StudioTab{}", Tr(slots[i].label), slots[i].path.empty() ? " +" : "", i);
-			if (!tab(label, activeTab == static_cast<int>(i) + 1)) continue;
-			if (slots[i].path.empty()) {
-				CloseOpenGraph();
-				studioEmptyTab_ = static_cast<int>(i) + 1;
-			} else if (slots[i].path != materialEditorPath_) {
-				OpenMaterialGraph(slots[i].path);
+		static constexpr const char* kTabTips[] = {
+			"Life, how many particles at most, on / off and ready-made presets",
+			"How many are born and where: rate, bursts, the emitter's shape",
+			"Where the node sits and how particles move: speed, direction, gravity, floor",
+			"How the node and its particles turn",
+			"How big: the node's scale, size over life, stretch",
+			"Colour and brightness over life",
+			"How it is drawn: texture, sprite shape, blending, a model's or a decal's look",
+			"Material and particle graphs, curves" };
+		static_assert(std::size(kTabTips) == std::size(kEffectParamTabNames));
+		if (showTabs) {
+			for (size_t i = 0; i < std::size(kEffectParamTabNames); ++i) {
+				const EffectParamTab which = static_cast<EffectParamTab>(i);
+				if (tab(std::format("{}##StudioParamTab{}", Tr(kEffectParamTabNames[i]), i), materialEditorPath_.empty() && studioParamTab_ == which)) {
+					CloseOpenGraph();
+					studioParamTab_ = which;
+				}
+				ImGui::SetItemTooltip("%s", Tr(kTabTips[i]));
 			}
 		}
-		if (activeTab == -1) tab(std::format("{}##StudioTabOther", std::filesystem::path(materialEditorPath_).filename().string()), true);
+		if (!materialEditorPath_.empty()) tab(std::format("{}##StudioTabGraph", std::filesystem::path(materialEditorPath_).filename().string()), true);
 		ImGui::NewLine();
 		ImGui::Separator();
 	}
 
-	if (layer && activeTab == 0) {
+	if (layer && materialEditorPath_.empty()) {
 		ImGui::BeginChild("##StudioSettings", ImVec2(0.0f, 0.0f), false);
-		DrawLayerComponentsPane(layer, root);
+		DrawLayerComponentsPane(layer, root, showTabs ? studioParamTab_ : EffectParamTab::Common);
 		ImGui::EndChild();
-	} else if (layer && activeTab > 0 && slots[activeTab - 1].path.empty()) {
-		// An empty slot: a new graph from a template, given to this layer
-		const GraphSlot& slot = slots[activeTab - 1];
-		const GraphDomainInfo& domain = GraphDomainFor(slot.kind);
-		ImGui::TextWrapped("%s", Tr("This layer has no graph here yet. Start one from a template:"));
-		ImGui::SetNextItemWidth(220.0f);
-		if (ImGui::BeginCombo("##StudioNewGraph", Tr("New Graph..."))) {
-			for (const char* t : domain.templates) {
-				if (!ImGui::Selectable(Tr(t))) continue;
-				const std::string path = CreateGraphFile(slot.kind, layer->name, t);
-				size_t capacity = 0;
-				char* text = path.empty() ? nullptr : GraphSlotText(*layer, slot.component, slot.field, capacity);
-				if (!text) continue;
-				strncpy_s(text, capacity, path.c_str(), _TRUNCATE);
-				if (auto* p = slot.kind == GraphKind::Particle ? layer->components.Get<GpuParticlesComponent>(kGpuParticlesComponent) : nullptr) {
-					p->parameters[0] = '\0'; // the old graph's parameter values do not fit the new one
-				}
-				isSceneDirty_ = true;
-				PushUndoSnapshot();
-				OpenMaterialGraph(path);
-			}
-			ImGui::EndCombo();
-		}
-		ImGui::TextDisabled("%s", Tr(domain.description));
 	} else {
 		if (!materialEditorPath_.empty()) {
 			// Where else this graph is used: the open scene now, prefabs from the background scan
@@ -296,8 +273,8 @@ void EditorSuite::DrawEffectStudioWindow()
 				if (users.empty()) ImGui::TextDisabled("%s", Tr("Nothing uses it yet."));
 				ImGui::EndPopup();
 			}
-			if (layer && activeTab > 0) {
-				const GraphSlot& slot = slots[activeTab - 1];
+			if (layer && openSlot) {
+				const GraphSlot& slot = *openSlot;
 				ImGui::SameLine();
 				ImGui::BeginDisabled(studioPrefabsScanned_ && users.size() <= 1);
 				if (ImGui::SmallButton(TrId("Make Unique"))) {
