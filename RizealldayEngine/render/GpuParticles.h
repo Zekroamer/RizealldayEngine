@@ -69,6 +69,9 @@ struct GpuParticleSettings {
 	uint64_t parentEmitter = 0;  // 0 = from origin
 	float parentAgeMin = 0.0f;   // only parents at least this far through their life (0..1): bursts at the end
 	float inheritVelocity = 0.0f; // how much of the parent's velocity a new particle keeps (0..1)
+	float inheritSize = 0.0f;     // 0..1: towards the parent particle's size at spawn (a scale of this emitter's sizes)
+	float inheritRotation = 0.0f; // 0..1: towards the parent particle's rotation at spawn
+	float followParent = 0.0f;    // 0..1: how much of its parent particle's motion a living particle keeps getting
 };
 
 enum class GpuParticleShape : uint32_t { Point = 0, Sphere = 1, Box = 2, Cone = 3, Ring = 4, Count };

@@ -102,7 +102,7 @@ void EditorSuite::DrawEffectStudioWindow()
 	}
 
 	// What the window shows: the effect of the selection (when opened for effects), else only the open graph
-	const GameObject* selected = (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) ? &gameObjects_[selectedObjectIndex_] : nullptr;
+	const GameObject* selected = SelectedObject();
 	const uint32_t rootId = showEffectEditor_ && selected ? EffectRootOf(selected->id) : 0;
 	GameObject* root = rootId != 0 ? FindGameObjectById(rootId, false) : nullptr;
 	studioShowsEffect_ = root && root->components.Has(kEffectTimingComponent);

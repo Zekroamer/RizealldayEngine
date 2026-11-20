@@ -3,6 +3,7 @@
 #include "render/GpuParticles.h"
 #include "math/Matrix4x4.h"
 #include "NodeGraph.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
@@ -94,6 +95,8 @@ inline std::array<Vector4, kMaxGraphParameters> ResolveGraphParameterValues(cons
 inline constexpr const char* kGpuParticlesComponent = "GPU Particles";
 
 /// Many particles simulated on the GPU. Runs in Edit too, so effects can be tuned while watching them.
+/// GpuParticlesComponent::renderMode (an int field: the Inspector shows kParticleRenderModeNames)
+enum class ParticleRenderMode : int { Sprite = 0, Model = 1 };
 inline constexpr const char* kParticleRenderModeNames[] = { "Sprite", "Model" };
 
 struct GpuParticlesComponent {
@@ -139,6 +142,11 @@ struct GpuParticlesComponent {
 	bool spawnFromParent = false;  // new particles start at the living particles of the parent node's emitter
 	float parentAgeMin = 0.0f;     // ... only those at least this far through their life (0..1; 0.9 = a burst at the end)
 	float inheritVelocity = 0.0f;  // ... keeping this much of their velocity (0..1)
+	float inheritSize = 0.0f;      // ... taking this much of the parent particle's size (0..1)
+	float inheritRotation = 0.0f;  // ... and of its rotation (0..1)
+	float followParent = 0.0f;     // ... and moving along with it afterwards (0..1)
+
+	bool DrawsModels() const { return renderMode == static_cast<int>(ParticleRenderMode::Model); }
 
 	// Runtime, not saved
 	ParsedGraphParameters parsedParameters;
@@ -146,6 +154,24 @@ struct GpuParticlesComponent {
 	double lastTime = -1.0;
 	int effectGate = kEffectGateNone;
 };
+
+/// The order to simulate emitters in: each one after the emitter it spawns from (spawnParent[i] = the index of that
+/// emitter, -1 = none), so children and grandchildren read this frame's particles. Shorter chains first, otherwise the
+/// list order; a parent cycle cannot make it loop.
+inline std::vector<size_t> ParticleSpawnOrder(const std::vector<int>& spawnParent)
+{
+	const size_t n = spawnParent.size();
+	std::vector<size_t> depth(n, 0);
+	for (size_t i = 0; i < n; ++i) {
+		size_t d = 0;
+		for (int at = spawnParent[i]; at >= 0 && static_cast<size_t>(at) < n && d < n; at = spawnParent[static_cast<size_t>(at)]) ++d;
+		depth[i] = d;
+	}
+	std::vector<size_t> order(n);
+	for (size_t i = 0; i < n; ++i) order[i] = i;
+	std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return depth[a] < depth[b]; });
+	return order;
+}
 
 /// Names with '=' or ';' cannot be stored and are skipped
 inline std::string FormatEffectParameterValues(const std::map<std::string, Vector4>& values)

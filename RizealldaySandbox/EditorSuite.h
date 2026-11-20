@@ -13,6 +13,7 @@
 #include "PostLooks.h"
 #include "EffectTiming.h"
 #include "EffectParamTabs.h"
+#include "EffectTree.h"
 #include "NodeGraph.h"
 #include "GraphEditorModel.h"
 #include "PreviewPanel.h"
@@ -512,6 +513,8 @@ public:
 	// Effect Studio (EditorSuite_EffectStudio.cpp): layers + timeline | the layer's graph | details + preview, one window.
 	// Opened from the Window menu or an effect: with the layer area; from a graph (Project panel, Inspector): without it.
 	void DrawEffectStudioWindow();
+	/// The primary selection, nullptr when nothing (or an index that is out of range) is selected
+	GameObject* SelectedObject() { return selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size()) ? &gameObjects_[selectedObjectIndex_] : nullptr; }
 	bool EffectStudioOpen() const { return showEffectEditor_ || showMaterialGraph_ || !shaderEditorPath_.empty(); }
 	// Shader files (Assets/Shaders/*.hlsl) in the Studio's code tab
 	bool OpenShaderFile(const std::string& assetPath); // opens the Studio on its code tab
@@ -562,6 +565,8 @@ public:
 	bool ReparentEffectNode(uint32_t nodeId, uint32_t newParentId);
 	/// Node Tree: renames a node of an effect, one undo step; an empty name is refused
 	bool RenameEffectNode(uint32_t nodeId, const std::string& name);
+	/// Every object as the Node Tree sees it (id + children in order), for EffectTree
+	std::vector<EffectTreeNode> EffectTreeNodes() const;
 	/// A copy of the layer (and its children) next to it, at the same place; 0 when it is not a layer below a root
 	uint32_t DuplicateEffectLayer(uint32_t layerId);
 	/// Removes one layer (with its children) at the end of the frame; the effect's root becomes the selection, so the

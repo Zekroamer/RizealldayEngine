@@ -1541,5 +1541,15 @@
 	"Inherit Velocity": "速度を引き継ぐ",
 	"New particles start where the particles of the parent node are (trails behind sparks, firework bursts).\nThe parent node needs GPU Particles. Not with a particle graph on this node.": "新しいパーティクルは親ノードのパーティクルの位置から始まります（火花の軌跡、花火の破裂）。\n親ノードにGPUパーティクルが必要です。このノードにパーティクルグラフがある場合は使えません。",
 	"Only parent particles at least this far through their life: 0 = all along their way (a trail), 0.9 = at their end (a burst).": "寿命のうち少なくともこれだけ進んだ親パーティクルだけ：0＝道のりすべて（軌跡）、0.9＝最後（破裂）。",
-	"How much of the parent particle's speed and direction a new particle keeps (0 = none, 1 = all).": "新しいパーティクルが親パーティクルの速さと向きをどれだけ引き継ぐか（0＝なし、1＝すべて）。"
+	"How much of the parent particle's speed and direction a new particle keeps (0 = none, 1 = all).": "新しいパーティクルが親パーティクルの速さと向きをどれだけ引き継ぐか（0＝なし、1＝すべて）。",
+	"Fixed: one size for the whole life. Curve: the size changes over the life (start, middle, end).": "固定：寿命の間ずっと同じ大きさ。カーブ：寿命に沿って大きさが変わります（開始、中間、終了）。",
+	"Fixed: one colour for the whole life. Gradient: the colour and its fading change over the life.": "固定：寿命の間ずっと同じ色。グラデーション：寿命に沿って色と透明度が変わります。",
+	"Curves": "カーブ",
+	"Pick a node with particles (size and colour over life) or with Effect Curves to see its curves here.": "パーティクル（寿命に沿ったサイズと色）やエフェクトカーブのあるノードを選ぶと、ここにカーブが出ます。",
+	"Inherit Size": "サイズを引き継ぐ",
+	"Inherit Rotation": "回転を引き継ぐ",
+	"Follow Parent": "親について行く",
+	"1 = a new particle's size is multiplied by its parent particle's size (big rockets, big sparks). 0 = its own size only.": "1＝新しいパーティクルの大きさに親パーティクルの大きさを掛けます（大きなロケットには大きな火花）。0＝自分の大きさだけ。",
+	"How much of the parent particle's rotation a new particle starts with (0..1).": "新しいパーティクルが最初に親パーティクルの回転をどれだけ受け継ぐか（0〜1）。",
+	"1 = a particle keeps moving with its parent particle while that one lives (sparks riding a comet). 0 = it stays where it was born.": "1＝親パーティクルが生きている間、一緒に動き続けます（彗星に乗る火花）。0＝生まれた場所に残ります。"
 }

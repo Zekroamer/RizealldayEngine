@@ -1,11 +1,17 @@
 ﻿// Moves every particle of one emitter and respawns the ring range [emitStart, emitStart + emitCount).
+// 48 bytes; keep in sync with kParticleBytes (GpuParticles.cpp), GpuParticle.VS.hlsl and GpuParticleMesh.hlsli
 struct Particle
 {
     float3 position;
     float age;
     float3 velocity;
-    float life; // age >= life: dead
+    float life;      // age >= life: dead
+    float sizeScale; // times the size keys (taken from a parent particle)
+    float rotation;  // degrees (taken from a parent particle)
+    uint parent;     // the parent particle it follows; kNoParent = none
+    float pad;
 };
+static const uint kNoParent = 0xFFFFFFFFu;
 RWStructuredBuffer<Particle> gParticles : register(u0);
 // Spawn from a parent emitter's particles: its buffer as bytes (32- or 64-byte particles start with the same four fields)
 ByteAddressBuffer gParents : register(t0);
@@ -39,8 +45,31 @@ cbuffer Constants : register(b0)
     uint gParentStride;     // bytes per parent particle
     float gParentAgeMin;    // only parents at least this far through their life (0..1)
     float gInheritVelocity; // how much of the parent's velocity a new particle keeps
+    float gParentSizeStart; // a fixed-settings parent's size keys (its particles keep only a scale)
+    float gParentSizeMiddle;
+    float gParentSizeEnd;
+    float gParentMiddleTime; // < 0: two keys
+    float gInheritSize;     // 0..1: the new particle's size scale moves towards the parent particle's size
+    float gInheritRotation; // 0..1: ... its rotation towards the parent particle's rotation
+    float gFollow;          // 0..1: how much of its parent particle's motion a living particle keeps getting
     float gPad;
+    float gPad2;
 };
+
+// A parent particle's current size and rotation: graph particles (64 bytes) store them, fixed ones (48) keep a scale
+// of their emitter's size keys
+float ParentKey(float t)
+{
+    if (gParentMiddleTime < 0.0f) return lerp(gParentSizeStart, gParentSizeEnd, t);
+    return t < gParentMiddleTime ? lerp(gParentSizeStart, gParentSizeMiddle, t / gParentMiddleTime)
+        : lerp(gParentSizeMiddle, gParentSizeEnd, (t - gParentMiddleTime) / (1.0f - gParentMiddleTime));
+}
+float2 ParentSizeRotation(uint at, float age, float life)
+{
+    if (gParentStride >= 64u) return float2(asfloat(gParents.Load(at + 48u)), asfloat(gParents.Load(at + 52u)));
+    const float t = life > 0.0f ? saturate(age / life) : 0.0f;
+    return float2(ParentKey(t) * asfloat(gParents.Load(at + 32u)), asfloat(gParents.Load(at + 36u)));
+}
 
 uint Pcg(uint value)
 {
@@ -128,6 +157,9 @@ void main(uint3 id : SV_DispatchThreadID)
         const float3 offset = SpawnOffset(u1, u2, u3);
         float3 origin = gOrigin;
         float3 inherited = float3(0.0f, 0.0f, 0.0f);
+        p.sizeScale = 1.0f;
+        p.rotation = 0.0f;
+        p.parent = kNoParent;
         if (gParentCount > 0u)
         {
             // A few random parents: the first one alive and old enough is the birthplace; none = this slot stays empty
@@ -141,6 +173,10 @@ void main(uint3 id : SV_DispatchThreadID)
                 {
                     origin = positionAge.xyz;
                     inherited = velocityLife.xyz * gInheritVelocity;
+                    const float2 sizeRotation = ParentSizeRotation(parent * gParentStride, positionAge.w, velocityLife.w);
+                    p.sizeScale = lerp(1.0f, sizeRotation.x, saturate(gInheritSize));
+                    p.rotation = sizeRotation.y * saturate(gInheritRotation);
+                    p.parent = gFollow > 0.0f ? parent : kNoParent;
                     found = true;
                 }
             }
@@ -163,6 +199,21 @@ void main(uint3 id : SV_DispatchThreadID)
         p.velocity += gGravity * gDeltaTime;
         p.velocity *= saturate(1.0f - gDrag * gDeltaTime);
         p.position += p.velocity * gDeltaTime;
+        // Following: the parent particle's motion this step is added, while it lives and is still the same particle
+        // (a parent younger than its child is a new particle in a reused slot)
+        if (p.parent != kNoParent && gParentCount > 0u && p.parent < gParentCount)
+        {
+            const float4 positionAge = asfloat(gParents.Load4(p.parent * gParentStride));
+            const float4 velocityLife = asfloat(gParents.Load4(p.parent * gParentStride + 16u));
+            if (positionAge.w < velocityLife.w && positionAge.w + 1.0e-3f >= p.age)
+            {
+                p.position += velocityLife.xyz * gDeltaTime * gFollow;
+            }
+            else
+            {
+                p.parent = kNoParent;
+            }
+        }
         if (gCollideWithFloor != 0u && p.position.y < gFloorHeight)
         {
             p.position.y = gFloorHeight;

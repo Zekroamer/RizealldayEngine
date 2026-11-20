@@ -16,6 +16,17 @@ RenderTexture::~RenderTexture()
 	depthResource_.Reset();
 }
 
+void RenderTexture::SetClearColor(const float color[4])
+{
+	if (!color || std::memcmp(color, clearColor_, sizeof(float) * 4) == 0) return;
+	const float next[4] = { color[0], color[1], color[2], color[3] };
+	if (!isInitialized_ || !dxCommon_) {
+		std::memcpy(clearColor_, next, sizeof(next));
+		return;
+	}
+	Initialize(dxCommon_, width_, height_, rtvIndex_, dsvIndex_, srvIndex_, next, hdrScene_, depthSrvIndex_); // the old resources are released once the GPU is done
+}
+
 void RenderTexture::Initialize(
 	DirectXCommon* dxCommon,
 	uint32_t width,
@@ -31,6 +42,11 @@ void RenderTexture::Initialize(
 	width_ = width;
 	height_ = height;
 	isInitialized_ = false;
+	rtvIndex_ = rtvIndex;
+	dsvIndex_ = dsvIndex;
+	srvIndex_ = srvIndex;
+	depthSrvIndex_ = depthSrvIndex;
+	hdrScene_ = hdrScene;
 
 	if (!dxCommon_ || dxCommon_->IsDeviceLost() || !dxCommon_->GetDevice()) {
 		return;

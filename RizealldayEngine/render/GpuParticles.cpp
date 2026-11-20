@@ -10,7 +10,7 @@
 #include <cmath>
 
 namespace {
-	constexpr uint32_t kParticleBytes = 32; // Particle in GpuParticle.CS.hlsl
+	constexpr uint32_t kParticleBytes = 48; // Particle in GpuParticle.CS.hlsl, GpuParticle.VS.hlsl, GpuParticleMesh.hlsli
 	constexpr uint32_t kGraphParticleBytes = 64; // GraphParticle in ParticleGraphShaderSource and GpuParticleGraph.VS.hlsl
 
 	struct GraphConstants {
@@ -34,9 +34,11 @@ namespace {
 		Vector3 shapeAxisX; float shapeRadius; // float3 + scalar per 16 bytes, as the HLSL cbuffer packs them
 		Vector3 shapeAxisY; uint32_t velocityMode;
 		Vector3 shapeAxisZ; uint32_t parentCount;
-		uint32_t parentStride; float parentAgeMin, inheritVelocity, pad;
+		uint32_t parentStride; float parentAgeMin, inheritVelocity;
+		float parentSizeStart, parentSizeMiddle, parentSizeEnd, parentMiddleTime;
+		float inheritSize, inheritRotation, follow, pad, pad2;
 	};
-	static_assert(sizeof(ComputeConstants) == 40 * 4, "keep in sync with the Constants cbuffer in GpuParticle.CS.hlsl");
+	static_assert(sizeof(ComputeConstants) == 48 * 4, "keep in sync with the Constants cbuffer in GpuParticle.CS.hlsl");
 
 	struct DrawConstants {
 		Matrix4x4 viewProjection;
@@ -462,6 +464,16 @@ void GpuParticles::Simulate(ID3D12GraphicsCommandList* cmdList, uint64_t id, con
 	constants.parentStride = parent ? (parent->usesGraph ? kGraphParticleBytes : kParticleBytes) : 0u;
 	constants.parentAgeMin = std::isfinite(settings.parentAgeMin) ? std::clamp(settings.parentAgeMin, 0.0f, 1.0f) : 0.0f;
 	constants.inheritVelocity = std::isfinite(settings.inheritVelocity) ? settings.inheritVelocity : 0.0f;
+	const auto unit = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
+	constants.inheritSize = unit(settings.inheritSize);
+	constants.inheritRotation = unit(settings.inheritRotation);
+	constants.follow = unit(settings.followParent);
+	if (parent) { // a fixed-settings parent: its particles keep only a scale of these keys
+		constants.parentSizeStart = parent->settings.sizeStart;
+		constants.parentSizeMiddle = parent->settings.sizeMiddle;
+		constants.parentSizeEnd = parent->settings.sizeEnd;
+		constants.parentMiddleTime = parent->settings.useMiddleKey ? std::clamp(parent->settings.middleTime, 0.001f, 0.999f) : -1.0f;
+	}
 	if (settings.parentEmitter != 0 && !parent) constants.emitCount = 0; // nothing to spawn from yet
 	emitter.seed = emitter.seed * 1664525u + 1013904223u;
 	emitter.ringHead = (emitter.ringHead + count) % capacity;

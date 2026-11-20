@@ -2330,10 +2330,13 @@ TEST_CASE(Export, StandaloneFolderIsMinimalAndUsesRuntime)
 	REQUIRE(s.SaveScene(A::ScenePath(s)));
 	std::ofstream(root / "GameScripts" / "Scripts" / "UsesResource.cpp") << "const char* kTex = \"Resources/Texture/circle.png\";\n";
 	std::ofstream(root / "ProjectSettings" / "input.json") << "{}";
+	const std::string shaderFile = s.CreateShaderFile("Glow", "Glow"); // graphs compile it in the game too
+	REQUIRE(!shaderFile.empty());
 
 	const fs::path out = base / "Out";
 	A::SetBuildOutputDir(s, out.string());
 	REQUIRE(s.ExportStandaloneGame());
+	CHECK_MSG(fs::exists(out / fs::path(shaderFile)), "the shader file must be exported: " + shaderFile);
 
 	// The Release runtime, not the running editor
 	const fs::path runtime = s.ResolveRuntimeDir();
@@ -9369,6 +9372,86 @@ TEST_CASE(Effects, NewEffectAssetOpensAloneAndLeavesTheSceneAsItWas)
 	A::ShowEffectEditor(s) = false;
 }
 
+TEST_CASE(Effects, ChildEmittersSimulateAfterTheEmitterTheySpawnFrom)
+{
+	// [0] a grandchild of [2], [1] alone, [2] a child of [3], [3] a rocket: parents always come first
+	const std::vector<size_t> order = ParticleSpawnOrder({ 2, -1, 3, -1 });
+	REQUIRE(order.size() == 4u);
+	const auto at = [&](size_t i) { return std::find(order.begin(), order.end(), i) - order.begin(); };
+	CHECK(at(3) < at(2));
+	CHECK(at(2) < at(0));
+	CHECK(at(1) < at(2)); // emitters without a parent keep the list order, before every child
+	// A broken file with a parent cycle still gives every emitter once
+	const std::vector<size_t> cycle = ParticleSpawnOrder({ 1, 0, -1 });
+	CHECK(cycle.size() == 3u);
+	CHECK(ParticleSpawnOrder({}).empty());
+}
+
+TEST_CASE(Effects, GraphOfTheSelectedParticleLayerEditsAndSaves)
+{
+	// Ticket 01: opening an effect, the particle layer stays selected while its graph is edited and saved
+	namespace fs = std::filesystem;
+	A::ProjectRoot(s) = A::TempRoot() / "LayerGraphProject";
+	fs::remove_all(A::ProjectRoot(s) / "Assets");
+	s.ClearPrefabCache();
+	const std::string name = s.CreateEffectAsset("Blank");
+	REQUIRE(!name.empty());
+	REQUIRE(A::Primary(s) >= 0);
+	const uint32_t layer = A::Objects(s)[A::Primary(s)].id;
+	REQUIRE(Particles(s, layer) != nullptr);
+	const std::string material = s.CreateEffectMaterial("Look", "Soft Glow");
+	REQUIRE(!material.empty());
+	strncpy_s(Particles(s, layer)->material, material.c_str(), _TRUNCATE);
+	REQUIRE(s.OpenMaterialGraph(material));
+	GraphEditorModel& m = A::MaterialEditor(s);
+	const size_t before = m.graph.nodes.size();
+	REQUIRE(m.AddNode("Time", -600.0f, 400.0f) != 0);
+	CHECK(m.graph.nodes.size() == before + 1);
+	REQUIRE(s.SaveMaterialGraph());
+	// Still the same layer, and the file has the new node
+	REQUIRE(A::Primary(s) >= 0);
+	CHECK(A::Objects(s)[A::Primary(s)].id == layer);
+	std::ifstream in(A::ProjectRoot(s) / fs::path(material));
+	const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	CHECK(text.find("\"Time\"") != std::string::npos);
+	A::CloseMaterialGraph(s);
+	s.StopEffectPreview();
+	s.ClosePrefabMode();
+}
+
+TEST_CASE(Effects, OldEffectsInTheScenePlayAndPlayEffectUsesItsPosition)
+{
+	// Ticket 02: an effect made in the scene the old way (no asset) still plays in Play, unchanged
+	A::ProjectRoot(s) = A::TempRoot() / "OldEffectProject";
+	s.ClearPrefabCache();
+	const uint32_t old = s.CreateEffectFromTemplate("Explosion", { 0.0f, 0.0f, 0.0f });
+	REQUIRE(old != 0);
+	const uint32_t fireball = ChildNamed(s, old, "Fireball");
+	REQUIRE(Particles(s, fireball) != nullptr);
+	s.StartPlayMode();
+	const uint32_t inPlay = ChildNamed(s, old, "Fireball"); // Play keeps the ids
+	s.UpdateEffects(0.05f);
+	REQUIRE(Particles(s, inPlay) != nullptr);
+	CHECK(Particles(s, inPlay)->effectGate == kEffectGateOn);
+	// PlayEffect / InstantiatePrefab by asset path: the effect starts where it is asked to
+	REQUIRE(s.SavePrefab(old, "Boom2"));
+	const Vector3 where{ 4.0f, 1.5f, -2.0f };
+	ScriptGameObjectView* view = s.QueuePrefabSpawn("Assets/Prefabs/Boom2.prefab.json", where);
+	REQUIRE(view != nullptr);
+	s.ProcessPendingSpawns();
+	const GameObject* spawned = nullptr;
+	for (const GameObject& obj : A::Objects(s)) {
+		if (obj.prefabSource == "Boom2" && obj.parentId < 0) spawned = &obj;
+	}
+	REQUIRE(spawned != nullptr);
+	CHECK_NEAR(spawned->translation.x, where.x, 1e-4f);
+	CHECK_NEAR(spawned->translation.y, where.y, 1e-4f);
+	CHECK_NEAR(spawned->translation.z, where.z, 1e-4f);
+	s.StopPlayMode();
+	s.QueueDeleteGameObjectById(old);
+	s.ProcessPendingDeletes();
+}
+
 TEST_CASE(Effects, EffectPlayerPlaysItsAssetInPlayOnce)
 {
 	A::ProjectRoot(s) = A::TempRoot() / "EffectPlayerProject";
@@ -9490,6 +9573,34 @@ TEST_CASE(EffectParams, EveryParticleAndTrailFieldIsInExactlyOneTab)
 	CHECK(FindEffectParam(kTrailComponent, "material")->tab == EffectParamTab::Advanced);
 }
 
+TEST_CASE(EffectParams, SizeAndColorKeysAreFixedOrACurve)
+{
+	// Fixed while every key that is used has the same value
+	CHECK(IsFixedKeys(0.5f, 0.9f, 0.5f, false)); // the middle key is not used
+	CHECK(!IsFixedKeys(0.5f, 0.9f, 0.5f, true));
+	CHECK(!IsFixedKeys(0.5f, 0.5f, 0.0f, false));
+	// Fixed: every key takes the start value (the middle flag stays: colour and size share it)
+	float a = 0.4f, mid = 0.8f, b = 0.0f;
+	SetKeysFixed(a, mid, b);
+	CHECK(a == 0.4f);
+	CHECK(mid == 0.4f);
+	CHECK(b == 0.4f);
+	// Curve from Fixed: it starts at the value and fades to nothing, so the change shows at once
+	SetKeysCurve(a, mid, b);
+	CHECK(a == 0.4f);
+	CHECK(b == 0.0f);
+	// Colours: the same rules on all four channels; a gradient fades its alpha
+	Vector4 c0{ 1.0f, 0.5f, 0.2f, 1.0f }, cm{ 0.0f, 0.0f, 0.0f, 0.0f }, c1{ 1.0f, 0.5f, 0.2f, 1.0f };
+	CHECK(IsFixedKeys(c0, cm, c1, false));
+	CHECK(!IsFixedKeys(c0, cm, c1, true));
+	SetKeysFixed(c0, cm, c1);
+	CHECK(cm.x == 1.0f);
+	CHECK(c1.w == 1.0f);
+	SetKeysCurve(c0, cm, c1);
+	CHECK(c1.x == 1.0f);
+	CHECK(c1.w == 0.0f);
+}
+
 TEST_CASE(EffectParams, RangeModeFollowsTheValues)
 {
 	CHECK(!IsRandomRange(1.0f, 1.0f));
@@ -9522,6 +9633,29 @@ TEST_CASE(EffectTree, RowsFollowTheTreeDepthFirstAndSkipFoldedChildren)
 	// A broken file with a cycle must not loop forever
 	const std::vector<EffectTreeNode> cycle = { { 1, { 2 } }, { 2, { 1 } } };
 	CHECK(BuildEffectTreeRows(cycle, 1, {}).size() == 2);
+}
+
+TEST_CASE(EffectTree, PlansNamesDeletesAndDuplicates)
+{
+	// A new child gets the first free name among its siblings
+	CHECK(UniqueChildName({}, "Particles") == "Particles");
+	CHECK(UniqueChildName({ "Particles", "Trail" }, "Particles") == "Particles 2");
+	CHECK(UniqueChildName({ "Particles", "Particles 2" }, "Particles") == "Particles 3");
+	// A delete takes the node and everything under it; the root and objects outside the effect are refused
+	const std::vector<EffectTreeNode> nodes = { { 1, { 2, 3 } }, { 2, { 4 } }, { 3, {} }, { 4, {} }, { 9, {} } };
+	std::vector<uint32_t> gone = EffectSubtree(nodes, 2);
+	std::sort(gone.begin(), gone.end());
+	CHECK(gone == std::vector<uint32_t>({ 2, 4 }));
+	CHECK(CanDeleteEffectNode(nodes, 1, 3));
+	CHECK(!CanDeleteEffectNode(nodes, 1, 1));
+	CHECK(!CanDeleteEffectNode(nodes, 1, 9));
+	// Duplicating follows the same rule (the copy goes next to the node)
+	CHECK(CanDuplicateEffectNode(nodes, 1, 2));
+	CHECK(!CanDuplicateEffectNode(nodes, 1, 1));
+	CHECK(!CanDuplicateEffectNode(nodes, 1, 9));
+	// A parent cycle in a broken file never repeats a node
+	const std::vector<EffectTreeNode> cycle = { { 1, { 2 } }, { 2, { 1 } } };
+	CHECK(EffectSubtree(cycle, 1).size() == 2u);
 }
 
 TEST_CASE(EffectTree, ReparentOnlyInsideTheEffectAndNeverUnderItself)
@@ -10929,6 +11063,70 @@ TEST_CASE(Vfx, ChildParticlesSpawnFromTheirParentsParticles)
 	// From the rockets: on the left and up high; on their own: on the right, where the node is
 	CHECK_MSG(fromRockets.x + 2.0f < ownPlace.x, std::format("sparks at x {:.1f}, own place at {:.1f}", fromRockets.x, ownPlace.x));
 	CHECK_MSG(fromRockets.y + 1.0f < ownPlace.y, std::format("sparks at y {:.1f}, own place at {:.1f}", fromRockets.y, ownPlace.y));
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Vfx, ChildParticlesFollowAndTakeTheSizeOfTheirParents)
+{
+	AimParticleTestCamera(s);
+	s.UpdateWorldMatrices();
+	A::State(s) = EditorSceneState::Play;
+	A::GameTime(s) = 0.0;
+	GpuParticles::GetInstance()->Clear();
+	CaptureGameViewSignature(s);
+	const std::vector<float> empty = CaptureGameViewSignature(s);
+	double clock = 0.0;
+	// Parents fly to the right (unseen: alpha 0); their children are born on them and stand still on their own
+	const auto shoot = [&](float follow, float inheritSize, float parentSize) {
+		const uint32_t parentId = s.CreateGameObject("Movers", GameObjectType::Empty).id;
+		s.FindGameObjectById(parentId, false)->translation = { -6.0f, 1.0f, 0.0f };
+		CHECK(s.AddComponentByName(*s.FindGameObjectById(parentId, false), kGpuParticlesComponent));
+		auto* movers = Particles(s, parentId);
+		movers->emitRate = 6.0f;
+		movers->capacity = 32;
+		movers->direction = { 1.0f, 0.0f, 0.0f };
+		movers->spreadDegrees = 0.0f;
+		movers->speedMin = movers->speedMax = 6.0f;
+		movers->lifeMin = movers->lifeMax = 3.0f;
+		movers->sizeStart = movers->sizeEnd = parentSize;
+		movers->colorStart = movers->colorEnd = { 1.0f, 1.0f, 1.0f, 0.0f };
+		movers->additive = false;
+		const uint32_t childId = s.CreateGameObject("Riders", GameObjectType::Empty).id;
+		CHECK(s.ReparentGameObject(childId, static_cast<int>(parentId), false));
+		CHECK(s.AddComponentByName(*s.FindGameObjectById(childId, false), kGpuParticlesComponent));
+		auto* riders = Particles(s, childId);
+		riders->spawnFromParent = true;
+		riders->emitRate = 120.0f;
+		riders->capacity = 600;
+		riders->speedMin = riders->speedMax = 0.6f; // a small cloud around each parent particle (all on one point would be too small to measure)
+		riders->spreadDegrees = 180.0f;
+		riders->drag = 1.5f;
+		riders->lifeMin = riders->lifeMax = 2.5f;
+		riders->sizeStart = riders->sizeEnd = 0.5f;
+		riders->colorStart = riders->colorEnd = { 0.2f, 1.0f, 0.4f, 1.0f };
+		riders->additive = false;
+		riders->followParent = follow;
+		riders->inheritSize = inheritSize;
+		s.UpdateWorldMatrices();
+		std::vector<float> picture;
+		for (double time = 0.0; time < 1.6; time += 0.05) {
+			clock += 0.05;
+			A::GameTime(s) = clock;
+			picture = CaptureGameViewSignature(s);
+		}
+		s.QueueDeleteGameObjectById(parentId);
+		s.ProcessPendingDeletes();
+		return BlobOf(empty, picture);
+	};
+	const ScreenBlob riding = shoot(1.0f, 0.0f, 1.0f);
+	const ScreenBlob trail = shoot(0.0f, 0.0f, 1.0f);
+	CHECK_MSG(trail.weight > 20.0f && riding.weight > 20.0f, std::format("weights {:.0f} / {:.0f}", trail.weight, riding.weight));
+	// Following: they go along with their parents, so the cloud sits further right than a trail left behind
+	CHECK_MSG(riding.x > trail.x + 0.5f, std::format("riding at x {:.1f}, trail at {:.1f}", riding.x, trail.x));
+	// Inherit Size 1 with parents of size 3: children three times as big cover much more
+	const ScreenBlob big = shoot(0.0f, 1.0f, 3.0f);
+	CHECK_MSG(big.weight > trail.weight * 1.5f, std::format("inherited size {:.0f}, own size {:.0f}", big.weight, trail.weight));
 	A::State(s) = EditorSceneState::Edit;
 	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
 }

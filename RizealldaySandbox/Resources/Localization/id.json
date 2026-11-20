@@ -1541,5 +1541,15 @@
 	"Inherit Velocity": "Warisi Kecepatan",
 	"New particles start where the particles of the parent node are (trails behind sparks, firework bursts).\nThe parent node needs GPU Particles. Not with a particle graph on this node.": "Partikel baru muncul di posisi partikel node induk (jejak di belakang percikan, ledakan kembang api).\nNode induk harus punya GPU Particles. Tidak berlaku jika node ini memakai particle graph.",
 	"Only parent particles at least this far through their life: 0 = all along their way (a trail), 0.9 = at their end (a burst).": "Hanya partikel induk yang sudah sejauh ini dari umurnya: 0 = sepanjang jalan (jejak), 0.9 = di ujungnya (ledakan).",
-	"How much of the parent particle's speed and direction a new particle keeps (0 = none, 1 = all).": "Seberapa banyak kecepatan dan arah partikel induk yang dibawa partikel baru (0 = tidak ada, 1 = semua)."
+	"How much of the parent particle's speed and direction a new particle keeps (0 = none, 1 = all).": "Seberapa banyak kecepatan dan arah partikel induk yang dibawa partikel baru (0 = tidak ada, 1 = semua).",
+	"Fixed: one size for the whole life. Curve: the size changes over the life (start, middle, end).": "Tetap: satu ukuran sepanjang umur. Kurva: ukuran berubah sepanjang umur (awal, tengah, akhir).",
+	"Fixed: one colour for the whole life. Gradient: the colour and its fading change over the life.": "Tetap: satu warna sepanjang umur. Gradien: warna dan pudarnya berubah sepanjang umur.",
+	"Curves": "Kurva",
+	"Pick a node with particles (size and colour over life) or with Effect Curves to see its curves here.": "Pilih node yang punya partikel (ukuran dan warna sepanjang umur) atau Effect Curves untuk melihat kurvanya di sini.",
+	"Inherit Size": "Warisi Ukuran",
+	"Inherit Rotation": "Warisi Rotasi",
+	"Follow Parent": "Ikuti Induk",
+	"1 = a new particle's size is multiplied by its parent particle's size (big rockets, big sparks). 0 = its own size only.": "1 = ukuran partikel baru dikalikan dengan ukuran partikel induknya (roket besar, percikan besar). 0 = hanya ukurannya sendiri.",
+	"How much of the parent particle's rotation a new particle starts with (0..1).": "Seberapa banyak rotasi partikel induk yang dibawa partikel baru saat muncul (0..1).",
+	"1 = a particle keeps moving with its parent particle while that one lives (sparks riding a comet). 0 = it stays where it was born.": "1 = partikel terus bergerak bersama partikel induknya selama induk hidup (percikan yang menumpang komet). 0 = tetap di tempat ia muncul."
 }

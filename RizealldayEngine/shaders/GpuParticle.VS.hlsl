@@ -1,11 +1,15 @@
 ﻿#include "GpuParticle.hlsli"
 
-struct Particle
+struct Particle // 48 bytes, as in GpuParticle.CS.hlsl
 {
     float3 position;
     float age;
     float3 velocity;
     float life;
+    float sizeScale;
+    float rotation; // degrees
+    uint parent;
+    float pad;
 };
 StructuredBuffer<Particle> gParticles : register(t0);
 
@@ -27,8 +31,11 @@ GpuParticleVSOutput main(uint vertexId : SV_VertexID, uint instanceId : SV_Insta
     };
     GpuParticleVSOutput output;
     const Particle p = gParticles[instanceId];
-    const float2 corner = kCorners[vertexId];
-    output.uv = corner * float2(0.5f, -0.5f) + 0.5f;
+    const float2 baseCorner = kCorners[vertexId];
+    output.uv = baseCorner * float2(0.5f, -0.5f) + 0.5f;
+    // A rotation taken from a parent particle turns the quad on screen
+    const float angle = p.rotation * 0.01745329f;
+    const float2 corner = float2(baseCorner.x * cos(angle) - baseCorner.y * sin(angle), baseCorner.x * sin(angle) + baseCorner.y * cos(angle));
     if (p.age >= p.life)
     {
         output.position = float4(0.0f, 0.0f, 0.0f, 0.0f); // clipped
@@ -37,7 +44,7 @@ GpuParticleVSOutput main(uint vertexId : SV_VertexID, uint instanceId : SV_Insta
         return output;
     }
     const float t = p.age / p.life;
-    const float size = Key(t, gSizeStart.xxxx, gSizeMiddle.xxxx, gSizeEnd.xxxx).x;
+    const float size = Key(t, gSizeStart.xxxx, gSizeMiddle.xxxx, gSizeEnd.xxxx).x * p.sizeScale;
     float3 across = gCameraRight;
     float3 along = gCameraUp;
     float stretchLength = 1.0f;

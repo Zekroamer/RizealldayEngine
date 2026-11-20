@@ -132,7 +132,10 @@ void EditorSuite::RegisterVfxComponents()
 		RIZE_FIELD(GpuParticlesComponent, model, ComponentFieldType::Asset, 0.0f, 0.0f),
 		RIZE_FIELD(GpuParticlesComponent, spawnFromParent, ComponentFieldType::Bool, 0.0f, 0.0f),
 		RIZE_FIELD(GpuParticlesComponent, parentAgeMin, ComponentFieldType::Float, 0.0f, 1.0f),
-		RIZE_FIELD(GpuParticlesComponent, inheritVelocity, ComponentFieldType::Float, 0.0f, 1.0f) });
+		RIZE_FIELD(GpuParticlesComponent, inheritVelocity, ComponentFieldType::Float, 0.0f, 1.0f),
+		RIZE_FIELD(GpuParticlesComponent, inheritSize, ComponentFieldType::Float, 0.0f, 1.0f),
+		RIZE_FIELD(GpuParticlesComponent, inheritRotation, ComponentFieldType::Float, 0.0f, 1.0f),
+		RIZE_FIELD(GpuParticlesComponent, followParent, ComponentFieldType::Float, 0.0f, 1.0f) });
 	for (ComponentField& field : particles.fields) {
 		const std::string_view name = field.name;
 		const auto choose = [&](const char* const* names, size_t count) {
@@ -164,6 +167,9 @@ void EditorSuite::RegisterVfxComponents()
 		else if (name == "spawnFromParent") field.tooltip = "New particles start where the particles of the parent node are (trails behind sparks, firework bursts).\nThe parent node needs GPU Particles. Not with a particle graph on this node.";
 		else if (name == "parentAgeMin") field.tooltip = "Only parent particles at least this far through their life: 0 = all along their way (a trail), 0.9 = at their end (a burst).";
 		else if (name == "inheritVelocity") field.tooltip = "How much of the parent particle's speed and direction a new particle keeps (0 = none, 1 = all).";
+		else if (name == "inheritSize") field.tooltip = "1 = a new particle's size is multiplied by its parent particle's size (big rockets, big sparks). 0 = its own size only.";
+		else if (name == "inheritRotation") field.tooltip = "How much of the parent particle's rotation a new particle starts with (0..1).";
+		else if (name == "followParent") field.tooltip = "1 = a particle keeps moving with its parent particle while that one lives (sparks riding a comet). 0 = it stays where it was born.";
 	}
 	particles.fieldShown = [](const void* data, const ComponentField& field) {
 		const auto* p = static_cast<const GpuParticlesComponent*>(data);
@@ -171,10 +177,10 @@ void EditorSuite::RegisterVfxComponents()
 		const auto any = [&](std::initializer_list<std::string_view> names) { return std::find(names.begin(), names.end(), name) != names.end(); };
 		// Size and colour keys are edited as a curve and a gradient below the fields
 		if (any({ "sizeStart", "sizeMiddle", "sizeEnd", "colorStart", "colorMiddle", "colorEnd", "middleTime", "useMiddleKey" })) return false;
-		if (name == "sprite" && (p->texture[0] != '\0' || p->renderMode == 1)) return false; // a texture or a model decides the shape
-		if (name == "model") return p->renderMode == 1;
-		if (name == "parentAgeMin" || name == "inheritVelocity") return p->spawnFromParent;
-		if (name == "stretchFactor" && p->renderMode == 1) return false; // models keep their own shape
+		if (name == "sprite" && (p->texture[0] != '\0' || p->DrawsModels())) return false; // a texture or a model decides the shape
+		if (name == "model") return p->DrawsModels();
+		if (name == "parentAgeMin" || name == "inheritVelocity" || name == "inheritSize" || name == "inheritRotation" || name == "followParent") return p->spawnFromParent;
+		if (name == "stretchFactor" && p->DrawsModels()) return false; // models keep their own shape
 		if (p->graph[0] == '\0') return true;
 		// A graph decides start, motion, size and colour: only emission and the look stay
 		return any({ "capacity", "emitRate", "burst", "emitting", "spawnBurst", "additive", "texture", "sprite", "material", "stretchFactor",
@@ -293,18 +299,24 @@ void EditorSuite::UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList)
 		break;
 	}
 	TrailRenderer::GetInstance()->SetTime(static_cast<float>(std::fmod(now, 3600.0)));
-	// Emitters that spawn from their parent's particles come after the others: they read this frame's parents
-	std::vector<GameObject*> order;
-	for (GameObject& obj : gameObjects_) {
-		const auto* q = obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent);
-		if (q && !q->spawnFromParent) order.push_back(&obj);
+	// Emitters that spawn from their parent's particles come after it (at any depth): they read this frame's particles.
+	// Indices into gameObjects_, not pointers (nothing is added or removed in this loop, but addresses are not stable)
+	std::vector<size_t> emitters;
+	std::unordered_map<uint32_t, int> emitterOf; // object id -> index in `emitters`
+	for (size_t i = 0; i < gameObjects_.size(); ++i) {
+		if (!gameObjects_[i].components.Has(kGpuParticlesComponent)) continue;
+		emitterOf[gameObjects_[i].id] = static_cast<int>(emitters.size());
+		emitters.push_back(i);
 	}
-	for (GameObject& obj : gameObjects_) {
+	std::vector<int> spawnParent(emitters.size(), -1);
+	for (size_t k = 0; k < emitters.size(); ++k) {
+		const GameObject& obj = gameObjects_[emitters[k]];
 		const auto* q = obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent);
-		if (q && q->spawnFromParent) order.push_back(&obj);
+		const auto parent = q && q->spawnFromParent && obj.parentId >= 0 ? emitterOf.find(static_cast<uint32_t>(obj.parentId)) : emitterOf.end();
+		if (parent != emitterOf.end()) spawnParent[k] = parent->second;
 	}
-	for (GameObject* objPtr : order) {
-		GameObject& obj = *objPtr;
+	for (const size_t k : ParticleSpawnOrder(spawnParent)) {
+		GameObject& obj = gameObjects_[emitters[k]];
 		auto* p = obj.isActive ? obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent) : nullptr;
 		if (!p) continue;
 		// Going back in time (a new Play) or a long gap (loading) must not produce a jump
@@ -363,7 +375,7 @@ void EditorSuite::UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList)
 			}
 		}
 
-		if (p->renderMode == 1) {
+		if (p->DrawsModels()) {
 			Model* model = Model::CreateCube();
 			if (p->model[0] != '\0') {
 				const std::filesystem::path file(ResolveAssetPath(p->model));
@@ -386,6 +398,9 @@ void EditorSuite::UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList)
 				settings.parentEmitter = parent->id;
 				settings.parentAgeMin = p->parentAgeMin;
 				settings.inheritVelocity = p->inheritVelocity;
+				settings.inheritSize = p->inheritSize;
+				settings.inheritRotation = p->inheritRotation;
+				settings.followParent = p->followParent;
 			}
 		}
 		const Vector3 origin{ obj.worldMatrix.m[3][0], obj.worldMatrix.m[3][1], obj.worldMatrix.m[3][2] };

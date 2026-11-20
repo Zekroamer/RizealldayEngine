@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <cstdint>
+#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -26,3 +27,11 @@ std::vector<EffectTreeRow> BuildEffectTreeRows(const std::vector<EffectTreeNode>
 /// Whether node may move under newParent: both inside the effect, node is not the root, newParent is not node or
 /// one of its descendants, and newParent is not already its parent.
 bool CanReparentEffectNode(const std::vector<EffectTreeNode>& nodes, uint32_t rootId, uint32_t node, uint32_t newParent);
+
+/// `base`, else "base 2", "base 3", ...: the first that none of the siblings has
+std::string UniqueChildName(const std::vector<std::string>& siblingNames, const std::string& base);
+/// node and everything under it (what a delete removes); a parent cycle never repeats a node
+std::vector<uint32_t> EffectSubtree(const std::vector<EffectTreeNode>& nodes, uint32_t node);
+/// A node of the effect under rootId that is not the root itself (the root is the effect: it stays)
+bool CanDeleteEffectNode(const std::vector<EffectTreeNode>& nodes, uint32_t rootId, uint32_t node);
+bool CanDuplicateEffectNode(const std::vector<EffectTreeNode>& nodes, uint32_t rootId, uint32_t node);

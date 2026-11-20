@@ -32,12 +32,16 @@ struct Particle
     float custom;
 };
 #else
-struct Particle
+struct Particle // 48 bytes, as in GpuParticle.CS.hlsl
 {
     float3 position;
     float age;
     float3 velocity;
     float life;
+    float sizeScale;
+    float rotation; // degrees
+    uint parent;
+    float pad;
 };
 
 // Same formula as GpuParticleKey in GpuParticles.h
@@ -85,10 +89,10 @@ MeshParticleVSOutput main(MeshVertex vertex, uint instanceId : SV_InstanceID)
     const float random = float(p.seed >> 8u) / 16777215.0f;
     const float spin = p.rotation * 0.01745329f;
 #else
-    const float size = Key(t, gSizeStart.xxxx, gSizeMiddle.xxxx, gSizeEnd.xxxx).x;
+    const float size = Key(t, gSizeStart.xxxx, gSizeMiddle.xxxx, gSizeEnd.xxxx).x * p.sizeScale;
     const float4 color = Key(t, gColorStart, gColorMiddle, gColorEnd);
     const float random = frac(sin(p.life * 12.9898f + instanceId * 78.233f) * 43758.5453f);
-    const float spin = 0.0f;
+    const float spin = p.rotation * 0.01745329f;
 #endif
     // Each particle tumbles about its own axis at its own speed; Upright keeps them standing (a turn about Y only)
     float3 axis = float3(0.0f, 1.0f, 0.0f);

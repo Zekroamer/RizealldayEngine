@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "math/Vector4.h"
 #include <span>
 #include <string_view>
 
@@ -27,6 +28,31 @@ const EffectParamEntry* FindEffectParam(std::string_view component, std::string_
 inline bool IsRandomRange(float lo, float hi) { return lo != hi; }
 /// Fixed: one value (the max follows the min)
 inline void SetRangeFixed(float& lo, float& hi) { hi = lo; }
+/// Size / colour keys (start, middle, end): Fixed while every key that is used holds the same value
+inline bool IsFixedKeys(float start, float middle, float end, bool useMiddle) { return start == end && (!useMiddle || middle == start); }
+inline bool IsFixedKeys(const Vector4& start, const Vector4& middle, const Vector4& end, bool useMiddle)
+{
+	const auto same = [](const Vector4& a, const Vector4& b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; };
+	return same(start, end) && (!useMiddle || same(middle, start));
+}
+/// Fixed: every key takes the start value (the middle flag stays: size and colour share it)
+inline void SetKeysFixed(float& start, float& middle, float& end) { middle = end = start; }
+inline void SetKeysFixed(const Vector4& start, Vector4& middle, Vector4& end) { middle = end = start; }
+/// Curve from Fixed: from the value to nothing (size 0, colour alpha 0), so the change shows at once
+inline void SetKeysCurve(float& start, float& middle, float& end)
+{
+	if (start != end) return;
+	middle = start;
+	end = 0.0f;
+}
+inline void SetKeysCurve(const Vector4& start, Vector4& middle, Vector4& end)
+{
+	if (IsFixedKeys(start, middle, end, false)) {
+		middle = start;
+		end = { start.x, start.y, start.z, 0.0f };
+	}
+}
+
 /// Random from a fixed value: +50 % (or +1 at 0) as a starting spread
 inline void SetRangeRandom(float& lo, float& hi)
 {

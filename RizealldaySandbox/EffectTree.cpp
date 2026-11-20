@@ -1,4 +1,6 @@
 ﻿#include "EffectTree.h"
+#include <algorithm>
+#include <format>
 #include <unordered_map>
 
 namespace {
@@ -58,4 +60,34 @@ bool CanReparentEffectNode(const std::vector<EffectTreeNode>& nodes, uint32_t ro
 		if (child == node) return false;
 	}
 	return true;
+}
+
+std::string UniqueChildName(const std::vector<std::string>& siblingNames, const std::string& base)
+{
+	const auto taken = [&](const std::string& name) { return std::find(siblingNames.begin(), siblingNames.end(), name) != siblingNames.end(); };
+	std::string name = base;
+	for (int n = 2; taken(name); ++n) name = std::format("{} {}", base, n);
+	return name;
+}
+
+std::vector<uint32_t> EffectSubtree(const std::vector<EffectTreeNode>& nodes, uint32_t node)
+{
+	std::vector<EffectTreeRow> rows;
+	std::unordered_set<uint32_t> seen;
+	Collect(MapNodes(nodes), node, 0, {}, seen, rows);
+	std::vector<uint32_t> ids;
+	for (const EffectTreeRow& row : rows) ids.push_back(row.id);
+	return ids;
+}
+
+bool CanDeleteEffectNode(const std::vector<EffectTreeNode>& nodes, uint32_t rootId, uint32_t node)
+{
+	if (node == rootId) return false;
+	const std::vector<uint32_t> effect = EffectSubtree(nodes, rootId);
+	return std::find(effect.begin(), effect.end(), node) != effect.end();
+}
+
+bool CanDuplicateEffectNode(const std::vector<EffectTreeNode>& nodes, uint32_t rootId, uint32_t node)
+{
+	return CanDeleteEffectNode(nodes, rootId, node); // the same nodes: inside the effect, not the root
 }

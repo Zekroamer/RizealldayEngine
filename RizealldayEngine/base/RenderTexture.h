@@ -23,8 +23,9 @@ public:
 	);
 
 	void BeginRender(bool clearColor = true);
-	/// The colour the next BeginRender clears to (the resource keeps its optimized clear value)
-	void SetClearColor(const float color[4]) { for (int i = 0; i < 4; ++i) clearColor_[i] = color[i]; }
+	/// The colour BeginRender clears to. A new colour remakes the target with it as its optimized clear value
+	/// (clearing to another one is a debug-layer warning); the same colour does nothing.
+	void SetClearColor(const float color[4]);
 	void EndRender();
 	/// Depth becomes readable through GetDepthSrvGPUHandle until the next BeginRender
 	void BeginDepthRead(ID3D12GraphicsCommandList* cmdList);
@@ -48,6 +49,9 @@ private:
 	uint32_t width_ = 1280;
 	uint32_t height_ = 720;
 	float clearColor_[4] = { 0.12f, 0.12f, 0.15f, 1.0f };
+	// What Initialize was given: SetClearColor remakes the target with them
+	uint32_t rtvIndex_ = 0, dsvIndex_ = 0, srvIndex_ = 0, depthSrvIndex_ = 0xFFFFFFFFu;
+	bool hdrScene_ = false;
 	bool isInitialized_ = false;
 	D3D12_RESOURCE_STATES currentState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	bool depthReadable_ = false;
