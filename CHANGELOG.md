@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [2.14.0] — 2026-11-21
+
+### Fitur Baru: Effect Studio
+- **Window > Effect Studio** menggantikan Effect Editor dan jendela Effect Graph: Node Tree di kiri, Viewer di tengah, tab parameter di kanan, Timeline di bawah. Panduan lengkap dalam bahasa Jepang: `EFFECT_STUDIO_JA.md`.
+- **Efek = aset**: **New Effect** membuat `Assets/Effects/<nama>.prefab.json` dan membukanya sendiri (Prefab Mode), scene tidak berubah. Template: Blank, Hit Spark, Explosion, Magic Aura, Slash Trail, Tornado, Firework.
+- **Node Tree**: induk-anak, lipat, drag untuk ganti induk, rename, Add Child / Duplicate / Delete. Jenis node: Sprite, Model, Ribbon, Mesh, Decal, Empty.
+- **Tab parameter**: Common, Spawn, Position, Rotation, Scale, Color, Render, Advanced. Min/max = Fixed / Random, ukuran = Fixed / Curve, warna = Fixed / Gradient.
+- **Timeline**: play/stop, lane per node (geser dan ubah panjang), playhead, mode Frames (60 fps, snap ke frame), kurva node terpilih di kanan.
+- **Partikel model**: setiap partikel menggambar mesh 3D yang berputar, dengan cahaya.
+- **Spawn dari induk**: partikel anak lahir dari partikel induk yang masih hidup (jejak percikan, ledakan kembang api), dengan warisan kecepatan, ukuran, rotasi, dan ikut induk.
+- **Mesh Material graph** (`.vfxmesh.json`): permukaan objek 3D (Dissolve, Glass, Fresnel, vertex offset, VAT). Script: `PlayVat` / `StopVat` / `SeekVat` / `SetVatSpeed` (API v18).
+- Node **Custom Code** (HLSL langsung) dan **Shader Function** (fungsi dari `Assets/Shaders/*.hlsl`), dengan tab kode di Studio (nomor baris, baris error merah, Ctrl+S membangun ulang graph).
+- Komponen **Effect Player** dan `PlayEffect("nama", posisi)` di script.
+
+### Catatan
+- Script API naik ke v18: DLL script dibangun ulang otomatis saat project dibuka.
+
 ## [2.13.2] — 2026-11-18
 
 ### Perbaikan

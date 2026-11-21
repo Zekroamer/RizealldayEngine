@@ -68,7 +68,7 @@ Copy-Item "$repo\GameScripts\Scripts\Bench*" "$out\Templates\Samples\Bench"
 New-Item -ItemType Directory -Force "$out\Templates\Samples\ThirdPerson" | Out-Null
 Copy-Item "$repo\GameScripts\Scripts\ThirdPerson*" "$out\Templates\Samples\ThirdPerson"
 
-Copy-Item "$repo\Tools\README_TEAM.md", "$repo\Tools\GUIDE_JA.md", "$repo\CHANGELOG.md", "$repo\SCRIPTING_GUIDE.md" "$out"
+Copy-Item "$repo\Tools\README_TEAM.md", "$repo\Tools\GUIDE_JA.md", "$repo\Tools\EFFECT_STUDIO_JA.md", "$repo\CHANGELOG.md", "$repo\SCRIPTING_GUIDE.md" "$out"
 $built = (Get-Date).ToString('yyyy-MM-dd')
 Set-Content -Encoding ASCII "$out\engine.json" "{ `"version`": `"$version`", `"scriptApi`": $scriptApi, `"built`": `"$built`", `"commit`": `"$commit`" }"
 

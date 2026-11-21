@@ -382,8 +382,8 @@ GameObject* spike = FindNearestWithTag("Spike"); // 一番近いもの
 詳しい変更点は同梱の `CHANGELOG.md` を見てください。
 | 機能 | 場所 |
 |---|---|
-| エフェクト（パーティクル・トレイル・タイミング） | **+ Create > Visual Effects > Effect** のテンプレート、**Window > Effect Editor** |
-| マテリアルグラフ / パーティクルグラフ（ノードで見た目や動きを作る） | **Window > Effect Graph**、Project パネルで `[MAT]` / `[PFX]` をダブルクリック |
+| エフェクト（ノードツリー・ビューアー・パラメータータブ・タイムライン） | **Window > Effect Studio** の「新規エフェクト」。詳しくは同梱の `EFFECT_STUDIO_JA.md` |
+| マテリアル / パーティクル / メッシュのグラフ、シェーダーファイル | エフェクトスタジオの「詳細」「描画」タブ、Project パネルで `[MAT]` / `[PFX]` / `[MSH]` / `.hlsl` をダブルクリック |
 | プレハブモード・バリアント・入れ子プレハブ | Hierarchy でプレハブを右クリック > **Open Prefab** |
 | 自動保存 | 未保存の変更は定期的に `Library/AutoSave` にコピー。次に開くとき復元するか聞かれます |
 | 複数選択 | Hierarchy で Ctrl / Shift + クリック。ギズモでまとめて動かせます |
