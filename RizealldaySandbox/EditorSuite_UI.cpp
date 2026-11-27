@@ -54,6 +54,7 @@ void EditorSuite::DrawEditorUI(float deltaTime)
 	if (showOpenSceneModal_) DrawOpenSceneModal();
 	if (showProjectHub_) DrawProjectHub();
 	if (showUnsavedCloseModal_) DrawUnsavedChangesModal();
+	DrawSceneSwitchModal();
 	if (showEngineUpdateModal_) DrawEngineUpdateModal();
 	if (showAboutModal_) DrawAboutModal();
 	DrawGitBranchModals();
@@ -176,7 +177,7 @@ void EditorSuite::DrawMainMenuBar()
 #ifdef USE_IMGUI
 	if (ImGui::BeginMainMenuBar()) {
 		if (ImGui::BeginMenu(TrId("File"))) {
-			if (ImGui::MenuItem(TrId("New Scene"), "Ctrl+N")) { NewScene(); }
+			if (ImGui::MenuItem(TrId("New Scene"), "Ctrl+N")) { RequestSceneSwitch([this] { NewScene(); return true; }); }
 			if (ImGui::MenuItem(TrId("Open Scene..."))) { showOpenSceneModal_ = true; }
 			if (ImGui::MenuItem(TrId("Save Scene"), "Ctrl+S")) {
 				if (currentScenePath_.empty()) showSaveSceneAsModal_ = true;
@@ -194,7 +195,7 @@ void EditorSuite::DrawMainMenuBar()
 					const bool exists = std::filesystem::exists(proj, ec);
 					const bool isCurrent = !currentProjectRoot_.empty() && std::filesystem::equivalent(proj, currentProjectRoot_, ec);
 					const std::string label = std::format("{}##recent{}", proj.filename().string(), i);
-					if (ImGui::MenuItem(label.c_str(), nullptr, isCurrent, exists && !isCurrent)) OpenProject(proj.string());
+					if (ImGui::MenuItem(label.c_str(), nullptr, isCurrent, exists && !isCurrent)) RequestSceneSwitch([this, path = proj.string()] { return OpenProject(path); });
 					ImGui::SetItemTooltip("%s", proj.string().c_str());
 				}
 				ImGui::EndMenu();

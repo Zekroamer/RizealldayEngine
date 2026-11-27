@@ -813,6 +813,10 @@ void EditorSuite::ProcessPendingDespawns()
 			node->isActive = false;
 			node->velocity = { 0.0f, 0.0f, 0.0f };
 			node->isColliding = false;
+			if (node->runtimeVoiceHandle != 0) { // a pooled object must not keep playing from inside the pool
+				Audio::GetInstance()->StopAudio(node->runtimeVoiceHandle);
+				node->runtimeVoiceHandle = 0;
+			}
 			for (uint32_t child : node->childrenIds) stack.push_back(child);
 			if (auto viewIt = scriptObjectViews_.find(node->id); viewIt != scriptObjectViews_.end() && viewIt->second) {
 				viewIt->second->isActive = false;
@@ -853,6 +857,29 @@ void EditorSuite::ResetPooledPrefabInstance(uint32_t rootId, const ScriptGameObj
 		SceneJson::Read(src, "layer", node->layer);
 		node->layer &= 31u;
 		SceneJson::Read(src, "collisionMask", node->collisionMask);
+		// Built-in values scripts change at run time (material, light, body, colliders) go back to the prefab's too
+		node->outlineWidth = 0.0f; // written only when > 0
+		SceneJson::Read(src, "meshEnabled", node->meshEnabled);
+		SceneJson::Read(src, "materialColor", node->materialColor);
+		SceneJson::Read(src, "lightingType", node->lightingType);
+		SceneJson::Read(src, "shininess", node->shininess);
+		SceneJson::Read(src, "specularColor", node->specularColor);
+		SceneJson::Read(src, "uvOffset", node->uvOffset);
+		SceneJson::Read(src, "uvTiling", node->uvTiling);
+		SceneJson::Read(src, "uvRotation", node->uvRotation);
+		SceneJson::Read(src, "outlineWidth", node->outlineWidth);
+		SceneJson::Read(src, "outlineColor", node->outlineColor);
+		SceneJson::Read(src, "boxColliderEnabled", node->boxColliderEnabled);
+		SceneJson::Read(src, "sphereColliderEnabled", node->sphereColliderEnabled);
+		SceneJson::Read(src, "rbEnabled", node->rbEnabled);
+		SceneJson::Read(src, "isKinematic", node->isKinematic);
+		SceneJson::Read(src, "useGravity", node->useGravity);
+		SceneJson::Read(src, "gravityScale", node->gravityScale);
+		SceneJson::Read(src, "mass", node->mass);
+		SceneJson::Read(src, "lightEnabled", node->lightEnabled);
+		SceneJson::Read(src, "lightColor", node->lightColor);
+		SceneJson::Read(src, "lightIntensity", node->lightIntensity);
+		SceneJson::Read(src, "lightRange", node->lightRange);
 		ReadDataComponentsJson(&src, *node); // e.g. Health back to the prefab value
 		node->velocity = { 0.0f, 0.0f, 0.0f };
 		node->isGrounded = false;

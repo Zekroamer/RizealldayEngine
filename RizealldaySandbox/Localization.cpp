@@ -11,6 +11,8 @@
 
 namespace fs = std::filesystem;
 
+namespace EditorSuiteDetail { bool WriteFileAtomic(const std::filesystem::path& file, std::string_view text); } // EditorSuiteInternal.h
+
 namespace {
 	struct State {
 		fs::path directory = fs::path("Resources") / "Localization";
@@ -177,8 +179,7 @@ void SetEditorSettingBool(const char* key, bool value)
 	j[key] = value;
 	std::error_code ec;
 	fs::create_directories(file.parent_path(), ec);
-	std::ofstream out(file, std::ios::binary | std::ios::trunc);
-	if (out) out << j.dump(1, '\t') << '\n';
+	EditorSuiteDetail::WriteFileAtomic(file, j.dump(1, '\t') + '\n'); // a crash while writing must not wipe every setting
 }
 
 } // namespace Localization
@@ -221,8 +222,7 @@ void SaveStudioLayout(const StudioLayout& layout)
 	j["studioBottomFolded"] = layout.bottomFolded;
 	std::error_code ec;
 	fs::create_directories(file.parent_path(), ec);
-	std::ofstream out(file, std::ios::binary | std::ios::trunc);
-	if (out) out << j.dump(1, '\t') << '\n';
+	EditorSuiteDetail::WriteFileAtomic(file, j.dump(1, '\t') + '\n'); // a crash while writing must not wipe every setting
 }
 
 namespace Localization {
@@ -240,8 +240,7 @@ void SavePreference()
 	j["language"] = S().language;
 	std::error_code ec;
 	fs::create_directories(file.parent_path(), ec);
-	std::ofstream out(file, std::ios::binary | std::ios::trunc);
-	if (out) out << j.dump(1, '\t') << '\n';
+	EditorSuiteDetail::WriteFileAtomic(file, j.dump(1, '\t') + '\n'); // a crash while writing must not wipe every setting
 }
 
 } // namespace Localization

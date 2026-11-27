@@ -50,6 +50,8 @@ struct EditorSuiteTestAccess {
 	static std::vector<GameObject>& Objects(EditorSuite& s) { return s.gameObjects_; }
 	static EditorSceneState& State(EditorSuite& s) { return s.sceneState_; }
 	static EngineAPI& Api(EditorSuite& s) { return s.engineApi_; }
+	template <typename F> static void RunAsScript(EditorSuite& s, F&& fn) { s.CallScript(nullptr, 0, "Test", fn); }
+	static std::function<bool()>& PendingSceneSwitch(EditorSuite& s) { return s.pendingSceneSwitch_; }
 	static double& GameTime(EditorSuite& s) { return s.gameTime_; }
 	static std::string& ScenePath(EditorSuite& s) { return s.currentScenePath_; }
 	static std::string& SceneName(EditorSuite& s) { return s.currentSceneName_; }
@@ -90,6 +92,11 @@ struct EditorSuiteTestAccess {
 	static bool& MergeDriverInstallInTests(EditorSuite& s) { return s.mergeDriverInstallInTests_; }
 	static bool& ExternalWatchInTests(EditorSuite& s) { return s.externalWatchInTests_; }
 	static void PollOpenFile(EditorSuite& s, float dt) { s.PollOpenFileChanges(dt); }
+	static std::string& ShaderText(EditorSuite& s) { return s.shaderEditorText_; }
+	static const std::string& ShaderPath(const EditorSuite& s) { return s.shaderEditorPath_; }
+	static std::optional<AnimatorController>& AnimatorWorking(EditorSuite& s) { return s.animatorWorking_; }
+	static void AnimatorOpen(EditorSuite& s, const std::string& asset) { s.AnimatorLoadWorking(asset); }
+	static void AnimatorSave(EditorSuite& s) { s.SaveAnimatorWorking(); }
 	static bool ApplyOpenFile(EditorSuite& s) { return s.ApplyOpenFileChange(); }
 	static uint32_t PrefabRoot(const EditorSuite& s) { return s.prefabMode_.rootId; }
 	static void RunAutoSave(EditorSuite& s, double now) { s.UpdateAutoSave(now); }
@@ -201,6 +208,7 @@ struct EditorSuiteTestAccess {
 	}
 	static int ShaderReloads(const EditorSuite& s) { return s.shaderReloadCount_; }
 	static const std::filesystem::path& ScriptsDllOverride(EditorSuite& s) { return s.scriptModule_.GetDllPathOverride(); }
+	static ScriptModule& Scripts(EditorSuite& s) { return s.scriptModule_; }
 	static const std::string& EngineWarning(EditorSuite& s) { return s.projectEngineWarning_; }
 	static std::string& EngineWarningRef(EditorSuite& s) { return s.projectEngineWarning_; }
 	static bool& RandomIdsInTests(EditorSuite& s) { return s.randomObjectIdsInTests_; }
@@ -999,10 +1007,25 @@ TEST_CASE(Rendering, SrvFreeListDeferredReuse)
 	}
 	for (uint32_t index : second) dx->FreeSrvIndex(index);
 
-	// After the GPU caught up the freed indices are allocatable again
+	// Sync waits inside one frame (texture loads) are not enough: this frame's command list may still reference them
+	for (int i = 0; i < 3; ++i) dx->SignalAndWaitFence();
+	std::vector<uint32_t> early;
+	{
+		for (size_t i = 0; i < first.size(); ++i) {
+			const uint32_t index = dx->AllocateSrvIndex();
+			if (index == DirectXCommon::kInvalidSrvIndex) break;
+			early.push_back(index);
+			CHECK_MSG(std::find(first.begin(), first.end(), index) == first.end(),
+				"freed index " + std::to_string(index) + " was reused before its frame was submitted");
+		}
+		for (uint32_t index : early) dx->FreeSrvIndex(index);
+	}
+
+	// After two whole frames and the GPU caught up the freed indices are allocatable again
+	for (int i = 0; i < 2; ++i) { RizeEngine::EndFrame(); RizeEngine::BeginFrame(); }
 	for (int i = 0; i < 3; ++i) dx->SignalAndWaitFence();
 	std::vector<uint32_t> third;
-	for (size_t i = 0; i < first.size() + second.size(); ++i) {
+	for (size_t i = 0; i < first.size() + second.size() + early.size(); ++i) {
 		const uint32_t index = dx->AllocateSrvIndex();
 		if (index == DirectXCommon::kInvalidSrvIndex) break;
 		third.push_back(index);
@@ -1019,6 +1042,7 @@ TEST_CASE(Rendering, SrvFreeListDeferredReuse)
 
 	// Leave the heap exactly as we found it
 	for (uint32_t index : third) dx->FreeSrvIndex(index);
+	for (int i = 0; i < 2; ++i) { RizeEngine::EndFrame(); RizeEngine::BeginFrame(); }
 	for (int i = 0; i < 3; ++i) dx->SignalAndWaitFence();
 	(void)dx->PeekSrvIndex(); // reclaims the retired indices
 }
@@ -3316,6 +3340,43 @@ TEST_CASE(Prefabs, SaveAndInstantiateRemapsIds)
 	CHECK(eye->parentId == static_cast<int>(newRoot));
 }
 
+TEST_CASE(Prefabs, PooledInstancesComeBackWithThePrefabsBuiltInValues)
+{
+	A::ProjectRoot(s) = A::TempRoot() / "PoolResetProject";
+	GameObject& bullet = s.CreateSphere("Glowing Bullet", { 0.0f, 0.0f, 0.0f });
+	bullet.materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+	const uint32_t templateId = bullet.id;
+	REQUIRE(s.SavePrefab(templateId, "Glowing Bullet"));
+	A::State(s) = EditorSceneState::Play;
+
+	ScriptGameObjectView* view = s.QueuePrefabSpawn("Glowing Bullet", { 0.0f, 0.5f, 0.0f });
+	REQUIRE(view != nullptr);
+	const uint32_t id = view->id;
+	s.ProcessPendingSpawns();
+	// A script tints it red, hides the mesh, gives it an outline; a voice is playing
+	GameObject* obj = s.FindGameObjectById(id, false);
+	REQUIRE(obj != nullptr);
+	obj->materialColor = { 1.0f, 0.0f, 0.0f, 1.0f };
+	obj->meshEnabled = false;
+	obj->outlineWidth = 0.05f;
+	obj->runtimeVoiceHandle = 12345; // no such voice: StopAudio ignores it
+
+	s.QueueDespawn(id);
+	s.ProcessPendingSpawns();
+	CHECK_MSG(s.FindGameObjectById(id, false)->runtimeVoiceHandle == 0, "a pooled object kept its voice");
+	ScriptGameObjectView* again = s.QueuePrefabSpawn("Glowing Bullet", { 5.0f, 0.5f, 0.0f });
+	REQUIRE(again != nullptr);
+	CHECK(again->id == id);
+	s.ProcessPendingSpawns();
+	obj = s.FindGameObjectById(id, false);
+	REQUIRE(obj != nullptr);
+	CHECK_MSG(obj->materialColor.y == 1.0f, "the reused instance kept the colour of its last life");
+	CHECK(obj->meshEnabled);
+	CHECK(obj->outlineWidth == 0.0f);
+	A::State(s) = EditorSceneState::Edit;
+	s.ResetPrefabPools();
+}
+
 TEST_CASE(Prefabs, PoolReusesDespawnedInstances)
 {
 	A::ProjectRoot(s) = A::TempRoot() / "PoolProject";
@@ -5268,6 +5329,89 @@ TEST_CASE(ScriptGuard, CrashStopsPlayRestoresSceneAndKeepsEditorAlive)
 	s.Update(1.0f / 60.0f, input);
 	CHECK(A::State(s) == EditorSceneState::Play);
 	s.StopPlayMode();
+}
+
+TEST_CASE(SceneIO, SwitchingScenesAsksBeforeUnsavedChangesAreLost)
+{
+	s.NewScene();
+	A::Dirty(s) = false;
+	int ran = 0;
+	// Nothing unsaved: the switch happens at once and returns the action's result
+	CHECK(s.RequestSceneSwitch([&] { ++ran; return true; }));
+	CHECK(ran == 1);
+	CHECK(!A::PendingSceneSwitch(s));
+
+	// Unsaved edits: nothing happens until the user answers
+	s.CreateCube("Unsaved Work", { 0.0f, 0.0f, 0.0f });
+	A::Dirty(s) = true;
+	CHECK(s.RequestSceneSwitch([&] { ++ran; s.NewScene(); return true; }));
+	CHECK_MSG(ran == 1, "the scene was replaced without asking");
+	CHECK(s.FindGameObjectByName("Unsaved Work", false) != nullptr);
+	REQUIRE(A::PendingSceneSwitch(s));
+	A::PendingSceneSwitch(s) = nullptr; // Cancel
+	CHECK(s.FindGameObjectByName("Unsaved Work", false) != nullptr);
+
+	// Play mode changes are never saved: no question there
+	A::State(s) = EditorSceneState::Play;
+	CHECK(s.RequestSceneSwitch([&] { ++ran; return true; }));
+	CHECK(ran == 2);
+	A::State(s) = EditorSceneState::Edit;
+	A::Dirty(s) = false;
+	s.NewScene();
+}
+
+TEST_CASE(Export, GameWindowIsCentredAndFitsTheScreen)
+{
+	const RECT work{ 0, 40, 1920, 1080 }; // a taskbar at the top
+	const RECT r = EditorSuite::GameWindowRect(1296, 759, work);
+	CHECK(r.right - r.left == 1296);
+	CHECK(r.bottom - r.top == 759);
+	CHECK(r.left == (1920 - 1296) / 2);
+	CHECK(r.top == 40 + (1040 - 759) / 2);
+	const RECT big = EditorSuite::GameWindowRect(2576, 1479, work); // 2560x1440 + frame on a 1080p screen
+	CHECK(big.left == 0 && big.right == 1920);
+	CHECK(big.top == 40 && big.bottom == 1080);
+}
+
+TEST_CASE(Scripting, EditsThroughOtherObjectsViewsAreKept)
+{
+	GameObject& enemy = s.CreateCube("Enemy", { 0.0f, 3.0f, 0.0f });
+	enemy.tag = "Enemy";
+	const uint32_t enemyId = enemy.id;
+	A::State(s) = EditorSceneState::Play;
+	EngineAPI& api = A::Api(s);
+	A::RunAsScript(s, [&] {
+		ScriptGameObjectView* e = api.findWithTag(&s, "Enemy");
+		REQUIRE(e != nullptr);
+		e->velocity = { 1.0f, 2.0f, 3.0f };
+		e->rotation.y = 1.0f; // Euler only, as most scripts do
+		// Asking again in the same callback must not throw the edit away
+		ScriptGameObjectView* again = api.findWithTag(&s, "Enemy");
+		REQUIRE(again != nullptr);
+		CHECK(again->velocity.y == 2.0f);
+	});
+	A::State(s) = EditorSceneState::Edit;
+	const GameObject* after = s.FindGameObjectById(enemyId, false);
+	REQUIRE(after != nullptr);
+	CHECK_MSG(after->velocity.z == 3.0f, "a write through another object's view was lost");
+	const Quaternion expected = Quaternion::FromEuler({ 0.0f, 1.0f, 0.0f });
+	CHECK_MSG(std::abs(after->rotationQuat.y - expected.y) < 1e-4f && std::abs(after->rotationQuat.w - expected.w) < 1e-4f,
+		"rotation.y set by a script did not reach rotationQuat");
+	s.QueueDeleteGameObjectById(enemyId);
+	s.ProcessPendingDeletes();
+}
+
+TEST_CASE(ScriptGuard, AFaultedDllIsNeverFreed)
+{
+	// FreeLibrary would run DllMain, which destroys the leaked crashed instance outside any SEH guard
+	if (!A::ScriptsLoaded(s)) return; // no scripts DLL in this build
+	const std::filesystem::path faulted = A::Scripts(s).GetActiveShadowPath();
+	REQUIRE(GetModuleHandleW(faulted.wstring().c_str()) != nullptr);
+	A::Scripts(s).MarkFaulted();
+	s.HotReloadScripts();
+	CHECK_MSG(GetModuleHandleW(faulted.wstring().c_str()) != nullptr, "the faulted DLL copy was unloaded");
+	CHECK(A::ScriptsLoaded(s)); // a fresh copy runs the scripts
+	CHECK(A::Scripts(s).GetActiveShadowPath() != faulted);
 }
 
 // ===========================================================================
@@ -12810,6 +12954,32 @@ TEST_CASE(Terrain, SculptedHeightsAreSavedAndUsed)
 	CHECK_NEAR(groundAt(15.0f, 5.0f), raised, 0.05f);
 }
 
+TEST_CASE(Terrain, PreviewBakesDoNotPileUpInTheModelCache)
+{
+	const std::filesystem::path root = A::TempRoot() / "TerrainCache";
+	std::filesystem::create_directories(root / "Assets");
+	A::ProjectRoot(s) = root;
+	GameObject& obj = s.CreateGameObject("Land", GameObjectType::Empty);
+	const uint32_t id = obj.id;
+	REQUIRE(s.AddComponentByName(obj, kTerrainComponent));
+	obj.components.Get<TerrainComponent>(kTerrainComponent)->resolution = 17;
+	REQUIRE(s.GenerateTerrain(obj));
+	TerrainHeights heights;
+	REQUIRE(s.ComputeTerrainHeights(*s.FindGameObjectById(id, false)->components.Get<TerrainComponent>(kTerrainComponent), heights));
+
+	// Every preview bake while dragging is a new file that the physics / renderer load: the old one leaves the cache
+	size_t after1 = 0;
+	for (int i = 0; i < 6; ++i) {
+		for (float& h : heights.values) h += 0.01f;
+		REQUIRE(s.GenerateTerrain(*s.FindGameObjectById(id, false), &heights, true));
+		A::State(s) = EditorSceneState::Play;
+		A::Physics(s, 1.0f / 60.0f); // loads the bake through Model::CreateFromFile
+		A::State(s) = EditorSceneState::Edit;
+		if (i == 0) after1 = Model::CachedModelCount();
+	}
+	CHECK_MSG(Model::CachedModelCount() == after1, std::format("{} -> {} cached models", after1, Model::CachedModelCount()));
+}
+
 TEST_CASE(Terrain, BrushOutlineLiesOnTheSurface)
 {
 	const std::filesystem::path root = A::TempRoot() / "TerrainBrushRing";
@@ -13136,6 +13306,50 @@ TEST_CASE(AutoSave, CopyIsWrittenRemovedAndRestored)
 }
 
 
+TEST_CASE(AutoSave, PrefabModeEditsAreCopiedToo)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "AutoSavePrefab";
+	fs::create_directories(root / "Assets" / "Prefabs");
+	A::ProjectRoot(s) = root;
+	s.ClearPrefabCache();
+	s.NewScene();
+	const uint32_t tower = s.CreateCube("Spark", { 0.0f, 0.0f, 0.0f }).id;
+	REQUIRE(s.SavePrefab(tower, "Spark"));
+	REQUIRE(s.OpenPrefabMode("Spark"));
+	const std::string prefabFile = A::ScenePath(s);
+	const fs::path copy = AutoSave::PathFor(root, prefabFile);
+
+	A::AutoSaveInTests(s) = true;
+	s.CreateCube("Unsaved Layer", { 1.0f, 0.0f, 0.0f });
+	A::Dirty(s) = true;
+	A::RunAutoSave(s, 3000.0);
+	CHECK_MSG(fs::exists(copy), "Prefab Mode edits were not auto-saved");
+	REQUIRE(s.SavePrefabMode());
+	CHECK(!fs::exists(copy)); // saved: the copy is not needed
+
+	// After a crash the copy is offered when the prefab opens again
+	s.CreateCube("Lost Layer", { 2.0f, 0.0f, 0.0f });
+	A::Dirty(s) = true;
+	A::RunAutoSave(s, 6000.0);
+	REQUIRE(fs::exists(copy));
+	const std::string copyText = ReadWholeFile(copy);
+	A::Dirty(s) = false;
+	s.ClosePrefabMode(); // Back to Scene drops the edits and the copy
+	CHECK(!fs::exists(copy));
+	std::ofstream(copy, std::ios::binary) << copyText; // what a crash would have left
+	fs::last_write_time(copy, fs::last_write_time(prefabFile) + std::chrono::seconds(30));
+	REQUIRE(s.OpenPrefabMode("Spark"));
+	REQUIRE(!A::PendingRestore(s).empty());
+	REQUIRE(A::Restore(s));
+	CHECK(s.FindGameObjectByName("Lost Layer", false) != nullptr);
+	CHECK(A::ScenePath(s) == prefabFile);
+	A::Dirty(s) = false;
+	s.ClosePrefabMode();
+	A::AutoSaveInTests(s) = false;
+	s.NewScene();
+}
+
 TEST_CASE(Prefabs, LinkedInstancesFollowTheirPrefab)
 {
 	namespace fs = std::filesystem;
@@ -13345,6 +13559,41 @@ TEST_CASE(Prefabs, ChildIdsSurviveSyncAndPrefabChanges)
 	}
 	CHECK(children == 2);
 	CHECK(topKept);
+}
+
+TEST_CASE(Prefabs, ObjectsPutUnderAnInstanceSurviveSync)
+{
+	const auto [a, b] = MakeTowerInstances(s, "ForeignChildren");
+	REQUIRE(ChildOf(s, b) != nullptr);
+	const uint32_t topOfB = ChildOf(s, b)->id;
+
+	// A light under the root and a cube under the prefab's child: not part of the prefab
+	GameObject& light = s.CreateCube("Lamp", { 5.0f, 4.0f, 0.0f });
+	const uint32_t lampId = light.id;
+	light.parentId = static_cast<int>(b);
+	GameObject& gem = s.CreateCube("Gem", { 5.0f, 3.0f, 0.0f });
+	const uint32_t gemId = gem.id;
+	gem.parentId = static_cast<int>(topOfB);
+	s.RebuildHierarchyLinks();
+
+	s.SyncLinkedPrefabs();      // what opening the scene does
+	REQUIRE(s.RevertPrefabInstance(b));
+	const GameObject* lamp = s.FindGameObjectById(lampId, false);
+	const GameObject* gemNow = s.FindGameObjectById(gemId, false);
+	CHECK_MSG(lamp != nullptr, "a child that is not part of the prefab was deleted by the rebuild");
+	REQUIRE(lamp != nullptr);
+	REQUIRE(gemNow != nullptr);
+	CHECK(lamp->parentId == static_cast<int>(b));
+	CHECK(gemNow->parentId == static_cast<int>(topOfB));
+	CHECK(lamp->prefabSource.empty());
+
+	// Applying the instance makes them part of the prefab: no copy is left behind
+	REQUIRE(s.ApplyPrefabInstance(b));
+	int lamps = 0;
+	for (const auto& o : A::Objects(s)) {
+		if (o.name == "Lamp" && o.parentId == static_cast<int>(b)) ++lamps;
+	}
+	CHECK(lamps == 1);
 }
 
 TEST_CASE(Prefabs, OverridesStayAndCanBeReverted)
@@ -15750,6 +15999,110 @@ TEST_CASE(PullWhileOpen, TileSetAndTimelineFollowThePull)
 	fs::remove_all(root, ec);
 }
 
+TEST_CASE(PullWhileOpen, GraphShaderAndAnimatorFollowThePull)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "PullWhileOpenEditors";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "Assets" / "Effects", ec);
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	s.NewScene();
+
+	// Graph window: a pulled file reloads when the window has no unsaved edit
+	const std::string graph = "Assets/Effects/Pulled.vfxmat.json";
+	std::ofstream(root / graph, std::ios::binary) << MakeMaterialTemplate("Blank").ToJson();
+	REQUIRE(s.OpenMaterialGraph(graph));
+	NodeGraph theirs = MakeMaterialTemplate("Blank");
+	theirs.nodes.push_back(theirs.nodes.front());
+	theirs.nodes.back().id = 900;
+	theirs.nodes.back().type = "Time";
+	WriteAsPull(root / graph, theirs.ToJson());
+	A::ExternalWatchInTests(s) = true;
+	A::PollOpenFile(s, 1.0f);
+	A::ExternalWatchInTests(s) = false;
+	CHECK(A::MaterialEditor(s).graph.Find(900) != nullptr);
+	// An edit saved after a pull the poll did not see: the pulled file stays, the edit goes to Library/Conflicts
+	A::MaterialEditor(s).AddNode("Time", 50.0f, 50.0f);
+	NodeGraph again = theirs;
+	again.nodes.back().id = 901;
+	WriteAsPull(root / graph, again.ToJson());
+	CHECK(s.SaveMaterialGraph());
+	CHECK(ReadFileText(root / graph) == again.ToJson());
+	CHECK(A::MaterialEditor(s).graph.Find(901) != nullptr);
+	CHECK(fs::exists(root / "Library" / "Conflicts" / "Pulled.vfxmat.json"));
+	s.CloseOpenGraph();
+
+	// Code tab: same rules
+	const std::string shader = s.CreateShaderFile("Pulled", "Pulled");
+	REQUIRE(!shader.empty());
+	REQUIRE(s.OpenShaderFile(shader));
+	WriteAsPull(root / shader, "float4 Pulled(float4 a, float4 b, float4 c, float4 d) { return b; }\n");
+	A::ExternalWatchInTests(s) = true;
+	A::PollOpenFile(s, 1.0f);
+	A::ExternalWatchInTests(s) = false;
+	CHECK(A::ShaderText(s).find("return b;") != std::string::npos);
+	A::ShaderText(s) += "// mine\n";
+	WriteAsPull(root / shader, "float4 Pulled(float4 a, float4 b, float4 c, float4 d) { return c; }\n");
+	CHECK(s.SaveShaderFile());
+	CHECK(ReadFileText(root / shader).find("return c;") != std::string::npos);
+	CHECK(A::ShaderText(s).find("// mine") == std::string::npos);
+	CHECK(ReadFileText(root / "Library" / "Conflicts" / "Pulled.hlsl").find("// mine") != std::string::npos);
+	CHECK(s.CloseShaderFile());
+
+	// Animator window
+	const std::string controller = s.CreateAnimatorControllerAsset("Pulled");
+	REQUIRE(!controller.empty());
+	A::AnimatorOpen(s, controller);
+	REQUIRE(A::AnimatorWorking(s).has_value());
+	AnimatorController pulled = *A::AnimatorWorking(s);
+	pulled.AddState("FromPull", { 0.0f, 0.0f });
+	WriteAsPull(root / controller, pulled.ToJson() + '\n');
+	A::AnimatorWorking(s)->AddState("Mine", { 10.0f, 0.0f });
+	A::AnimatorSave(s);
+	CHECK(ReadFileText(root / controller).find("FromPull") != std::string::npos);
+	CHECK(ReadFileText(root / controller).find("Mine") == std::string::npos);
+	REQUIRE(A::AnimatorWorking(s).has_value());
+	CHECK(A::AnimatorWorking(s)->ToJson().find("FromPull") != std::string::npos);
+
+	A::ProjectRoot(s) = savedRoot;
+	s.NewScene();
+	fs::remove_all(root, ec);
+}
+
+TEST_CASE(ShaderFiles, TheCodeTabFollowsAMoveAndNeverRevivesADeletedFile)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "ShaderTabMoves";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "Assets", ec);
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	s.NewScene();
+
+	const std::string shader = s.CreateShaderFile("Moving", "Moving");
+	REQUIRE(!shader.empty());
+	REQUIRE(s.OpenShaderFile(shader));
+	A::ShaderText(s) += "// edited\n";
+	REQUIRE(s.MoveAssetAndUpdateReferences(shader, "Assets/Shaders/Moved.hlsl"));
+	CHECK(A::ShaderPath(s) == "Assets/Shaders/Moved.hlsl");
+	REQUIRE(s.CloseShaderFile()); // saves the edit to the new name, not the old one
+	CHECK(!fs::exists(root / shader));
+	CHECK(ReadFileText(root / "Assets/Shaders/Moved.hlsl").find("// edited") != std::string::npos);
+
+	REQUIRE(s.OpenShaderFile("Assets/Shaders/Moved.hlsl"));
+	A::ShaderText(s) += "// more\n";
+	REQUIRE(s.DeleteAssetToRecycleBin((root / "Assets/Shaders/Moved.hlsl").string()));
+	CHECK(A::ShaderPath(s).empty());
+	CHECK_MSG(!fs::exists(root / "Assets/Shaders/Moved.hlsl"), "closing the code tab wrote the deleted file back");
+
+	A::ProjectRoot(s) = savedRoot;
+	s.NewScene();
+	fs::remove_all(root, ec);
+}
+
 TEST_CASE(PullWhileOpen, GitAtWorkPostponesMetaAndReloads)
 {
 	namespace fs = std::filesystem;
@@ -16479,6 +16832,12 @@ int EditorSuite::RunSelfTests(const std::string& filter)
 			if (const HRESULT removed = dxCommon_->GetDevice()->GetDeviceRemovedReason(); FAILED(removed)) {
 				ctx.Fail(__FILE__, __LINE__, std::format("D3D12 device removed (0x{:08X})", static_cast<uint32_t>(removed)));
 			}
+		}
+
+		// Close the frame between tests: SRV slots and resources freed in a frame come back only after it was submitted
+		if (dxCommon_ && !dxCommon_->IsDeviceLost()) {
+			RizeEngine::EndFrame();
+			RizeEngine::BeginFrame();
 		}
 
 		// A failed test must not leave Play mode or a foreign project behind

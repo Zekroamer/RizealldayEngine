@@ -134,6 +134,9 @@ bool EditorSuite::GenerateTerrain(GameObject& obj, const TerrainHeights* sculpte
 	const std::string previous = obj.modelPath;
 	if (previous.find("_terrain") != std::string::npos && previous.rfind("Assets/Models/", 0) == 0) {
 		if (terrainPreviewBakes_.erase(previous) > 0) {
+			obj.editObject3d.reset(); // they point at the cached model released below
+			obj.gameObject3d.reset();
+			Model::ReleaseCached(currentProjectRoot_ / std::filesystem::path(previous));
 			std::filesystem::remove(currentProjectRoot_ / std::filesystem::path(previous), ec);
 			std::filesystem::remove(currentProjectRoot_ / std::filesystem::path(previous + ".meta"), ec);
 		} else {
@@ -281,11 +284,13 @@ void EditorSuite::CollectTerrainGarbage()
 	ec.clear();
 	for (const std::string& file : terrainGarbage_) {
 		if (keep(file) || currentProjectRoot_.empty()) continue;
+		Model::ReleaseCached(currentProjectRoot_ / std::filesystem::path(file)); // no object uses it (keep)
 		std::filesystem::remove(currentProjectRoot_ / std::filesystem::path(file), ec);
 		std::filesystem::remove(currentProjectRoot_ / std::filesystem::path(file + ".meta"), ec);
 	}
 	for (const std::string& file : terrainPreviewBakes_) {
 		if (keep(file) || currentProjectRoot_.empty()) continue;
+		Model::ReleaseCached(currentProjectRoot_ / std::filesystem::path(file));
 		std::filesystem::remove(currentProjectRoot_ / std::filesystem::path(file), ec);
 		std::filesystem::remove(currentProjectRoot_ / std::filesystem::path(file + ".meta"), ec);
 	}

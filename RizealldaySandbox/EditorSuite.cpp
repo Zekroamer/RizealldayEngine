@@ -279,6 +279,15 @@ EditorSuite::~EditorSuite()
 	Object3d::StaticSetShadowMap(nullptr);
 	Object3d::StaticSetEnvironment({});
 	Object3d::StaticSetLightGroup(nullptr);
+	// Slots taken from the free list in Initialize (fixed slots are ignored by FreeSrvIndex)
+	if (dxCommon_) {
+		for (RenderTexture* rt : { &editSceneRT_, &previewSceneRT_ }) {
+			dxCommon_->FreeSrvIndex(rt->GetSrvIndex());
+			dxCommon_->FreeSrvIndex(rt->GetDepthSrvIndex());
+		}
+		dxCommon_->FreeSrvIndex(gameSceneSrvIndex_);
+		dxCommon_->FreeSrvIndex(gameDepthSrvIndex_);
+	}
 }
 
 void EditorSuite::Initialize(
@@ -560,6 +569,7 @@ void EditorSuite::Initialize(
 		std::string startupScene = "";
 		std::string gameTitle = "";
 		bool fullscreen = false;
+		int resolutionWidth = 0, resolutionHeight = 0;
 
 		auto TrimStr = [](std::string s) {
 			while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) s.erase(s.begin());
@@ -581,18 +591,34 @@ void EditorSuite::Initialize(
 				gameTitle = val;
 			} else if (key == "fullscreen" && (val == "true" || val == "1")) {
 				fullscreen = true;
+			} else if (key == "resolutionWidth" || key == "resolutionHeight") {
+				(key == "resolutionWidth" ? resolutionWidth : resolutionHeight) = std::atoi(val.c_str());
 			}
 		}
 		cfg.close();
 
 		if (isStandaloneGameMode_) {
-			HWND activeHwnd = GetActiveWindow();
-			if (!gameTitle.empty() && activeHwnd) {
-				SetWindowTextA(activeHwnd, gameTitle.c_str());
+			const HWND hwnd = WinApp::GetInstance()->GetHWND(); // the game's own window (GetActiveWindow fails when it is not in front)
+			if (!gameTitle.empty() && hwnd) {
+				SetWindowTextA(hwnd, gameTitle.c_str());
 			}
-			if (fullscreen && activeHwnd) {
-				ShowWindow(activeHwnd, SW_MAXIMIZE);
-			}
+			// Initialize runs inside a frame: the resize waits for the next message pump
+			if (hwnd) WinApp::GetInstance()->RunBetweenFrames([hwnd, fullscreen, resolutionWidth, resolutionHeight] {
+				MONITORINFO monitor{ sizeof(MONITORINFO) };
+				GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
+				if (fullscreen) {
+					// Borderless over the whole monitor
+					SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+					const RECT& m = monitor.rcMonitor;
+					SetWindowPos(hwnd, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+				} else if (resolutionWidth > 0 && resolutionHeight > 0) {
+					ShowWindow(hwnd, SW_RESTORE);
+					RECT frame{ 0, 0, resolutionWidth, resolutionHeight };
+					AdjustWindowRect(&frame, static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)), FALSE);
+					const RECT r = GameWindowRect(frame.right - frame.left, frame.bottom - frame.top, monitor.rcWork);
+					SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_SHOWWINDOW);
+				}
+			});
 			// The game folder is its project root: input.json, GUIDs and save data resolve like in the editor
 			currentProjectRoot_ = std::filesystem::absolute(".");
 			if (startupScene.empty() || !std::filesystem::exists(startupScene)) {
@@ -710,18 +736,20 @@ void EditorSuite::Update(float deltaTime, Input* input)
 
 		if (!IsStandaloneMode()) {
 			if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S)) SaveScene(currentScenePath_);
-			if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N) && !io.WantTextInput && !shortcutWindowFocused_) NewScene();
+			if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N) && !io.WantTextInput && !shortcutWindowFocused_) RequestSceneSwitch([this] { NewScene(); return true; });
 			if (ImGui::IsKeyPressed(ImGuiKey_Delete) && !io.WantTextInput && !shortcutWindowFocused_) DeleteSelectedGameObject();
 			if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D) && !io.WantTextInput && !shortcutWindowFocused_) pendingDuplicateIndex_ = selectedObjectIndex_;
 
-			if (!isFlightNavigating_ && !io.WantTextInput && !shortcutWindowFocused_) {
+			if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_R) && !io.WantTextInput) RefreshAssetBrowser();
+			// Single keys only: Ctrl+R / Ctrl+E ... are other shortcuts
+			if (!isFlightNavigating_ && !io.WantTextInput && !shortcutWindowFocused_ && !io.KeyCtrl) {
 				if (ImGui::IsKeyPressed(ImGuiKey_Q)) currentGizmo_ = GizmoType::Hand;
 				if (ImGui::IsKeyPressed(ImGuiKey_W)) currentGizmo_ = GizmoType::Move;
 				if (ImGui::IsKeyPressed(ImGuiKey_E)) currentGizmo_ = GizmoType::Rotate;
 				if (ImGui::IsKeyPressed(ImGuiKey_R)) currentGizmo_ = GizmoType::Scale;
 				if (ImGui::IsKeyPressed(ImGuiKey_T)) currentGizmo_ = GizmoType::Bounds;
 				if (ImGui::IsKeyPressed(ImGuiKey_C)) isEditingColliderBounds_ = !isEditingColliderBounds_;
-				if (ImGui::IsKeyPressed(ImGuiKey_F) && !io.KeyCtrl) FocusSelectedObject();
+				if (ImGui::IsKeyPressed(ImGuiKey_F)) FocusSelectedObject();
 			}
 		}
 	}
@@ -935,11 +963,26 @@ void EditorSuite::LogMessage(const std::string& msg, int logType)
 	}
 }
 
+RECT EditorSuite::GameWindowRect(int width, int height, const RECT& workArea)
+{
+	const int areaW = workArea.right - workArea.left;
+	const int areaH = workArea.bottom - workArea.top;
+	width = (std::clamp)(width, 1, (std::max)(areaW, 1)); // a 1440p game on a 1080p screen fits the screen
+	height = (std::clamp)(height, 1, (std::max)(areaH, 1));
+	const int left = workArea.left + (areaW - width) / 2;
+	const int top = workArea.top + (areaH - height) / 2;
+	return RECT{ left, top, left + width, top + height };
+}
+
 void EditorSuite::RefreshAssetBrowser()
 {
 	if (!std::filesystem::exists(currentDirectory_)) {
 		currentDirectory_ = "Resources";
 	}
+	// Files added or removed outside the editor get their .meta / GUID now, not only at the next rescan
+	AssetDb().Refresh();
+	resolvedAssetCache_.clear();
+	ClearPrefabCache();
 }
 
 void EditorSuite::DrawDirectoryTreeNode(const std::filesystem::path& dirPath)

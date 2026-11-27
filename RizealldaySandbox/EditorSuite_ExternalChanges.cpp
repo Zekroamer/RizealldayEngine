@@ -290,4 +290,22 @@ void EditorSuite::ApplyAssetFileChanges()
 		ReloadTimeline(assetPath);
 		LogMessage(std::format("[Timeline] {} changed on disk (a git pull?): reloaded.", assetPath), 0);
 	}
+	// Open editors: a file without unsaved edits reloads; an edited one finds the change when it saves (KeepPulledVersion)
+	const auto reloaded = [this](const char* tag, const std::string& path) {
+		LogMessage(std::format("[{}] {} changed on disk (a git pull?): reloaded.", tag, path), 0);
+	};
+	if (!materialEditorPath_.empty() && !materialEditor_.dirty && changed(materialEditorRecord_)) {
+		const std::string path = materialEditorPath_;
+		if (LoadMaterialGraphFile(path)) reloaded("Material", path);
+	}
+	if (!shaderEditorPath_.empty() && shaderEditorText_ == shaderEditorSavedText_ && changed(shaderEditorRecord_)) {
+		const std::string path = shaderEditorPath_;
+		if (LoadShaderFileText(path)) reloaded("Shader", path);
+	}
+	if (animatorWorking_ && !animatorDirty_ && changed(animatorRecord_)) {
+		const std::string path = animatorWorkingAsset_;
+		animatorControllers_.erase(path);
+		AnimatorLoadWorking(path);
+		reloaded("Animator", path);
+	}
 }

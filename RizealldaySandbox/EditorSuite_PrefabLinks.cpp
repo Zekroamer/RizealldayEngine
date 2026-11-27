@@ -162,7 +162,7 @@ void EditorSuite::MergePrefabRebuild(int nodeKey, void* json) const
 	node["prefabOverrides"] = kept;
 }
 
-bool EditorSuite::RebuildPrefabInstance(uint32_t rootId, bool keepOverrides)
+bool EditorSuite::RebuildPrefabInstance(uint32_t rootId, bool keepOverrides, bool keepForeignChildren)
 {
 	const GameObject* root = FindGameObjectById(rootId, false);
 	if (!root || root->prefabSource.empty() || root->prefabNodeIndex != 0) return false;
@@ -172,11 +172,16 @@ bool EditorSuite::RebuildPrefabInstance(uint32_t rootId, bool keepOverrides)
 	// What the instance is now, node by node
 	PrefabRebuild rebuild;
 	rebuild.keepOverrides = keepOverrides;
+	std::vector<std::pair<uint32_t, int>> foreignChildren; // id, prefab parent id
 	std::vector<uint32_t> pending{ rootId };
 	while (!pending.empty()) {
 		const GameObject* node = FindGameObjectById(pending.back(), false);
 		pending.pop_back();
-		if (!node || node->prefabSource != prefab) continue;
+		if (!node) continue;
+		if (node->prefabSource != prefab) {
+			if (keepForeignChildren) foreignChildren.emplace_back(node->id, node->parentId);
+			continue;
+		}
 		const int key = node->prefabNodeKey >= 0 ? node->prefabNodeKey : node->prefabNodeIndex;
 		if (key >= 0 && !rebuild.nodes.contains(key)) {
 			PrefabRebuild::Node& saved = rebuild.nodes[key];
@@ -200,6 +205,11 @@ bool EditorSuite::RebuildPrefabInstance(uint32_t rootId, bool keepOverrides)
 	for (const auto& [key, node] : rebuild.nodes) {
 		if (node.id != rootId && FindGameObjectIndexById(node.id) < rootIndex) ++removedBefore;
 	}
+	// Children that are not part of this prefab leave the instance while it is rebuilt (the delete takes the whole subtree)
+	for (const auto& [id, parent] : foreignChildren) {
+		if (GameObject* child = FindGameObjectById(id, false)) child->parentId = -1;
+	}
+	if (!foreignChildren.empty()) RebuildHierarchyLinks(); // the delete walks the cached child lists
 	QueueDeleteGameObjectById(rootId); // with its children
 	ProcessPendingDeletes();
 	const size_t firstNew = gameObjects_.size();
@@ -215,6 +225,12 @@ bool EditorSuite::RebuildPrefabInstance(uint32_t rootId, bool keepOverrides)
 	rebuilt->rotation = rotation;
 	rebuilt->rotationQuat = rotationQuat;
 	rebuilt->parentId = parentId;
+	// Back under the same node (node ids survive a rebuild); under the root when that node left the prefab
+	for (const auto& [id, parent] : foreignChildren) {
+		GameObject* child = FindGameObjectById(id, false);
+		if (!child) continue;
+		child->parentId = FindGameObjectById(static_cast<uint32_t>(parent), false) ? parent : static_cast<int>(rootId);
+	}
 	RebuildHierarchyLinks();
 	UpdateWorldMatrices();
 	if (wasSelected) selectedObjectIndex_ = FindGameObjectIndexById(rootId);
@@ -306,7 +322,7 @@ bool EditorSuite::ApplyPrefabInstance(uint32_t rootId)
 	}
 	// Every instance, this one too: children added to it become part of the prefab and get their node keys
 	// Every linked instance: variants of this prefab and prefabs that nest it change with it
-	for (uint32_t instance : PrefabInstanceRoots("")) RebuildPrefabInstance(instance, true);
+	for (uint32_t instance : PrefabInstanceRoots("")) RebuildPrefabInstance(instance, true, instance != rootId);
 	LogMessage(std::format("[Prefab] Applied to '{}' and updated its instances.", prefab), 0);
 	return true;
 }
@@ -355,7 +371,7 @@ std::string EditorSuite::CreatePrefabVariant(uint32_t rootId)
 			if (child.parentId == static_cast<int>(node->id)) pending.push_back(child.id);
 		}
 	}
-	RebuildPrefabInstance(rootId, false);
+	RebuildPrefabInstance(rootId, false, false);
 	LogMessage(std::format("[Prefab] Created variant '{}' of '{}'.", name, base), 0);
 	return name;
 }
@@ -413,6 +429,7 @@ bool EditorSuite::OpenPrefabMode(const std::string& prefabName)
 	isSceneDirty_ = false;
 	LogMessage(std::format("[Prefab] Editing '{}'. Save writes the prefab; Back to Scene returns.", prefabName), 0);
 	LoadMergeReport();
+	CheckForAutoSave(currentScenePath_); // the editor closed while this prefab had edits
 	return true;
 }
 
@@ -426,12 +443,15 @@ bool EditorSuite::SavePrefabMode()
 	}
 	if (!SavePrefab(prefabMode_.rootId, prefabMode_.prefab)) return false;
 	isSceneDirty_ = false;
+	DiscardAutoSave(currentScenePath_);
 	return true;
 }
 
 void EditorSuite::ClosePrefabMode()
 {
 	if (!prefabMode_.active) return;
+	DiscardAutoSave(currentScenePath_); // Back to Scene drops unsaved prefab edits on purpose
+	pendingAutoSaveRestore_.clear();
 	PrefabModeState state = std::move(prefabMode_);
 	prefabMode_ = {};
 	DeserializeSceneFromString(state.sceneJson);

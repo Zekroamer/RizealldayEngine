@@ -5,6 +5,7 @@
 #include <vector>
 #include <unordered_map>
 #include <memory>
+#include <filesystem>
 #include "math/VertexData.h"
 #include "math/MathUtil.h"
 #include "math/Frustum.h"
@@ -81,6 +82,11 @@ public:
 	~Model();
 	static void StaticInitialize(DirectXCommon* dxCommon);
 	static Model* CreateFromFile(const std::string& directoryPath, const std::string& filename);
+	/// Drops the cached model of a file that was deleted (terrain bakes). Nothing may still point at it.
+	static void ReleaseCached(const std::filesystem::path& file);
+	static size_t CachedModelCount() { return sCache_.size(); }
+	/// Engine shutdown: release every cached model while DirectXCommon is still alive
+	static void ClearCache();
 	static std::unique_ptr<Model> CreatePreviewFromFile(const std::string& filePath);
 	static Model* CreateCube();
 	static Model* CreateSphere();

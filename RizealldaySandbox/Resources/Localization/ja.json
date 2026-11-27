@@ -1551,5 +1551,12 @@
 	"Follow Parent": "親について行く",
 	"1 = a new particle's size is multiplied by its parent particle's size (big rockets, big sparks). 0 = its own size only.": "1＝新しいパーティクルの大きさに親パーティクルの大きさを掛けます（大きなロケットには大きな火花）。0＝自分の大きさだけ。",
 	"How much of the parent particle's rotation a new particle starts with (0..1).": "新しいパーティクルが最初に親パーティクルの回転をどれだけ受け継ぐか（0〜1）。",
-	"1 = a particle keeps moving with its parent particle while that one lives (sparks riding a comet). 0 = it stays where it was born.": "1＝親パーティクルが生きている間、一緒に動き続けます（彗星に乗る火花）。0＝生まれた場所に残ります。"
+	"1 = a particle keeps moving with its parent particle while that one lives (sparks riding a comet). 0 = it stays where it was born.": "1＝親パーティクルが生きている間、一緒に動き続けます（彗星に乗る火花）。0＝生まれた場所に残ります。",
+	"Switch Scene?": "シーンを切り替えますか？",
+	"Save them before the other scene opens?": "別のシーンを開く前に保存しますか？",
+	"Could not save the scene. Nothing was switched.": "シーンを保存できませんでした。切り替えていません。",
+	"Save & Switch": "保存して切り替え",
+	"Saves the open scene, then opens the other one. An untitled scene opens Save As instead.": "開いているシーンを保存してから別のシーンを開きます。名前のないシーンでは「名前を付けて保存」を開きます。",
+	"Discard & Switch": "破棄して切り替え",
+	"Opens the other scene. The unsaved changes are lost.": "別のシーンを開きます。保存していない変更は失われます。"
 }

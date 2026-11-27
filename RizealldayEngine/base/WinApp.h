@@ -33,6 +33,10 @@ public:
 	/// Files / folders dropped from Explorer onto the window (UTF-8 paths). Pass nullptr to stop accepting drops.
 	void SetFileDropHandler(std::function<void(const std::vector<std::string>&)> handler);
 
+	/// Runs fn at the next ProcessMessage, outside any frame: moving or resizing the window there resizes the swap chain
+	/// (WM_SIZE) while no command list uses its back buffers
+	void RunBetweenFrames(std::function<void()> fn) { betweenFrames_.push_back(std::move(fn)); }
+
 	HWND GetHWND() const { return hwnd_; }
 	HINSTANCE GetHInstance() const { return wc_.hInstance; }
 	int GetClientWidth() const;
@@ -47,5 +51,6 @@ private:
 	HWND hwnd_ = nullptr;
 	WNDCLASS wc_ = {};
 	std::function<bool()> closeRequestHandler_;
+	std::vector<std::function<void()>> betweenFrames_;
 	std::function<void(const std::vector<std::string>&)> fileDropHandler_;
 };

@@ -189,6 +189,7 @@ private:
 	struct RetiredSrvIndex {
 		uint32_t index;
 		uint64_t retireFenceValue;
+		uint64_t retireFrameIndex; // a command list still being recorded may reference it: sync waits alone are not enough
 	};
 	std::vector<uint32_t> freeSrvIndices_;
 	std::vector<RetiredSrvIndex> retiredSrvIndices_;

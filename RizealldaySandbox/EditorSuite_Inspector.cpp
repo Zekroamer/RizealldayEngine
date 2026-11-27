@@ -344,14 +344,16 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 										sc.instance->SetEngineAPI(&engineApi_);
 										sc.instance->SetHost(this, this);
 										CaptureScriptFieldsToSaved(sc);
-										if (sceneState_ == EditorSceneState::Play || sceneState_ == EditorSceneState::Pause || IsStandaloneMode()) {
-											sc.instance->Initialize();
-											if (view && view->dirtyFromScript) {
-												SyncViewToGameObject(*view, obj);
-											}
+									}
+									ScriptBase* instance = sc.instance.get();
+									obj.scripts.push_back(std::move(sc)); // before Initialize: a crash there finds and leaks it
+									if (instance && (sceneState_ == EditorSceneState::Play || sceneState_ == EditorSceneState::Pause || IsStandaloneMode())) {
+										ScriptGameObjectView* view = GetOrUpdateScriptViewById(obj.id);
+										CallScript(instance, obj.id, "Initialize", [&] { instance->Initialize(); });
+										if (view && view->dirtyFromScript) {
+											SyncViewToGameObject(*view, obj);
 										}
 									}
-									obj.scripts.push_back(std::move(sc));
 									obj.hasScript = true;
 									obj.scriptClassName = obj.scripts.front().className;
 									isSceneDirty_ = true;

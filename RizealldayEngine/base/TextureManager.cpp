@@ -178,12 +178,6 @@ uint32_t TextureManager::LoadTextureFile(const std::string& filePath, bool linea
 		}
 	}
 
-	uint32_t candidateHandle = dxCommon_->PeekSrvIndex();
-	D3D12_CPU_DESCRIPTOR_HANDLE srvCPUHandle = dxCommon_->GetSrvCPUDescriptorHandle(candidateHandle);
-	if (srvCPUHandle.ptr == 0) {
-		return defaultWhiteHandle_;
-	}
-
 	DirectX::ScratchImage mipImages{};
 	hr = keepPrecision ? E_FAIL // a data texture is read texel by texel: no mipmaps
 		: DirectX::GenerateMipMaps(image.GetImages(), image.GetImageCount(), image.GetMetadata(), linear ? DirectX::TEX_FILTER_LINEAR : DirectX::TEX_FILTER_SRGB, 0, mipImages);
@@ -213,7 +207,12 @@ uint32_t TextureManager::LoadTextureFile(const std::string& filePath, bool linea
 		return defaultWhiteHandle_;
 	}
 
-	uint32_t handle = dxCommon_->AllocateSrvIndex();
+	// Allocate only now: the wait above can reclaim retired indices, so a slot peeked earlier may not be the one handed out
+	const uint32_t handle = dxCommon_->AllocateSrvIndex();
+	const D3D12_CPU_DESCRIPTOR_HANDLE srvCPUHandle = dxCommon_->GetSrvCPUDescriptorHandle(handle);
+	if (handle == DirectXCommon::kInvalidSrvIndex || srvCPUHandle.ptr == 0) {
+		return defaultWhiteHandle_;
+	}
 
 	D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 	srvDesc.Format = metadata.format;

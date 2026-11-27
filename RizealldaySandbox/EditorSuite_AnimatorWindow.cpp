@@ -108,6 +108,7 @@ void EditorSuite::AnimatorLoadWorking(const std::string& assetPath)
 	if (const auto controller = GetAnimatorController(assetPath)) {
 		animatorWorking_ = *controller;
 		animatorCommittedJson_ = controller->ToJson();
+		RecordAnimatorFile(assetPath);
 	}
 }
 
@@ -121,7 +122,7 @@ void EditorSuite::AnimatorCommit()
 	if (animatorUndo_.size() > 100) animatorUndo_.erase(animatorUndo_.begin());
 	animatorRedo_.clear();
 	animatorCommittedJson_ = json;
-	SaveAnimatorController(animatorWorkingAsset_, *animatorWorking_);
+	SaveAnimatorWorking();
 }
 
 // ---------------------------------------------------------------------------
@@ -190,7 +191,7 @@ void EditorSuite::DrawAnimatorWindow()
 			animatorCommittedJson_ = animatorUndo_.back();
 			animatorUndo_.pop_back();
 			animatorWorking_ = std::move(*previous);
-			SaveAnimatorController(animatorWorkingAsset_, *animatorWorking_);
+			SaveAnimatorWorking();
 		}
 	}
 	ImGui::EndDisabled();
@@ -202,7 +203,7 @@ void EditorSuite::DrawAnimatorWindow()
 			animatorCommittedJson_ = animatorRedo_.back();
 			animatorRedo_.pop_back();
 			animatorWorking_ = std::move(*next);
-			SaveAnimatorController(animatorWorkingAsset_, *animatorWorking_);
+			SaveAnimatorWorking();
 		}
 	}
 	ImGui::EndDisabled();

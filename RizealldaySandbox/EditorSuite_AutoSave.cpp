@@ -7,18 +7,17 @@
 
 void EditorSuite::UpdateAutoSave(double now)
 {
-	if (!autoSaveEnabled_ || currentProjectRoot_.empty() || prefabMode_.active || isRunningTests_ && !autoSaveInTests_) return;
+	// Prefab Mode too (effects are edited there): currentScenePath_ is the prefab file, the copy is the Prefab Mode scene
+	if (!autoSaveEnabled_ || currentProjectRoot_.empty() || isRunningTests_ && !autoSaveInTests_) return;
 	if (!AutoSave::IsDue(now, lastAutoSaveTime_, autoSaveIntervalSeconds_, isSceneDirty_, sceneState_ == EditorSceneState::Edit)) return;
 	lastAutoSaveTime_ = now;
 	const std::filesystem::path file = AutoSave::PathFor(currentProjectRoot_, currentScenePath_);
 	std::error_code ec;
 	std::filesystem::create_directories(file.parent_path(), ec);
-	std::ofstream out(file, std::ios::binary | std::ios::trunc);
-	if (!out) {
+	if (!EditorSuiteDetail::WriteFileAtomic(file, SerializeSceneToString())) { // a crash while writing must not leave half a copy
 		LogMessage(std::format("[AutoSave] Could not write {}", file.string()), 1);
 		return;
 	}
-	out << SerializeSceneToString();
 	LogMessage(std::format("[AutoSave] Saved a copy to {}", file.string()), 0);
 }
 

@@ -72,7 +72,7 @@ void EditorSuite::DrawOpenSceneModal()
 			if (ImGui::Selectable((label + "##" + pathStr).c_str(), isSel, ImGuiSelectableFlags_AllowDoubleClick)) {
 				strncpy_s(openScenePathBuf_, pathStr.c_str(), sizeof(openScenePathBuf_) - 1);
 				if (ImGui::IsMouseDoubleClicked(0)) {
-					LoadScene(pathStr);
+					RequestSceneSwitch([this, pathStr] { return LoadScene(pathStr); });
 					showOpenSceneModal_ = false;
 				}
 			}
@@ -94,7 +94,7 @@ void EditorSuite::DrawOpenSceneModal()
 		}
 		ImGui::BeginDisabled(!canOpen);
 		if (ImGui::Button(TrId("Open"), ImVec2(100.0f, 0.0f))) {
-			LoadScene(openScenePathBuf_);
+			RequestSceneSwitch([this, path = std::string(openScenePathBuf_)] { return LoadScene(path); });
 			showOpenSceneModal_ = false;
 		}
 		ImGui::EndDisabled();
@@ -137,7 +137,7 @@ void EditorSuite::DrawNewProjectModal()
 
 		ImGui::Separator();
 		if (ImGui::Button(TrId("Create Project"), ImVec2(130.0f, 0.0f))) {
-			if (CreateNewProject(projectFolderBuf_, projectNameBuf_)) {
+			if (RequestSceneSwitch([this, folder = std::string(projectFolderBuf_), name = std::string(projectNameBuf_)] { return CreateNewProject(folder, name); })) {
 				showNewProjectModal_ = false;
 			}
 		}
@@ -169,7 +169,7 @@ void EditorSuite::DrawOpenProjectModal()
 		const bool hasSelection = selectedRecentProject_ >= 0 && selectedRecentProject_ < static_cast<int>(recentProjects_.size());
 		ImGui::BeginDisabled(!hasSelection);
 		if (ImGui::Button(TrId("Open Selected"), ImVec2(130.0f, 26.0f)) && hasSelection) {
-			if (OpenProject(recentProjects_[selectedRecentProject_].string())) {
+			if (RequestSceneSwitch([this, path = recentProjects_[selectedRecentProject_].string()] { return OpenProject(path); })) {
 				showOpenProjectModal_ = false;
 				ImGui::CloseCurrentPopup();
 				ImGui::EndPopup();
@@ -191,7 +191,7 @@ void EditorSuite::DrawOpenProjectModal()
 
 		ImGui::Separator();
 		if (ImGui::Button(TrId("Open Project"), ImVec2(130.0f, 26.0f))) {
-			if (OpenProject(openProjectFolderBuf_)) {
+			if (RequestSceneSwitch([this, path = std::string(openProjectFolderBuf_)] { return OpenProject(path); })) {
 				showOpenProjectModal_ = false;
 			}
 		}
@@ -254,10 +254,16 @@ void EditorSuite::DrawBuildSettingsModal()
 bool EditorSuite::OnCloseRequested()
 {
 	// Exported games and the Project Hub (no project open yet) have nothing to save
-	if (IsStandaloneMode() || showProjectHub_ || !isSceneDirty_) {
+	if (IsStandaloneMode() || showProjectHub_) {
+		return true;
+	}
+	// The code tab saves like the graph window does: an edited shader file is written, not lost
+	const bool shaderSaved = shaderEditorText_ == shaderEditorSavedText_ || SaveShaderFile();
+	if (!isSceneDirty_ && shaderSaved) {
 		return true;
 	}
 	unsavedCloseError_.clear();
+	if (!shaderSaved) unsavedCloseError_ = std::format("Could not save {}. Copy its code before closing.", shaderEditorPath_);
 	closeSessionFiles_.clear();
 	for (std::string& path : AssetsCreatedThisSession()) closeSessionFiles_.push_back({ std::move(path), false });
 	showUnsavedCloseModal_ = true;
@@ -285,6 +291,63 @@ std::vector<std::string> EditorSuite::AssetsCreatedThisSession()
 	}
 	std::sort(made.begin(), made.end());
 	return made;
+}
+
+bool EditorSuite::RequestSceneSwitch(std::function<bool()> action)
+{
+	if (!action) return false;
+	if (!isSceneDirty_ || sceneState_ != EditorSceneState::Edit || IsStandaloneMode()) return action();
+	pendingSceneSwitch_ = std::move(action);
+	sceneSwitchError_.clear();
+	return true;
+}
+
+void EditorSuite::DrawSceneSwitchModal()
+{
+#ifdef USE_IMGUI
+	if (!pendingSceneSwitch_) return;
+	ImGui::OpenPopup(TrId("Switch Scene?"));
+	const ImGuiViewport* viewport = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+	if (!ImGui::BeginPopupModal(TrId("Switch Scene?"), nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) return;
+	ImGui::Text(Tr("The scene \"%s\" has unsaved changes."), currentSceneName_.c_str());
+	ImGui::TextDisabled("%s", Tr("Save them before the other scene opens?"));
+	if (!sceneSwitchError_.empty()) ImGui::TextColored(ImVec4(0.95f, 0.4f, 0.4f, 1.0f), "%s", sceneSwitchError_.c_str());
+	ImGui::Spacing();
+	const auto run = [this] {
+		std::function<bool()> action = std::move(pendingSceneSwitch_);
+		pendingSceneSwitch_ = nullptr;
+		ImGui::CloseCurrentPopup();
+		action();
+	};
+	const ImVec2 buttonSize(140.0f, 0.0f);
+	if (ImGui::Button(TrId("Save & Switch"), buttonSize)) {
+		if (currentScenePath_.empty()) {
+			// Untitled: nothing to save into yet. Save As first, then switch again
+			pendingSceneSwitch_ = nullptr;
+			ImGui::CloseCurrentPopup();
+			showSaveSceneAsModal_ = true;
+		} else if (SaveScene(currentScenePath_)) {
+			run();
+		} else {
+			sceneSwitchError_ = Tr("Could not save the scene. Nothing was switched.");
+		}
+	}
+	ImGui::SetItemTooltip("%s", Tr("Saves the open scene, then opens the other one. An untitled scene opens Save As instead."));
+	ImGui::SameLine();
+	if (ImGui::Button(TrId("Discard & Switch"), buttonSize)) {
+		DiscardAutoSave(currentScenePath_); // thrown away on purpose: the next start must not offer it
+		isSceneDirty_ = false;
+		run();
+	}
+	ImGui::SetItemTooltip("%s", Tr("Opens the other scene. The unsaved changes are lost."));
+	ImGui::SameLine();
+	if (ImGui::Button(TrId("Cancel"), ImVec2(90.0f, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+		pendingSceneSwitch_ = nullptr;
+		ImGui::CloseCurrentPopup();
+	}
+	ImGui::EndPopup();
+#endif
 }
 
 void EditorSuite::DiscardForClose()

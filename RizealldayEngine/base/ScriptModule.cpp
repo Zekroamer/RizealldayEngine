@@ -116,9 +116,10 @@ void ScriptModule::Unload() {
 	fnGetFieldData_ = nullptr;
 
 	if (dllHandle_) {
-		FreeLibrary(dllHandle_);
+		if (!faulted_) FreeLibrary(dllHandle_); // shortcut: a faulted copy stays loaded until the editor exits
 		dllHandle_ = nullptr;
 	}
+	faulted_ = false;
 	ScriptRegistry::GetInstance().SetActiveModule(this);
 }
 

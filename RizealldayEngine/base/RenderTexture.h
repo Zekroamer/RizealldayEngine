@@ -41,6 +41,8 @@ public:
 
 	bool IsInitialized() const { return isInitialized_; }
 	D3D12_GPU_DESCRIPTOR_HANDLE GetSrvGPUHandle() const { return srvGpuHandle_; }
+	uint32_t GetSrvIndex() const { return srvIndex_; }
+	uint32_t GetDepthSrvIndex() const { return depthSrvIndex_; }
 	uint32_t GetWidth() const { return width_; }
 	uint32_t GetHeight() const { return height_; }
 

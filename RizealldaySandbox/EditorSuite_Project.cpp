@@ -414,10 +414,9 @@ namespace {
 		if (file.empty()) return;
 		std::error_code ec;
 		std::filesystem::create_directories(file.parent_path(), ec);
-		std::ofstream out(file, std::ios::trunc);
-		for (const auto& p : projects) {
-			out << p.string() << "\n";
-		}
+		std::string text;
+		for (const auto& p : projects) text += p.string() + "\n";
+		EditorSuiteDetail::WriteFileAtomic(file, text);
 	}
 }
 

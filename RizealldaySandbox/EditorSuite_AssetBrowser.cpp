@@ -191,6 +191,7 @@ int EditorSuite::RepointAssetReferences(const std::string& from, const std::stri
 		}
 	}
 	if (repoint(materialEditorPath_, moved)) materialEditorPath_ = moved; // the graph window saves to the new name
+	if (repoint(shaderEditorPath_, moved)) shaderEditorPath_ = moved;     // so does the code tab
 	resolvedAssetCache_.clear();
 	ClearPrefabCache();
 	return changed;
@@ -245,11 +246,17 @@ bool EditorSuite::DeleteAssetToRecycleBin(const std::string& path)
 	resolvedAssetCache_.clear();
 	ClearPrefabCache();
 	// The graph window must not write the deleted file (or a file of a deleted folder) back on its next edit
-	const std::string& open = materialEditorPath_;
-	if (!assetPath.empty() && open.size() >= assetPath.size() && _strnicmp(open.c_str(), assetPath.c_str(), assetPath.size()) == 0 &&
-		(open.size() == assetPath.size() || open[assetPath.size()] == '/')) {
+	const auto deleted = [&](const std::string& open) {
+		return !assetPath.empty() && open.size() >= assetPath.size() && _strnicmp(open.c_str(), assetPath.c_str(), assetPath.size()) == 0 &&
+			(open.size() == assetPath.size() || open[assetPath.size()] == '/');
+	};
+	if (deleted(materialEditorPath_)) {
 		materialEditorPath_.clear();
 		materialEditor_.MarkSaved(); // nothing left to save
+	}
+	if (deleted(shaderEditorPath_)) {
+		shaderEditorSavedText_ = shaderEditorText_; // closing must not write it back
+		CloseShaderFile();
 	}
 	LogMessage(std::format("[Assets] Moved '{}' to the recycle bin.", assetPath), 0);
 	return true;
@@ -476,7 +483,7 @@ void EditorSuite::DrawProjectAndConsolePanel()
 									if (IsSceneFile(entry.path()) && !IsPathInsideProject(entry.path())) {
 										LogMessage(std::format("[Scene] '{}' is outside the current project and cannot be opened.", filename), 1);
 									} else if (IsSceneFile(entry.path())) {
-										LoadScene(entry.path().string());
+										RequestSceneSwitch([this, path = entry.path().string()] { return LoadScene(path); });
 									} else if (ext == ".hlsl") {
 										OpenShaderFile(managedAssetPath(entry.path())); // the Studio's code tab
 									} else if (ext == ".cpp" || ext == ".h" || ext == ".hpp") {

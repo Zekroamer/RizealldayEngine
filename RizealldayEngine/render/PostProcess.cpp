@@ -153,6 +153,11 @@ void PostProcess::CreateTarget(Target& target, uint32_t rtvIndex, uint32_t width
 	target.rtv = dxCommon_->GetRtvCPUDescriptorHandle(rtvIndex);
 	device->CreateRenderTargetView(target.resource.Get(), nullptr, target.rtv);
 	target.srvIndex = dxCommon_->AllocateSrvIndex();
+	if (target.srvIndex == DirectXCommon::kInvalidSrvIndex) { // heap full: no target rather than a write into slot 0xFFFFFFFF
+		dxCommon_->DeferRelease(target.resource);
+		target.resource.Reset();
+		return;
+	}
 	target.srv = dxCommon_->GetSrvGPUDescriptorHandle(target.srvIndex);
 	device->CreateShaderResourceView(target.resource.Get(), nullptr, dxCommon_->GetSrvCPUDescriptorHandle(target.srvIndex));
 	target.width = width;

@@ -114,8 +114,8 @@ GAMESCRIPTS_API void* GetScriptFieldData(ScriptBase* instance, int fieldIndex, u
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved) {
 	(void)hModule;
-	(void)lpReserved;
-	if (ul_reason_for_call == DLL_PROCESS_DETACH) {
+	// lpReserved != nullptr: the process is exiting, the OS frees everything (a crashed instance must not run its destructor)
+	if (ul_reason_for_call == DLL_PROCESS_DETACH && lpReserved == nullptr) {
 		g_liveInstances.clear();
 	}
 	return TRUE;

@@ -440,30 +440,42 @@ bool EditorSuite::OpenShaderFile(const std::string& assetPath)
 		studioCodeActive_ = true;
 		return true;
 	}
-	CloseShaderFile();
-	std::ifstream in(ResolveAssetPath(assetPath), std::ios::binary);
-	if (!in) {
+	if (!CloseShaderFile()) return false; // the open file could not be saved: keep showing it
+	if (!LoadShaderFileText(assetPath)) {
 		LogMessage("[Shader] Not found: " + assetPath, 2);
 		return false;
 	}
-	std::stringstream text;
-	text << in.rdbuf();
-	shaderEditorText_ = text.str();
+	studioCodeActive_ = true;
+	return true;
+}
+
+bool EditorSuite::LoadShaderFileText(const std::string& assetPath)
+{
+	const std::filesystem::path file = ResolveAssetPath(assetPath);
+	std::ifstream in(file, std::ios::binary);
+	if (!in) return false;
+	const std::string disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	RecordAssetFile(shaderEditorRecord_, file, &disk);
+	shaderEditorText_ = disk;
 	if (shaderEditorText_.starts_with("\xEF\xBB\xBF")) shaderEditorText_.erase(0, 3);
 	shaderEditorSavedText_ = shaderEditorText_;
 	shaderEditorPath_ = assetPath;
 	shaderEditorErrors_ = CheckShaderFile(assetPath, shaderEditorText_);
-	studioCodeActive_ = true;
 	return true;
 }
 
 bool EditorSuite::SaveShaderFile()
 {
 	if (shaderEditorPath_.empty()) return false;
+	const std::string path = shaderEditorPath_;
+	if (KeepPulledVersion(shaderEditorRecord_, ResolveAssetPath(path), shaderEditorText_, "Shader", path, [&] { LoadShaderFileText(path); })) {
+		return true; // the tab shows the pulled version
+	}
 	if (!WriteProjectFile(ResolveAssetPath(shaderEditorPath_), shaderEditorText_)) {
 		LogMessage("[Shader] Could not write " + shaderEditorPath_ + ": it is read-only or another program uses it", 2);
 		return false;
 	}
+	RecordAssetFile(shaderEditorRecord_, ResolveAssetPath(shaderEditorPath_), &shaderEditorText_);
 	shaderEditorSavedText_ = shaderEditorText_;
 	shaderEditorErrors_ = CheckShaderFile(shaderEditorPath_, shaderEditorText_);
 	// Graphs that call it look at their files on the next use instead of within half a second
@@ -479,15 +491,16 @@ bool EditorSuite::SaveShaderFile()
 	return true;
 }
 
-void EditorSuite::CloseShaderFile()
+bool EditorSuite::CloseShaderFile()
 {
-	if (shaderEditorPath_.empty()) return;
-	if (shaderEditorText_ != shaderEditorSavedText_) SaveShaderFile();
+	if (shaderEditorPath_.empty()) return true;
+	if (shaderEditorText_ != shaderEditorSavedText_ && !SaveShaderFile()) return false; // the edits stay open, not lost
 	shaderEditorPath_.clear();
 	shaderEditorText_.clear();
 	shaderEditorSavedText_.clear();
 	shaderEditorErrors_.clear();
 	studioCodeActive_ = false;
+	return true;
 }
 
 std::string EditorSuite::CreateShaderFile(const std::string& name, const std::string& function)

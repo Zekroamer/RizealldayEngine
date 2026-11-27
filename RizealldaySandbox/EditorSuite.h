@@ -519,7 +519,7 @@ public:
 	// Shader files (Assets/Shaders/*.hlsl) in the Studio's code tab
 	bool OpenShaderFile(const std::string& assetPath); // opens the Studio on its code tab
 	bool SaveShaderFile();                             // writes it, checks it; graphs that call it rebuild on their own
-	void CloseShaderFile();                            // saves it first when edited
+	bool CloseShaderFile();                            // saves it first when edited; false = could not save, still open
 	/// A new shader file from a template with one function `function`, under a name not used yet; "" when it fails
 	std::string CreateShaderFile(const std::string& name, const std::string& function);
 	/// Compiles the file's text alone: its own mistakes, by line (empty = fine)
@@ -669,6 +669,9 @@ public:
 	// Animator window helpers (EditorSuite_AnimatorWindow.cpp)
 	void AnimatorCommit();
 	void AnimatorLoadWorking(const std::string& assetPath);
+	/// Saves the Animator window's copy unless the file changed on disk since it was read (then that version is loaded)
+	void SaveAnimatorWorking();
+	void RecordAnimatorFile(const std::string& assetPath); // what AnimatorLoadWorking read
 	void DrawAnimatorCanvas(AnimatorController& c, const AnimatorRuntime* live, const ImVec2& size);
 	void DrawAnimatorSidePanel(AnimatorController& c, AnimatorComponent* liveAnimator, GameObject* liveObject);
 	// World-space collider shapes shared by physics and script queries
@@ -725,7 +728,14 @@ public:
 	void EnsureEditModeScriptInstances();
 	void DestroyAllScriptInstances();
 	void SyncGameObjectToView(const GameObject& src, ScriptGameObjectView& dst);
+	/// Also turns a script's edit of `rotation` (Euler) into rotationQuat, which the world matrix uses, and the other way round
 	void SyncViewToGameObject(const ScriptGameObjectView& src, GameObject& dst);
+	// Views of other objects that a script got this callback (FindWithTag, InstantiatePrefab, ...): their edits are
+	// written back after the callback and before the same object is handed out again
+	std::unordered_map<uint32_t, ScriptGameObjectView> scriptViewBaselines_; // view as last synced from its object
+	std::vector<uint32_t> scriptViewsHandedOut_;
+	void FlushScriptViewEdit(uint32_t id);
+	void FlushScriptViewEdits();
 	void RefreshAllScriptObjectViews();
 	ScriptGameObjectView* GetOrUpdateScriptViewById(uint32_t id);
 	ScriptGameObjectView* FindPendingSpawnView(uint32_t id);
@@ -760,7 +770,9 @@ public:
 	std::vector<uint32_t> PrefabInstanceRoots(const std::string& prefabName) const; // "" = every prefab
 	/// Rebuilds from the prefab file and drops the overrides (Inspector "Revert")
 	bool RevertPrefabInstance(uint32_t rootId);
-	bool RebuildPrefabInstance(uint32_t rootId, bool keepOverrides);
+	/// keepForeignChildren: objects the user put under the instance (not from this prefab) stay where they were.
+	/// Apply / Create Variant pass false: those children were just saved into the prefab.
+	bool RebuildPrefabInstance(uint32_t rootId, bool keepOverrides, bool keepForeignChildren = true);
 	struct PrefabRebuild; // ids and override values of an instance being rebuilt
 	const PrefabRebuild* prefabRebuild_ = nullptr;
 	bool suppressOverrideRecording_ = false; // syncs change objects without the user
@@ -818,6 +830,12 @@ public:
 	// since it was read loads the pulled version and keeps the edit in Library/Conflicts instead of overwriting it
 	OpenFileRecord tileSetRecord_;
 	std::unordered_map<std::string, OpenFileRecord> timelineRecords_; // by asset path
+	// The files open in the graph window, the code tab and the Animator window (same rule)
+	OpenFileRecord materialEditorRecord_;
+	OpenFileRecord shaderEditorRecord_;
+	OpenFileRecord animatorRecord_;
+	bool LoadMaterialGraphFile(const std::string& assetPath); // replaces what the graph window holds
+	bool LoadShaderFileText(const std::string& assetPath);    // replaces what the code tab holds
 	void RecordAssetFile(OpenFileRecord& record, const std::filesystem::path& file, const std::string* writtenText = nullptr);
 	/// True when `file` is the recorded one and its text on disk differs from what was last read or written
 	bool AssetFileChangedOnDisk(const OpenFileRecord& record, const std::filesystem::path& file) const;
@@ -1079,6 +1097,13 @@ public:
 	static bool IsExportedGameLaunch();
 	void DrawUnsavedChangesModal();
 	bool showUnsavedCloseModal_ = false;
+	/// Every editor action that replaces the open scene (New / Open Scene, Project double-click, open or create a project)
+	/// goes through here: with unsaved changes it asks Save & Switch / Discard & Switch / Cancel first.
+	/// Returns action()'s result when it ran now, true when it waits for the answer.
+	bool RequestSceneSwitch(std::function<bool()> action);
+	void DrawSceneSwitchModal();
+	std::function<bool()> pendingSceneSwitch_;
+	std::string sceneSwitchError_;
 	std::string unsavedCloseError_;
 	// Assets files made in this session are already on disk when the close popup asks; it lists them so
 	// "Don't Save" can also send the checked ones to the recycle bin
@@ -1361,12 +1386,16 @@ private:
 		if (!RunScriptGuarded([](void* ctx) { (*static_cast<Fn*>(ctx))(); }, &fn, code)) {
 			OnScriptFault(instance, objectId, callback, code);
 		}
+		FlushScriptViewEdits();
 #else
 		(void)instance; (void)objectId; (void)callback;
 		fn();
+		FlushScriptViewEdits();
 #endif
 	}
 public:
+	/// Pure helper (tested): an exported game's window of width x height (frame included), centred in the work area and never bigger
+	static RECT GameWindowRect(int width, int height, const RECT& workArea);
 	// Pure helper (tested): ray through NDC (x right, y up) intersected with y = planeY
 	static bool ScreenRayToPlaneY(const Matrix4x4& viewProjection, float ndcX, float ndcY, float planeY, Vector3& outPoint);
 private:

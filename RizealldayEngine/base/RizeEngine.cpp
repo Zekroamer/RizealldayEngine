@@ -157,6 +157,9 @@ void Finalize() {
 
 	sGraphicPipeline.reset();
 	sDxcManager.reset();
+	// The model cache is a static that outlives DirectXCommon's instance: empty it while the device is alive
+	Model::ClearCache();
+	Model::StaticInitialize(nullptr);
 
 	sDxCommon->Finalize(sWinApp->GetHWND());
 	sWinApp->TerminateGameWindow();

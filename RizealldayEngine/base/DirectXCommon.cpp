@@ -408,7 +408,7 @@ void DirectXCommon::ReclaimRetiredSrvIndices()
 	if (retiredSrvIndices_.empty()) return;
 	const uint64_t completed = GetCompletedFenceValue();
 	for (auto it = retiredSrvIndices_.begin(); it != retiredSrvIndices_.end(); ) {
-		if (isDeviceLost_ || completed >= it->retireFenceValue) {
+		if (isDeviceLost_ || (completed >= it->retireFenceValue && frameIndex_ >= it->retireFrameIndex)) {
 			freeSrvIndices_.push_back(it->index);
 			it = retiredSrvIndices_.erase(it);
 		} else {
@@ -445,7 +445,7 @@ void DirectXCommon::FreeSrvIndex(uint32_t index)
 		return;
 	}
 	// Same retirement rule as DeferRelease: frames recorded up to now may still read this descriptor
-	retiredSrvIndices_.push_back({ index, fenceValue + 2 });
+	retiredSrvIndices_.push_back({ index, fenceValue + 2, frameIndex_ + 2 });
 }
 
 void DirectXCommon::DeferRelease(Microsoft::WRL::ComPtr<IUnknown> resource)

@@ -361,6 +361,7 @@ void EditorSuite::OnScriptFault(ScriptBase* instance, uint32_t objectId, const c
 			(void)sc.instance.release();
 		}
 	}
+	scriptModule_.MarkFaulted(); // its DLL may still own the instance: never FreeLibrary that copy
 	scriptFaultPending_ = true;
 	++scriptFaultCount_;
 	scriptFaultMessage_ = std::format("[Scripts] Crash (0x{:08X}) in {}::{} on '{}'. Play was stopped and the scene restored.", code, className, callback, objectName);

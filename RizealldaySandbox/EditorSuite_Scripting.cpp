@@ -542,6 +542,10 @@ void EditorSuite::SyncGameObjectToView(const GameObject& src, ScriptGameObjectVi
 
 void EditorSuite::SyncViewToGameObject(const ScriptGameObjectView& src, GameObject& dst)
 {
+	// dst still holds what the view started from: whichever rotation form the script changed wins
+	const bool eulerChanged = src.rotation.x != dst.rotation.x || src.rotation.y != dst.rotation.y || src.rotation.z != dst.rotation.z;
+	const bool quatChanged = src.rotationQuat.x != dst.rotationQuat.x || src.rotationQuat.y != dst.rotationQuat.y ||
+		src.rotationQuat.z != dst.rotationQuat.z || src.rotationQuat.w != dst.rotationQuat.w;
 	dst.isActive = src.isActive;
 	dst.isStatic = src.isStatic;
 	dst.layer = src.layer & 31u;
@@ -550,8 +554,41 @@ void EditorSuite::SyncViewToGameObject(const ScriptGameObjectView& src, GameObje
 	dst.rotation = src.rotation;
 	dst.scale = src.scale;
 	dst.rotationQuat = src.rotationQuat;
+	if (eulerChanged && !quatChanged) dst.rotationQuat = Quaternion::FromEuler(src.rotation);
+	else if (quatChanged && !eulerChanged) dst.rotation = src.rotationQuat.ToEuler();
 	dst.velocity = src.velocity;
 	dst.isGrounded = src.isGrounded;
+}
+
+namespace {
+	// The fields SyncViewToGameObject writes back
+	bool SameWritableFields(const ScriptGameObjectView& a, const ScriptGameObjectView& b)
+	{
+		const auto same3 = [](const Vector3& p, const Vector3& q) { return p.x == q.x && p.y == q.y && p.z == q.z; };
+		return a.isActive == b.isActive && a.isStatic == b.isStatic && a.layer == b.layer && a.collisionMask == b.collisionMask &&
+			same3(a.translation, b.translation) && same3(a.rotation, b.rotation) && same3(a.scale, b.scale) && same3(a.velocity, b.velocity) &&
+			a.rotationQuat.x == b.rotationQuat.x && a.rotationQuat.y == b.rotationQuat.y && a.rotationQuat.z == b.rotationQuat.z &&
+			a.rotationQuat.w == b.rotationQuat.w && a.isGrounded == b.isGrounded;
+	}
+}
+
+void EditorSuite::FlushScriptViewEdit(uint32_t id)
+{
+	const auto view = scriptObjectViews_.find(id);
+	const auto baseline = scriptViewBaselines_.find(id);
+	if (view == scriptObjectViews_.end() || !view->second || baseline == scriptViewBaselines_.end()) return;
+	if (SameWritableFields(*view->second, baseline->second)) return;
+	if (GameObject* obj = FindGameObjectById(id, false)) {
+		SyncViewToGameObject(*view->second, *obj);
+		SyncGameObjectToView(*obj, *view->second);
+	}
+	baseline->second = *view->second;
+}
+
+void EditorSuite::FlushScriptViewEdits()
+{
+	for (uint32_t id : scriptViewsHandedOut_) FlushScriptViewEdit(id);
+	scriptViewsHandedOut_.clear();
 }
 
 void EditorSuite::RefreshAllScriptObjectViews()
@@ -564,6 +601,7 @@ void EditorSuite::RefreshAllScriptObjectViews()
 			view = std::make_unique<ScriptGameObjectView>();
 		}
 		SyncGameObjectToView(obj, *view);
+		scriptViewBaselines_[obj.id] = *view;
 		liveIds.insert(obj.id);
 	}
 	for (const auto& spawn : pendingSpawns_) {
@@ -585,11 +623,15 @@ void EditorSuite::RefreshAllScriptObjectViews()
 ScriptGameObjectView* EditorSuite::GetOrUpdateScriptViewById(uint32_t id)
 {
 	if (const GameObject* obj = FindGameObjectById(id, false)) {
+		FlushScriptViewEdit(id); // an edit made through an earlier handout of this view is not thrown away
+		obj = FindGameObjectById(id, false);
 		auto& view = scriptObjectViews_[id];
 		if (!view) {
 			view = std::make_unique<ScriptGameObjectView>();
 		}
 		SyncGameObjectToView(*obj, *view);
+		scriptViewBaselines_[id] = *view;
+		scriptViewsHandedOut_.push_back(id);
 		return view.get();
 	}
 	return FindPendingSpawnView(id);
@@ -715,6 +757,7 @@ void EditorSuite::RetireScriptView(uint32_t id)
 		retiredScriptViews_.push_back(std::move(it->second));
 	}
 	scriptObjectViews_.erase(it);
+	scriptViewBaselines_.erase(id);
 
 	// Bound memory in long-running standalone games: drop the oldest half once the cap is reached
 	if (retiredScriptViews_.size() > kMaxRetiredScriptViews) {

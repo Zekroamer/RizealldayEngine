@@ -1551,5 +1551,12 @@
 	"Follow Parent": "Ikuti Induk",
 	"1 = a new particle's size is multiplied by its parent particle's size (big rockets, big sparks). 0 = its own size only.": "1 = ukuran partikel baru dikalikan dengan ukuran partikel induknya (roket besar, percikan besar). 0 = hanya ukurannya sendiri.",
 	"How much of the parent particle's rotation a new particle starts with (0..1).": "Seberapa banyak rotasi partikel induk yang dibawa partikel baru saat muncul (0..1).",
-	"1 = a particle keeps moving with its parent particle while that one lives (sparks riding a comet). 0 = it stays where it was born.": "1 = partikel terus bergerak bersama partikel induknya selama induk hidup (percikan yang menumpang komet). 0 = tetap di tempat ia muncul."
+	"1 = a particle keeps moving with its parent particle while that one lives (sparks riding a comet). 0 = it stays where it was born.": "1 = partikel terus bergerak bersama partikel induknya selama induk hidup (percikan yang menumpang komet). 0 = tetap di tempat ia muncul.",
+	"Switch Scene?": "Ganti scene?",
+	"Save them before the other scene opens?": "Simpan dulu sebelum scene lain dibuka?",
+	"Could not save the scene. Nothing was switched.": "Scene tidak bisa disimpan. Tidak ada yang diganti.",
+	"Save & Switch": "Simpan & Ganti",
+	"Saves the open scene, then opens the other one. An untitled scene opens Save As instead.": "Menyimpan scene yang terbuka, lalu membuka scene lain. Scene tanpa nama membuka Save As.",
+	"Discard & Switch": "Buang & Ganti",
+	"Opens the other scene. The unsaved changes are lost.": "Membuka scene lain. Perubahan yang belum disimpan hilang."
 }

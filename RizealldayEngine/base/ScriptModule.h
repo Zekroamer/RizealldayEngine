@@ -29,7 +29,11 @@ public:
 	bool Initialize(const EngineAPI* engineApi);
 
 	/// Unload the currently loaded shadow DLL. All script instances must be destroyed before calling this.
+	/// A DLL marked with MarkFaulted is left loaded (leaked): FreeLibrary would run the crashed instance's destructor
+	/// from DllMain, outside any SEH guard.
 	void Unload();
+	/// A script instance of the loaded DLL crashed and was leaked instead of destroyed
+	void MarkFaulted() { faulted_ = true; }
 
 	/// Shadow-copy bin/Scripts/GameScripts.dll to bin/Scripts/Shadow/GameScripts_<n>.dll and load it.
 	bool LoadShadowCopy(std::string* outErrorMsg = nullptr);
@@ -82,6 +86,7 @@ public:
 private:
 
 	HMODULE dllHandle_ = nullptr;
+	bool faulted_ = false;
 	const EngineAPI* engineApi_ = nullptr;
 
 	FnGameScripts_Init    fnInit_           = nullptr;

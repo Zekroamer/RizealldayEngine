@@ -69,6 +69,24 @@ Model* Model::CreateFromFile(const std::string& directoryPath, const std::string
     return rawPtr;
 }
 
+namespace {
+	std::string ModelCacheKey(const std::filesystem::path& file)
+	{
+		std::string key = file.lexically_normal().generic_string();
+		for (char& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return key;
+	}
+}
+
+void Model::ReleaseCached(const std::filesystem::path& file) {
+    const std::string wanted = ModelCacheKey(file);
+    std::erase_if(sCache_, [&](const auto& entry) { return ModelCacheKey(entry.first) == wanted; }); // ~Model defers the buffers
+}
+
+void Model::ClearCache() {
+    sCache_.clear();
+}
+
 std::unique_ptr<Model> Model::CreatePreviewFromFile(const std::string& filePath) {
     std::unique_ptr<Model> model = std::make_unique<Model>(PrivateTag{});
     std::filesystem::path p(filePath);

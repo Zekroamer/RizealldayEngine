@@ -133,6 +133,24 @@ bool EditorSuite::SaveAnimatorController(const std::string& assetPath, const Ani
 	return true;
 }
 
+void EditorSuite::RecordAnimatorFile(const std::string& assetPath)
+{
+	RecordAssetFile(animatorRecord_, ControllerFile(currentProjectRoot_, assetPath));
+}
+
+void EditorSuite::SaveAnimatorWorking()
+{
+	if (!animatorWorking_ || animatorWorkingAsset_.empty()) return;
+	const std::string asset = animatorWorkingAsset_;
+	const std::filesystem::path file = ControllerFile(currentProjectRoot_, asset);
+	const std::string text = animatorWorking_->ToJson() + '\n';
+	if (KeepPulledVersion(animatorRecord_, file, text, "Animator", asset, [&] {
+		animatorControllers_.erase(asset);
+		AnimatorLoadWorking(asset);
+	})) return;
+	if (SaveAnimatorController(asset, *animatorWorking_)) RecordAssetFile(animatorRecord_, file, &text);
+}
+
 std::string EditorSuite::CreateAnimatorControllerAsset(const std::string& name)
 {
 	std::string base;
@@ -435,6 +453,8 @@ void EditorSuite::UpdateRagdolls()
 		GameObject* obj = FindGameObjectById(it->first, false);
 		if (!obj || !obj->isActive || !obj->editObject3d || !physicsWorld_) {
 			if (physicsWorld_) physicsWorld_->DestroyRagdoll(it->second.handle);
+			// A despawned (pooled) object comes back animating, not frozen in its last ragdoll pose
+			if (obj && obj->editObject3d) obj->editObject3d->GetAnimationPlayer().Overrides().clear();
 			it = ragdolls_.erase(it);
 			continue;
 		}

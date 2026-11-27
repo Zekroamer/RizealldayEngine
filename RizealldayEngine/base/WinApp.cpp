@@ -125,6 +125,7 @@ void WinApp::RequestClose()
 
 bool WinApp::ProcessMessage()
 {
+	for (auto pending = std::move(betweenFrames_); auto& fn : pending) fn();
 	MSG msg{};
 	// Process all queued messages every frame for smooth input and resizing
 	while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))

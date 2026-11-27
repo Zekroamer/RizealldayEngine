@@ -141,19 +141,7 @@ bool EditorSuite::OpenMaterialGraph(const std::string& assetPath)
 		LogMessage("[Material] " + materialEditorPath_ + " has edits that could not be saved: make the file writable first", 2);
 		return false;
 	}
-	std::ifstream in(ResolveAssetPath(assetPath), std::ios::binary);
-	if (!in) return false;
-	std::stringstream text;
-	text << in.rdbuf();
-	NodeGraph graph;
-	std::string why;
-	if (!NodeGraph::FromJson(text.str(), graph, &why)) {
-		LogMessage("[Material] " + assetPath + ": " + why, 2);
-		return false;
-	}
-	ResolveGraphTextures(graph);
-	materialEditor_.Reset(graph);
-	materialEditorPath_ = assetPath;
+	if (!LoadMaterialGraphFile(assetPath)) return false;
 	materialSaveFailed_ = false;
 	materialGraphFit_ = true;
 	materialLink_ = {};
@@ -161,10 +149,36 @@ bool EditorSuite::OpenMaterialGraph(const std::string& assetPath)
 	return true;
 }
 
+bool EditorSuite::LoadMaterialGraphFile(const std::string& assetPath)
+{
+	const std::filesystem::path file = ResolveAssetPath(assetPath);
+	std::ifstream in(file, std::ios::binary);
+	if (!in) return false;
+	const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	NodeGraph graph;
+	std::string why;
+	if (!NodeGraph::FromJson(text, graph, &why)) {
+		LogMessage("[Material] " + assetPath + ": " + why, 2);
+		return false;
+	}
+	ResolveGraphTextures(graph);
+	materialEditor_.Reset(graph);
+	materialEditorPath_ = assetPath;
+	RecordAssetFile(materialEditorRecord_, file, &text);
+	return true;
+}
+
 bool EditorSuite::SaveMaterialGraph()
 {
 	if (materialEditorPath_.empty()) return false;
-	if (!WriteProjectFile(ResolveAssetPath(materialEditorPath_), materialEditor_.graph.ToJson())) {
+	const std::filesystem::path file = ResolveAssetPath(materialEditorPath_);
+	const std::string json = materialEditor_.graph.ToJson();
+	const std::string path = materialEditorPath_;
+	if (KeepPulledVersion(materialEditorRecord_, file, json, "Material", path, [&] { LoadMaterialGraphFile(path); })) {
+		materialSaveFailed_ = false;
+		return true; // the window shows the pulled version, nothing is left to save
+	}
+	if (!WriteProjectFile(file, json)) {
 		// Kept unsaved and tried again while the window is open; the window shows "Not saved"
 		if (!materialSaveFailed_) LogMessage("[Material] Could not write " + materialEditorPath_ + " (read-only or used by another program)", 2);
 		materialSaveFailed_ = true;
@@ -172,6 +186,7 @@ bool EditorSuite::SaveMaterialGraph()
 	}
 	materialSaveFailed_ = false;
 	materialEditor_.MarkSaved();
+	RecordAssetFile(materialEditorRecord_, file, &json);
 	// Rebuild now instead of at the next twice-a-second check: the Scene view follows the edit at once
 	const GraphKind kind = materialEditor_.graph.kind;
 	auto& cache = graphCaches_[static_cast<size_t>(kind)];

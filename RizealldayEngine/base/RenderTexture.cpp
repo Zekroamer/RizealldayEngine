@@ -24,6 +24,7 @@ void RenderTexture::SetClearColor(const float color[4])
 		std::memcpy(clearColor_, next, sizeof(next));
 		return;
 	}
+	dxCommon_->SignalAndWaitFence(); // the descriptors are rewritten in place: frames in flight may still read them
 	Initialize(dxCommon_, width_, height_, rtvIndex_, dsvIndex_, srvIndex_, next, hdrScene_, depthSrvIndex_); // the old resources are released once the GPU is done
 }
 
