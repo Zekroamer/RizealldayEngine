@@ -479,14 +479,27 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		}
 		obj3d->SetCamera(&camera);
 
-		// Animation time is advanced by UpdateAnimations (game time); rendering only evaluates the pose
-		if (isEditView) {
+		// Animation time is advanced by UpdateAnimations (game time); rendering only evaluates the pose.
+		// The game copy takes the Scene view object's player and pose instead of skinning again.
+		bool poseEvaluated = sceneViewRenderedThisFrame_;
+		if (!isEditView && model && model->HasBones()) {
+			// The Animator advances the Scene view object: keep it even while only the Game view is drawn
+			if (!obj.editObject3d) {
+				obj.editObject3d = std::make_unique<Object3d>();
+				obj.editObject3d->Initialize();
+				poseEvaluated = false;
+			}
+			if (obj.editObject3d->GetModel() != model) {
+				obj.editObject3d->SetModel(model);
+				poseEvaluated = false;
+			}
+		}
+		if (isEditView || !obj.editObject3d || !model || !model->HasBones()) {
 			obj3d->Update(0.0f);
 		} else {
-			obj3d->Update(0.0f);
-			if (obj.editObject3d && model && model->HasBones()) { // static meshes draw with the shared identity palette
-				obj3d->CopyBonePaletteFrom(*obj.editObject3d);
-			}
+			obj3d->CopyBonePaletteFrom(*obj.editObject3d);
+			if (poseEvaluated) obj3d->worldTransform.UpdateMatrix(camera.GetViewProjectionMatrix());
+			else obj3d->Update(0.0f); // the Scene view was not drawn: evaluate the copied player here
 		}
 
 		if (enableFrustumCulling_ && model) {
@@ -591,10 +604,15 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	};
 	const PostProcessSettings look = EffectivePostSettings();
 
+	sceneViewRenderedThisFrame_ = false;
 #ifdef USE_IMGUI
+	// A view hidden behind another tab costs a whole shadow + scene + post pass for nothing
+	const bool renderSceneView = sceneViewShown_ || isRunningTests_;
+	const bool renderGameView = gameViewShown_ || isRunningTests_;
 	// 1. Render to EDIT VIEW (Scene Camera)
 	const uint32_t sceneViewScope = Profiler::GetInstance()->BeginGpu(cmdList, "Scene View");
-	{
+	if (renderSceneView) {
+	sceneViewRenderedThisFrame_ = true;
 	RIZE_PROFILE_CPU("Record Scene View");
 	editorCamera_.Update();
 	prepareView(editorCamera_, editSceneRT_);
@@ -631,10 +649,10 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 
 	// 2. Render to GAME VIEW (Player Game Camera)
 	const uint32_t gameViewScope = Profiler::GetInstance()->BeginGpu(cmdList, "Game View");
-	{
+	if (gameCamera_) gameCamera_->Update(); // scripts and audio use its matrices even when the view is hidden
+	if (renderGameView) {
 	RIZE_PROFILE_CPU("Record Game View");
 	if (gameCamera_) {
-		gameCamera_->Update();
 		prepareView(*gameCamera_, gameSceneRT_);
 		setPostCamera(postProcess_, *gameCamera_);
 	}

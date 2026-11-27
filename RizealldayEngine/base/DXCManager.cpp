@@ -3,6 +3,15 @@
 #include "base/ConvertString.h"
 #include <filesystem>
 #include <vector>
+namespace {
+#ifdef USE_IMGUI
+	// Editor builds: debuggable shaders (PIX shows the source) and fast compiles while editing graphs
+	constexpr LPCWSTR kShaderBuildFlags[] = { L"-Zi", L"-Qembed_debug", L"-Od" };
+#else
+	// The game: optimized
+	constexpr LPCWSTR kShaderBuildFlags[] = { L"-O3" };
+#endif
+}
 
 void DXCManager::Initialize()
 {
@@ -96,8 +105,7 @@ Microsoft::WRL::ComPtr<IDxcBlob> DXCManager::CompileShader(const std::wstring& f
 	arguments.push_back(L"-E"); arguments.push_back(L"main");
 	arguments.push_back(L"-T"); arguments.push_back(profile);
 	arguments.push_back(L"-I"); arguments.push_back(includeDir.c_str());
-	arguments.push_back(L"-Zi"); arguments.push_back(L"-Qembed_debug");
-	arguments.push_back(L"-Od");
+	for (LPCWSTR flag : kShaderBuildFlags) arguments.push_back(flag);
 	arguments.push_back(L"-Zpr");
 
 	Microsoft::WRL::ComPtr<IDxcResult> shaderResult = nullptr;
@@ -150,7 +158,11 @@ Microsoft::WRL::ComPtr<IDxcBlob> DXCManager::TryCompileShaderSource(const std::s
 	}
 	DxcBuffer buffer{ source.data(), source.size(), DXC_CP_UTF8 };
 	// Same arguments as CompileShader
+#ifdef USE_IMGUI
 	LPCWSTR arguments[] = { name.c_str(), L"-E", L"main", L"-T", profile, L"-I", includeDir.c_str(), L"-I", L"shaders", L"-Zi", L"-Qembed_debug", L"-Od", L"-Zpr" };
+#else
+	LPCWSTR arguments[] = { name.c_str(), L"-E", L"main", L"-T", profile, L"-I", includeDir.c_str(), L"-I", L"shaders", L"-O3", L"-Zpr" };
+#endif
 	Microsoft::WRL::ComPtr<IDxcResult> result;
 	HRESULT status = E_FAIL;
 	if (FAILED(dxcCompiler->Compile(&buffer, arguments, static_cast<UINT32>(std::size(arguments)), includeHandler.Get(), IID_PPV_ARGS(&result))) ||

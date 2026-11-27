@@ -721,8 +721,6 @@ public:
 	// GameScripts DLL Hot Reload, Reflection & Build Pipeline
 	void SetupEngineAPI();
 	void HotReloadScripts();
-	std::string SerializeAllScriptFieldsToJson();
-	void DeserializeAllScriptFieldsFromJson(const std::string& json);
 	void CaptureScriptFieldsToSaved(GameObject::ScriptComponent& sc);
 	void ApplySavedFieldsToScript(GameObject::ScriptComponent& sc);
 	void EnsureEditModeScriptInstances();
@@ -1408,6 +1406,10 @@ private:
 	RenderTexture editSceneRT_{};
 	RenderTexture gameSceneRT_{};
 	RenderTexture previewSceneRT_{};
+	// Which views the last DrawEditorUI showed: RenderViewports skips the other one (self-tests render both)
+	bool sceneViewShown_ = true;
+	bool gameViewShown_ = true;
+	bool sceneViewRenderedThisFrame_ = false; // the Game view can take skinned poses from the Scene view's objects
 	uint32_t gameSceneSrvIndex_ = DirectXCommon::kInvalidSrvIndex;
 	uint32_t gameDepthSrvIndex_ = DirectXCommon::kInvalidSrvIndex;
 	void InitializeGameSceneTarget(uint32_t width, uint32_t height);

@@ -766,48 +766,26 @@ void Model::CreateGPUBuffers() {
             continue;
         }
 
-        // Vertex Buffer
+        // GPU-only memory: the mesh never changes after loading (an UPLOAD heap buffer is read over PCIe every draw)
         size_t vSizeInBytes = sizeof(VertexData) * mesh.vertices.size();
-        D3D12_HEAP_PROPERTIES heapProps{};
-        heapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
-        D3D12_RESOURCE_DESC desc{};
-        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        desc.Width = vSizeInBytes;
-        desc.Height = 1; desc.DepthOrArraySize = 1; desc.MipLevels = 1;
-        desc.SampleDesc.Count = 1; desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        HRESULT hr = sDxCommon_->GetDevice()->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&mesh.vertexBuffer));
-        if (FAILED(hr) || !mesh.vertexBuffer) {
-            if (!sDxCommon_->CheckDeviceLost(hr, "Model::CreateGPUBuffers(VB)")) {
-                Log::GetInstance()->logOutput("Failed to create vertex buffer\n");
-            }
+        mesh.vertexBuffer = sDxCommon_->CreateStaticBuffer(mesh.vertices.data(), vSizeInBytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        if (!mesh.vertexBuffer) {
+            if (!sDxCommon_->IsDeviceLost()) Log::GetInstance()->logOutput("Failed to create vertex buffer\n");
             continue;
         }
-        
-        void* mappedVData = nullptr;
-        mesh.vertexBuffer->Map(0, nullptr, &mappedVData);
-        memcpy(mappedVData, mesh.vertices.data(), vSizeInBytes);
-        mesh.vertexBuffer->Unmap(0, nullptr);
-        
+
         mesh.vbView.BufferLocation = mesh.vertexBuffer->GetGPUVirtualAddress();
         mesh.vbView.SizeInBytes = static_cast<UINT>(vSizeInBytes);
         mesh.vbView.StrideInBytes = sizeof(VertexData);
         
         // Index Buffer
         size_t iSizeInBytes = sizeof(uint32_t) * mesh.indices.size();
-        desc.Width = iSizeInBytes;
-        hr = sDxCommon_->GetDevice()->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&mesh.indexBuffer));
-        if (FAILED(hr) || !mesh.indexBuffer) {
-            if (!sDxCommon_->CheckDeviceLost(hr, "Model::CreateGPUBuffers(IB)")) {
-                Log::GetInstance()->logOutput("Failed to create index buffer\n");
-            }
+        mesh.indexBuffer = sDxCommon_->CreateStaticBuffer(mesh.indices.data(), iSizeInBytes, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+        if (!mesh.indexBuffer) {
+            if (!sDxCommon_->IsDeviceLost()) Log::GetInstance()->logOutput("Failed to create index buffer\n");
             continue;
         }
-        
-        void* mappedIData = nullptr;
-        mesh.indexBuffer->Map(0, nullptr, &mappedIData);
-        memcpy(mappedIData, mesh.indices.data(), iSizeInBytes);
-        mesh.indexBuffer->Unmap(0, nullptr);
-        
+
         mesh.ibView.BufferLocation = mesh.indexBuffer->GetGPUVirtualAddress();
         mesh.ibView.SizeInBytes = static_cast<UINT>(iSizeInBytes);
         mesh.ibView.Format = DXGI_FORMAT_R32_UINT;

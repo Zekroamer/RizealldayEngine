@@ -66,6 +66,9 @@ public:
 	D3D12_GPU_VIRTUAL_ADDRESS UploadData(const void* data, size_t sizeInBytes, size_t alignment = kConstantBufferAlignment);
 	template <typename T>
 	D3D12_GPU_VIRTUAL_ADDRESS UploadConstants(const T& data) { return UploadData(&data, sizeof(T)); }
+	/// Creates a GPU-only (DEFAULT heap) buffer holding `data`, ready in `finalState`. Copies through a temporary upload
+	/// buffer on its own command list and waits for it (like a texture load): any time on the main thread, in a frame or not.
+	Microsoft::WRL::ComPtr<ID3D12Resource> CreateStaticBuffer(const void* data, size_t sizeInBytes, D3D12_RESOURCE_STATES finalState);
 	/// Bytes already handed out from the current frame slot's upload buffer (for the profiler)
 	size_t GetFrameUploadBytesUsed() const { return frameUpload_[frameSlot_].offset; }
 	static constexpr size_t GetFrameUploadCapacity() { return kFrameUploadBufferSize; }
@@ -137,6 +140,8 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12Resource> depthStencilResource = nullptr;
 
 	Microsoft::WRL::ComPtr<ID3D12CommandQueue> commandQueue = nullptr;
+	Microsoft::WRL::ComPtr<ID3D12CommandAllocator> staticUploadAllocator_; // CreateStaticBuffer, made on first use
+	Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> staticUploadList_;
 	D3D12_COMMAND_QUEUE_DESC commandQueueDesc{};
 	Microsoft::WRL::ComPtr<ID3D12CommandAllocator> commandAllocators_[kFramesInFlight];
 	uint64_t frameFenceValues_[kFramesInFlight] = {};

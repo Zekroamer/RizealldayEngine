@@ -193,6 +193,9 @@ struct EditorSuiteTestAccess {
 	}
 	static std::filesystem::path TempRoot() { return std::filesystem::temp_directory_path() / "RizealldayTests"; }
 	static void Run(EditorSuite& s, bool running) { s.isRunningTests_ = running; }
+	static bool& SceneViewShown(EditorSuite& s) { return s.sceneViewShown_; }
+	static bool& GameViewShown(EditorSuite& s) { return s.gameViewShown_; }
+	static bool SceneViewRendered(const EditorSuite& s) { return s.sceneViewRenderedThisFrame_; }
 	static void SyncScripts(EditorSuite& s) { s.SyncScriptModuleWithProject(); }
 	static void AddScriptFiles(EditorSuite& s, const std::vector<std::string>& names) { s.AddScriptFilesToVcxproj(names); }
 	static const char* BuildOutputDir(const EditorSuite& s) { return s.buildOutputDirBuf_; }
@@ -2720,6 +2723,41 @@ TEST_CASE(Physics, BoxColliderFitsScaledModel)
 	GameObject& cube = s.CreateCube("Plain", { 0.0f, 50.0f, 0.0f });
 	CHECK(!s.FitBoxColliderToMesh(cube));
 	CHECK_NEAR(cube.boxSize.x, 1.0f, 1e-6f);
+}
+
+TEST_CASE(Render, AHiddenSceneViewIsSkippedAndAnimationsStillRun)
+{
+	GameObject& hero = s.CreateGameObject("Hidden View Hero", GameObjectType::Cube);
+	hero.hasMesh = true;
+	hero.meshType = GameObject::MeshType::CustomModel;
+	hero.modelPath = "Resources/Model/Idle.fbx";
+	hero.translation = { 0.0f, 50.0f, 0.0f };
+	hero.scale = { 0.01f, 0.01f, 0.01f };
+	const uint32_t id = hero.id;
+	hero.editObject3d.reset(); // as if the Scene view never drew it (an object spawned while the Game tab is shown)
+	hero.gameObject3d.reset();
+
+	// Only the Game tab is shown: one frame as the editor renders it outside the self-tests
+	A::SceneViewShown(s) = false;
+	A::GameViewShown(s) = true;
+	A::Run(s, false);
+	RizeEngine::EndFrame();
+	RizeEngine::BeginFrame();
+	s.RenderViewports(A::Dx(s)->GetCommandList());
+	RizeEngine::EndFrame();
+	A::Dx(s)->SignalAndWaitFence();
+	RizeEngine::BeginFrame();
+	A::Run(s, true);
+	A::SceneViewShown(s) = true;
+
+	CHECK_MSG(!A::SceneViewRendered(s), "the hidden Scene view was rendered");
+	const GameObject* drawn = s.FindGameObjectById(id, false);
+	REQUIRE(drawn != nullptr);
+	CHECK(drawn->gameObject3d != nullptr);
+	// The Animator advances the Scene view object, so a skinned model needs it even when only the Game view draws
+	CHECK_MSG(drawn->editObject3d != nullptr && drawn->editObject3d->GetModel() != nullptr, "no animated object for the Animator");
+	s.QueueDeleteGameObjectById(id);
+	s.ProcessPendingDeletes();
 }
 
 TEST_CASE(Physics, FixedTimestepIsFrameRateIndependent)

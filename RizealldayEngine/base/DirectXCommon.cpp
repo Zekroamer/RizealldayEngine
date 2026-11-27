@@ -439,6 +439,53 @@ uint32_t DirectXCommon::AllocateSrvIndex()
 	return index;
 }
 
+Microsoft::WRL::ComPtr<ID3D12Resource> DirectXCommon::CreateStaticBuffer(const void* data, size_t sizeInBytes, D3D12_RESOURCE_STATES finalState)
+{
+	if (isDeviceLost_ || !device || !data || sizeInBytes == 0) return nullptr;
+	if (!staticUploadList_) {
+		if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&staticUploadAllocator_))) ||
+			FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, staticUploadAllocator_.Get(), nullptr, IID_PPV_ARGS(&staticUploadList_)))) {
+			staticUploadList_.Reset();
+			return nullptr;
+		}
+		staticUploadList_->Close();
+	}
+	D3D12_RESOURCE_DESC desc{};
+	desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	desc.Width = sizeInBytes;
+	desc.Height = 1; desc.DepthOrArraySize = 1; desc.MipLevels = 1;
+	desc.SampleDesc.Count = 1; desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	D3D12_HEAP_PROPERTIES heap{};
+	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+	Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+	HRESULT hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&buffer));
+	if (CheckDeviceLost(hr, "CreateStaticBuffer") || !buffer) return nullptr;
+	heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+	Microsoft::WRL::ComPtr<ID3D12Resource> staging;
+	hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&staging));
+	if (CheckDeviceLost(hr, "CreateStaticBuffer(upload)") || !staging) return nullptr;
+	void* mapped = nullptr;
+	if (FAILED(staging->Map(0, nullptr, &mapped)) || !mapped) return nullptr;
+	std::memcpy(mapped, data, sizeInBytes);
+	staging->Unmap(0, nullptr);
+
+	staticUploadAllocator_->Reset();
+	staticUploadList_->Reset(staticUploadAllocator_.Get(), nullptr);
+	staticUploadList_->CopyBufferRegion(buffer.Get(), 0, staging.Get(), 0, sizeInBytes); // COMMON promotes to COPY_DEST
+	D3D12_RESOURCE_BARRIER barrier{};
+	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	barrier.Transition.pResource = buffer.Get();
+	barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+	barrier.Transition.StateAfter = finalState;
+	staticUploadList_->ResourceBarrier(1, &barrier);
+	if (CheckDeviceLost(staticUploadList_->Close(), "CreateStaticBuffer(Close)")) return nullptr;
+	ID3D12CommandList* lists[] = { staticUploadList_.Get() };
+	commandQueue->ExecuteCommandLists(1, lists);
+	SignalAndWaitFence(); // the staging buffer may go once the copy is done
+	return isDeviceLost_ ? nullptr : buffer;
+}
+
 void DirectXCommon::FreeSrvIndex(uint32_t index)
 {
 	if (index == 0 || index >= kMaxSrvDescriptors || (index >= kFixedSrvBegin && index < kFixedSrvEnd)) {

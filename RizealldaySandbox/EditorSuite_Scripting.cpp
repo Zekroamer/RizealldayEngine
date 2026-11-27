@@ -837,68 +837,6 @@ void EditorSuite::ApplySavedFieldsToScript(GameObject::ScriptComponent& sc)
 	}
 }
 
-std::string EditorSuite::SerializeAllScriptFieldsToJson()
-{
-	using SceneJson::Json;
-	using SceneJson::Num;
-
-	Json components = Json::array();
-	for (auto& obj : gameObjects_) {
-		for (size_t s = 0; s < obj.scripts.size(); ++s) {
-			auto& sc = obj.scripts[s];
-			CaptureScriptFieldsToSaved(sc);
-
-			Json fields = Json::array();
-			for (const auto& [fName, fVal] : sc.savedFields) {
-				Json f = Json::object();
-				f["name"] = fName;
-				f["type"] = static_cast<int>(fVal.type);
-				switch (fVal.type) {
-				case ScriptFieldType::Float:
-					f["v0"] = Num(fVal.floatVal);
-					break;
-				case ScriptFieldType::Int:
-					f["v0"] = fVal.intVal;
-					break;
-				case ScriptFieldType::Bool:
-					f["v0"] = fVal.boolVal ? 1 : 0;
-					break;
-				case ScriptFieldType::Vec3:
-					f["v0"] = Num(fVal.vec3Val.x);
-					f["v1"] = Num(fVal.vec3Val.y);
-					f["v2"] = Num(fVal.vec3Val.z);
-					break;
-				case ScriptFieldType::CharBuffer:
-					f["str"] = fVal.strVal;
-					break;
-				}
-				fields.push_back(std::move(f));
-			}
-
-			Json entry = Json::object();
-			entry["objectId"] = obj.id;
-			entry["componentIndex"] = s;
-			entry["className"] = sc.className;
-			entry["fields"] = std::move(fields);
-			components.push_back(std::move(entry));
-		}
-	}
-
-	Json root = Json::object();
-	root["scriptComponents"] = std::move(components);
-	return SceneJson::DumpCompact(root);
-}
-
-void EditorSuite::DeserializeAllScriptFieldsFromJson(const std::string& json)
-{
-	(void)json;
-	for (auto& obj : gameObjects_) {
-		for (auto& sc : obj.scripts) {
-			ApplySavedFieldsToScript(sc);
-		}
-	}
-}
-
 void EditorSuite::DestroyAllScriptInstances()
 {
 	for (auto& obj : gameObjects_) {
@@ -943,10 +881,7 @@ void EditorSuite::EnsureEditModeScriptInstances()
 
 void EditorSuite::HotReloadScripts()
 {
-	// 1. Serialize exposed fields of every script component in the scene (tagged by GameObject ID, component index, and class name)
-	std::string savedJson = SerializeAllScriptFieldsToJson();
-
-	// 2. Destroy all ScriptBase instances before unloading the old shadow DLL.
+	// 1-2. Destroy all ScriptBase instances before unloading the old shadow DLL (their exposed fields go to savedFields first).
 	//    Note: OnDestroy() is intentionally NOT called during hot reload because the GameObject is not being destroyed.
 	DestroyAllScriptInstances();
 
@@ -991,8 +926,10 @@ void EditorSuite::HotReloadScripts()
 		}
 	}
 
-	// 5. Restore serialized field values by matching field name and type
-	DeserializeAllScriptFieldsFromJson(savedJson);
+	// 5. Restore the saved field values by matching field name and type
+	for (auto& obj : gameObjects_) {
+		for (auto& sc : obj.scripts) ApplySavedFieldsToScript(sc);
+	}
 
 	// 6. In Play mode, call OnAfterReload() instead of Initialize() so one-shot setup does not repeat
 	if (sceneState_ != EditorSceneState::Edit) {

@@ -11,6 +11,8 @@ void EditorSuite::DrawEditorUI(float deltaTime)
 	}
 #ifdef USE_IMGUI
 	gameViewRect_[2] = 0.0f; // set again below if the Game view is visible this frame
+	sceneViewShown_ = false; // set again by the viewport tab that is drawn
+	gameViewShown_ = IsStandaloneMode();
 	if (IsStandaloneMode()) {
 		ImGuiIO& io = ImGui::GetIO();
 		ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
@@ -961,6 +963,7 @@ void EditorSuite::DrawViewportsPanel()
 		if (ImGui::BeginTabBar("ViewportTabs")) {
 			// TAB 1: # SCENE VIEW (Interactive 3D Viewport)
 			if (ImGui::BeginTabItem(TrId("# Scene"))) {
+				sceneViewShown_ = true;
 				ImVec2 avail = ImGui::GetContentRegionAvail();
 				ImVec2 imgPos = ImGui::GetCursorScreenPos();
 
@@ -1014,6 +1017,7 @@ void EditorSuite::DrawViewportsPanel()
 
 			// TAB 2: GAME VIEW (Player Camera)
 			if (ImGui::BeginTabItem(TrId("Game"))) {
+				gameViewShown_ = true;
 				ImVec2 avail = ImGui::GetContentRegionAvail();
 				ImVec2 imgPos = ImGui::GetCursorScreenPos();
 				ImGui::Image(ImTextureRef((ImTextureID)gameViewRT_.GetSrvGPUHandle().ptr), avail);
@@ -1027,6 +1031,7 @@ void EditorSuite::DrawViewportsPanel()
 
 			// TAB 3: DUAL SPLIT VIEW
 			if (ImGui::BeginTabItem(TrId("Dual Split"))) {
+				sceneViewShown_ = gameViewShown_ = true;
 				ImVec2 avail = ImGui::GetContentRegionAvail();
 				float halfW = (avail.x - 8.0f) * 0.5f;
 				ImGui::Image(ImTextureRef((ImTextureID)editViewRT_.GetSrvGPUHandle().ptr), ImVec2(halfW, avail.y));
