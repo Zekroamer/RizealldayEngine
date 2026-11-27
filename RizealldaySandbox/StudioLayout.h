@@ -79,10 +79,10 @@ inline StudioLayout DragBottomDivider(StudioLayout user, float deltaPx, float wi
 	return user;
 }
 
-/// The layout in the editor settings (studioLeft / studioRight / studioLeftFolded / studioRightFolded); keys that are
-/// missing or not usable give the defaults. Defined in Localization.cpp, next to the other editor settings.
-StudioLayout LoadStudioLayout();
-void SaveStudioLayout(const StudioLayout& layout);
+/// The layout in the editor settings (<prefix>Left / Right / Bottom / LeftFolded / ...; "studio" = Effect Studio,
+/// "editor" = the main window); keys that are missing or not usable keep `defaults`. Defined in Localization.cpp.
+StudioLayout LoadStudioLayout(const char* prefix = "studio", const StudioLayout& defaults = {});
+void SaveStudioLayout(const StudioLayout& layout, const char* prefix = "studio");
 
 enum class StudioDivider { Left, Right }; // Left: layers | graph, Right: graph | details + preview
 

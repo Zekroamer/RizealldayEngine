@@ -614,6 +614,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	if (renderSceneView) {
 	sceneViewRenderedThisFrame_ = true;
 	RIZE_PROFILE_CPU("Record Scene View");
+	editorCamera_.aspectRatio = sceneViewAspect_;
 	editorCamera_.Update();
 	prepareView(editorCamera_, editSceneRT_);
 	editSceneRT_.BeginRender();
@@ -649,7 +650,10 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 
 	// 2. Render to GAME VIEW (Player Game Camera)
 	const uint32_t gameViewScope = Profiler::GetInstance()->BeginGpu(cmdList, "Game View");
-	if (gameCamera_) gameCamera_->Update(); // scripts and audio use its matrices even when the view is hidden
+	if (gameCamera_) {
+		gameCamera_->aspectRatio = gameViewAspect_;
+		gameCamera_->Update(); // scripts and audio use its matrices even when the view is hidden
+	}
 	if (renderGameView) {
 	RIZE_PROFILE_CPU("Record Game View");
 	if (gameCamera_) {
@@ -739,6 +743,8 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		InitializeGameSceneTarget(dxCommon_->GetClientWidth(), dxCommon_->GetClientHeight());
 	}
 	if (gameCamera_) {
+		// The game's window decides its shape (any resolution, windowed or full screen)
+		gameCamera_->aspectRatio = ViewAspect(static_cast<float>(dxCommon_->GetClientWidth()), static_cast<float>(dxCommon_->GetClientHeight()), gameCamera_->aspectRatio);
 		gameCamera_->Update();
 		prepareView(*gameCamera_, gameSceneRT_);
 		setPostCamera(postProcess_, *gameCamera_);

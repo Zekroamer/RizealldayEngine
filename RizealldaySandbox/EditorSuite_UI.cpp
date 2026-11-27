@@ -43,10 +43,27 @@ void EditorSuite::DrawEditorUI(float deltaTime)
 
 	DrawMainMenuBar();
 	DrawTopPlayBar();
-	DrawHierarchyPanel();
+	{
+		const ImGuiIO& io = ImGui::GetIO();
+		editorAreas_ = SolveEditorLayout(editorLayout_, io.DisplaySize.x, io.DisplaySize.y, ImGui::GetFrameHeight() + kTopBarHeight);
+	}
+	const EditorAreas& areas = editorAreas_;
+	const float screenW = ImGui::GetIO().DisplaySize.x;
+	if (areas.leftShown) DrawHierarchyPanel();
+	else if (DrawFoldedPanelStrip("##FoldedHierarchy", 0.0f, areas.top, areas.left, areas.middle, ICON_MD_CHEVRON_RIGHT, Tr("Show the Hierarchy"))) {
+		StudioLayout l = editorLayout_; l.leftFolded = false; SetEditorLayout(l);
+	}
 	DrawViewportsPanel();
-	DrawProjectAndConsolePanel();
-	DrawInspectorAndDetailsPanel();
+	if (areas.bottomShown) DrawProjectAndConsolePanel();
+	else if (DrawFoldedPanelStrip("##FoldedBottom", 0.0f, areas.top + areas.middle, screenW, areas.bottom, ICON_MD_EXPAND_LESS, Tr("Show Project / Console"))) {
+		StudioLayout l = editorLayout_; l.bottomFolded = false; SetEditorLayout(l);
+	}
+	if (areas.rightShown) DrawInspectorAndDetailsPanel();
+	else if (DrawFoldedPanelStrip("##FoldedInspector", screenW - areas.right, areas.top, areas.right, areas.middle, ICON_MD_CHEVRON_LEFT, Tr("Show the Inspector"))) {
+		StudioLayout l = editorLayout_; l.rightFolded = false; SetEditorLayout(l);
+	}
+	DrawEditorLayoutDividers();
+	DrawStatusBar();
 
 	if (showScriptGenModal_) DrawCppScriptGeneratorModal();
 	if (showNewProjectModal_) DrawNewProjectModal();
@@ -61,14 +78,6 @@ void EditorSuite::DrawEditorUI(float deltaTime)
 	if (showAboutModal_) DrawAboutModal();
 	DrawGitBranchModals();
 
-	if (showLightingSettings_) {
-		ImGui::SetNextWindowSize(ImVec2(380.0f, 420.0f), ImGuiCond_FirstUseEver);
-		if (ImGui::Begin(TrId("Lighting & Environment"), &showLightingSettings_)) {
-			DrawSkyboxSettingsUI();
-			DrawPostProcessSettingsUI();
-		}
-		ImGui::End();
-	}
 
 	if (showProfiler_) DrawProfilerWindow();
 	if (showAnimatorWindow_) DrawAnimatorWindow();
@@ -289,8 +298,22 @@ void EditorSuite::DrawMainMenuBar()
 		}
 		if (ImGui::BeginMenu(TrId("Window"))) {
 			if (ImGui::MenuItem(TrId("Preview Standalone Game Mode"), "F11")) { ToggleStandalonePreview(); }
-			if (ImGui::MenuItem(TrId("Lighting / Environment"), nullptr, showLightingSettings_)) {
-				showLightingSettings_ = !showLightingSettings_;
+			if (ImGui::MenuItem(TrId("Lighting / Environment"))) {
+				focusEnvironmentTab_ = true; // the Environment tab next to the Inspector
+				if (editorLayout_.rightFolded) { StudioLayout l = editorLayout_; l.rightFolded = false; SetEditorLayout(l); }
+			}
+			if (ImGui::BeginMenu(TrId("Layout"))) {
+				for (const EditorLayoutPreset& preset : kEditorLayoutPresets) {
+					if (ImGui::MenuItem(TrId(preset.name))) SetEditorLayout(preset.layout);
+				}
+				ImGui::Separator();
+				bool showLeft = !editorLayout_.leftFolded, showRight = !editorLayout_.rightFolded, showBottom = !editorLayout_.bottomFolded;
+				if (ImGui::MenuItem(TrId("Hierarchy"), nullptr, &showLeft)) { StudioLayout l = editorLayout_; l.leftFolded = !showLeft; SetEditorLayout(l); }
+				if (ImGui::MenuItem(TrId("Inspector"), nullptr, &showRight)) { StudioLayout l = editorLayout_; l.rightFolded = !showRight; SetEditorLayout(l); }
+				if (ImGui::MenuItem(TrId("Project / Console"), nullptr, &showBottom)) { StudioLayout l = editorLayout_; l.bottomFolded = !showBottom; SetEditorLayout(l); }
+				ImGui::Separator();
+				ImGui::TextDisabled("%s", Tr("Drag the gaps between panels to resize them; double-click one to fold."));
+				ImGui::EndMenu();
 			}
 			if (ImGui::MenuItem(TrId("Timeline"), nullptr, showTimelineWindow_)) {
 				showTimelineWindow_ = !showTimelineWindow_;
@@ -531,16 +554,10 @@ void EditorSuite::DrawHierarchyPanel()
 {
 #ifdef USE_IMGUI
 	ImGuiIO& io = ImGui::GetIO();
-	float screenW = io.DisplaySize.x;
-	float screenH = io.DisplaySize.y;
-	float topY = ImGui::GetFrameHeight() + kTopBarHeight;
-	float leftW = screenW * 0.18f;
-	if (leftW < 220.0f) leftW = 220.0f;
-	float midH = (screenH - topY) * 0.65f;
-
-	ImGui::SetNextWindowPos(ImVec2(0.0f, topY));
-	ImGui::SetNextWindowSize(ImVec2(leftW, midH));
-	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
+	const EditorAreas& areas = editorAreas_;
+	ImGui::SetNextWindowPos(ImVec2(0.0f, areas.top));
+	ImGui::SetNextWindowSize(ImVec2(areas.left, areas.middle));
+	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove; // sized by the layout dividers
 
 	if (ImGui::Begin(TrId("Hierarchy"), nullptr, flags)) {
 		// Sub-bar: creation button and search filter
@@ -1007,19 +1024,10 @@ void EditorSuite::DrawViewportsPanel()
 {
 #ifdef USE_IMGUI
 	ImGuiIO& io = ImGui::GetIO();
-	float screenW = io.DisplaySize.x;
-	float screenH = io.DisplaySize.y;
-	float topY = ImGui::GetFrameHeight() + kTopBarHeight;
-	float leftW = screenW * 0.18f;
-	if (leftW < 220.0f) leftW = 220.0f;
-	float rightW = screenW * 0.24f;
-	if (rightW < 300.0f) rightW = 300.0f;
-	float centerW = screenW - leftW - rightW;
-	float midH = (screenH - topY) * 0.65f;
-
-	ImGui::SetNextWindowPos(ImVec2(leftW, topY));
-	ImGui::SetNextWindowSize(ImVec2(centerW, midH));
-	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
+	const EditorAreas& areas = editorAreas_;
+	ImGui::SetNextWindowPos(ImVec2(areas.left, areas.top));
+	ImGui::SetNextWindowSize(ImVec2(areas.center, areas.middle));
+	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove;
 
 	if (ImGui::Begin(TrId("Viewport"), nullptr, flags)) {
 		DrawPrefabModeBar();
@@ -1027,54 +1035,7 @@ void EditorSuite::DrawViewportsPanel()
 			// TAB 1: # SCENE VIEW (Interactive 3D Viewport)
 			if (ImGui::BeginTabItem(TrId("# Scene"))) {
 				sceneViewShown_ = true;
-				ImVec2 avail = ImGui::GetContentRegionAvail();
-				ImVec2 imgPos = ImGui::GetCursorScreenPos();
-
-				ImGui::Image(ImTextureRef((ImTextureID)editViewRT_.GetSrvGPUHandle().ptr), avail);
-
-				bool isHovered = ImGui::IsItemHovered();
-
-				// Flight Camera Navigation (RMB held inside # Scene)
-				if (isHovered && ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
-					isFlightNavigating_ = true;
-					ImVec2 mouseDelta = io.MouseDelta;
-					float rotSpeed = 0.003f;
-					editorCamera_.rotation.y += mouseDelta.x * rotSpeed;
-					editorCamera_.rotation.x += mouseDelta.y * rotSpeed;
-					editorCamera_.rotation.x = std::clamp(editorCamera_.rotation.x, -1.5f, 1.5f);
-
-					float moveSpeed = 8.0f * io.DeltaTime;
-					if (io.KeyShift) moveSpeed *= 2.5f;
-
-					Vector3 forward = { std::sin(editorCamera_.rotation.y), 0.0f, std::cos(editorCamera_.rotation.y) };
-					Vector3 right = { std::cos(editorCamera_.rotation.y), 0.0f, -std::sin(editorCamera_.rotation.y) };
-
-					if (ImGui::IsKeyDown(ImGuiKey_W)) editorCamera_.translation = editorCamera_.translation + (forward * moveSpeed);
-					if (ImGui::IsKeyDown(ImGuiKey_S)) editorCamera_.translation = editorCamera_.translation - (forward * moveSpeed);
-					if (ImGui::IsKeyDown(ImGuiKey_D)) editorCamera_.translation = editorCamera_.translation + (right * moveSpeed);
-					if (ImGui::IsKeyDown(ImGuiKey_A)) editorCamera_.translation = editorCamera_.translation - (right * moveSpeed);
-					if (ImGui::IsKeyDown(ImGuiKey_E)) editorCamera_.translation.y += moveSpeed;
-					if (ImGui::IsKeyDown(ImGuiKey_Q)) editorCamera_.translation.y -= moveSpeed;
-				} else {
-					isFlightNavigating_ = false;
-				}
-
-				// MMB Pan
-				if (isHovered && ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
-					float panSpeed = 0.015f;
-					Vector3 right = { std::cos(editorCamera_.rotation.y), 0.0f, -std::sin(editorCamera_.rotation.y) };
-					editorCamera_.translation = editorCamera_.translation - (right * (io.MouseDelta.x * panSpeed));
-					editorCamera_.translation.y += io.MouseDelta.y * panSpeed;
-				}
-
-				// Mouse Wheel Zoom
-				if (isHovered && io.MouseWheel != 0.0f) {
-					Vector3 forward = { std::sin(editorCamera_.rotation.y), -std::sin(editorCamera_.rotation.x), std::cos(editorCamera_.rotation.y) };
-					editorCamera_.translation = editorCamera_.translation + (forward * (io.MouseWheel * 1.5f));
-				}
-
-				UpdateTerrainSculptInput(imgPos, avail, isHovered);
-				DrawSceneViewOverlays(imgPos, avail);
+				DrawInteractiveSceneImage(ImGui::GetContentRegionAvail());
 				ImGui::EndTabItem();
 			}
 
@@ -1097,8 +1058,9 @@ void EditorSuite::DrawViewportsPanel()
 				sceneViewShown_ = gameViewShown_ = true;
 				ImVec2 avail = ImGui::GetContentRegionAvail();
 				float halfW = (avail.x - 8.0f) * 0.5f;
-				ImGui::Image(ImTextureRef((ImTextureID)editViewRT_.GetSrvGPUHandle().ptr), ImVec2(halfW, avail.y));
-				ImGui::SameLine();
+				const ImVec2 start = ImGui::GetCursorScreenPos();
+				DrawInteractiveSceneImage(ImVec2(halfW, avail.y)); // the left half moves and edits like the Scene tab
+				ImGui::SetCursorScreenPos(ImVec2(start.x + halfW + 8.0f, start.y)); // the overlays moved the cursor
 				ImGui::Image(ImTextureRef((ImTextureID)gameViewRT_.GetSrvGPUHandle().ptr), ImVec2(halfW, avail.y));
 				RecordGameViewRect(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectSize().x, ImGui::GetItemRectSize().y);
 				ImGui::EndTabItem();
@@ -1120,3 +1082,195 @@ void EditorSuite::DrawViewportsPanel()
 #endif
 }
 
+
+void EditorSuite::SetEditorLayout(const StudioLayout& layout)
+{
+	editorLayout_ = layout;
+	if (!isRunningTests_) SaveStudioLayout(editorLayout_, "editor");
+}
+
+bool EditorSuite::DrawFoldedPanelStrip(const char* id, float x, float y, float w, float h, const char* icon, const char* tooltip)
+{
+	bool clicked = false;
+#ifdef USE_IMGUI
+	ImGui::SetNextWindowPos(ImVec2(x, y));
+	ImGui::SetNextWindowSize(ImVec2(w, h));
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f, 4.0f));
+	if (ImGui::Begin(id, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
+		clicked = ImGui::Button(icon, ImVec2(w - 4.0f, (std::min)(h - 8.0f, 28.0f)));
+		ImGui::SetItemTooltip("%s", tooltip);
+	}
+	ImGui::End();
+	ImGui::PopStyleVar();
+#else
+	(void)id; (void)x; (void)y; (void)w; (void)h; (void)icon; (void)tooltip;
+#endif
+	return clicked;
+}
+
+void EditorSuite::DrawEditorLayoutDividers()
+{
+#ifdef USE_IMGUI
+	// The gaps between the panels: drag to resize, double-click to fold. Handled from the mouse directly (the panel
+	// windows do not resize themselves), so a panel that is in front never hides its own edge.
+	const ImGuiIO& io = ImGui::GetIO();
+	const EditorAreas& a = editorAreas_;
+	const float screenW = io.DisplaySize.x;
+	const float rows = a.statusTop - a.top;
+	constexpr float kGrab = 4.0f; // pixels either side of a gap
+	const ImVec2 mouse = io.MousePos;
+	const float rightEdge = screenW - a.right;
+	const float bottomEdge = a.top + a.middle;
+	const auto hoverV = [&](float x) { return std::abs(mouse.x - x) <= kGrab && mouse.y >= a.top && mouse.y <= bottomEdge; };
+	const auto hoverH = [&](float y) { return std::abs(mouse.y - y) <= kGrab && mouse.y <= a.statusTop; };
+	int hovered = -1;
+	if (a.leftShown && hoverV(a.left)) hovered = 0;
+	else if (a.rightShown && hoverV(rightEdge)) hovered = 1;
+	else if (a.bottomShown && hoverH(bottomEdge)) hovered = 2;
+	const bool popupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+	const bool free = !popupOpen && !ImGui::IsAnyItemActive() && layoutDrag_.divider < 0;
+	if (free && hovered >= 0) {
+		ImGui::SetMouseCursor(hovered == 2 ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
+		if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+			StudioLayout l = editorLayout_;
+			if (hovered == 0) l.leftFolded = true;
+			else if (hovered == 1) l.rightFolded = true;
+			else l.bottomFolded = true;
+			SetEditorLayout(l);
+		} else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+			layoutDrag_ = { hovered, editorLayout_, mouse.x, mouse.y };
+		}
+	}
+	if (layoutDrag_.divider >= 0) {
+		ImGui::SetMouseCursor(layoutDrag_.divider == 2 ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
+		const float dx = mouse.x - layoutDrag_.startX;
+		const float dy = mouse.y - layoutDrag_.startY;
+		if (layoutDrag_.divider == 0) editorLayout_ = DragDivider(layoutDrag_.start, StudioDivider::Left, dx, screenW);
+		else if (layoutDrag_.divider == 1) editorLayout_ = DragDivider(layoutDrag_.start, StudioDivider::Right, dx, screenW);
+		else editorLayout_ = DragBottomDivider(layoutDrag_.start, dy, rows);
+		if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+			layoutDrag_.divider = -1;
+			SetEditorLayout(editorLayout_); // remembered once, when the drag ends
+		}
+	}
+	// A thin accent line shows which gap the mouse is on
+	const int shown = layoutDrag_.divider >= 0 ? layoutDrag_.divider : (free ? hovered : -1);
+	if (shown >= 0) {
+		ImDrawList* draw = ImGui::GetForegroundDrawList();
+		const ImU32 col = ImGui::GetColorU32(ImGuiCol_SeparatorActive);
+		if (shown == 0) draw->AddLine(ImVec2(a.left, a.top), ImVec2(a.left, bottomEdge), col, 2.0f);
+		else if (shown == 1) draw->AddLine(ImVec2(rightEdge, a.top), ImVec2(rightEdge, bottomEdge), col, 2.0f);
+		else draw->AddLine(ImVec2(0.0f, bottomEdge), ImVec2(screenW, bottomEdge), col, 2.0f);
+		if (layoutDrag_.divider < 0) ImGui::SetTooltip("%s", Tr("Drag to resize. Double-click to fold this panel."));
+	}
+#endif
+}
+
+void EditorSuite::DrawStatusBar()
+{
+#ifdef USE_IMGUI
+	const ImGuiIO& io = ImGui::GetIO();
+	ImGui::SetNextWindowPos(ImVec2(0.0f, editorAreas_.statusTop));
+	ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, kEditorStatusBarHeight));
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 3.0f));
+	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 1.0f));
+	const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+		ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBringToFrontOnFocus;
+	if (ImGui::Begin("##StatusBar", nullptr, flags)) {
+		// Left: the scene and what is selected
+		const std::string scene = currentSceneName_.empty() ? std::string(Tr("Untitled")) : currentSceneName_;
+		ImGui::TextUnformatted(std::format("{} {}{}", ICON_MD_LANDSCAPE, scene, isSceneDirty_ ? " *" : "").c_str());
+		if (!currentScenePath_.empty()) ImGui::SetItemTooltip("%s", currentScenePath_.c_str());
+		ImGui::SameLine(0.0f, 16.0f);
+		const int selected = selectedObjectIndex_ >= 0 ? 1 + static_cast<int>(extraSelection_.size()) : 0;
+		const std::string counts = std::format("{} {}  |  {} {}", gameObjects_.size(), Tr("objects"), selected, Tr("selected"));
+		ImGui::TextDisabled("%s", counts.c_str());
+
+		// Right: frame time, then the warnings and errors (click: Console)
+		const std::string frame = std::format("{} {:.0f} FPS  {:.1f} ms", ICON_MD_SPEED, io.Framerate, io.Framerate > 0.0f ? 1000.0f / io.Framerate : 0.0f);
+		const std::string warnings = std::format("{} {}", ICON_MD_WARNING, warningCount_);
+		const std::string errors = std::format("{} {}", ICON_MD_ERROR, errorCount_);
+		const ImGuiStyle& style = ImGui::GetStyle();
+		const float pillW = [&](const std::string& s) { return ImGui::CalcTextSize(s.c_str()).x + style.FramePadding.x * 2.0f; }(warnings)
+			+ ImGui::CalcTextSize(errors.c_str()).x + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
+		const float rightW = ImGui::CalcTextSize(frame.c_str()).x + 16.0f + pillW;
+		ImGui::SameLine((std::max)(ImGui::GetCursorPosX() + 16.0f, ImGui::GetWindowWidth() - rightW - 8.0f));
+		ImGui::TextDisabled("%s", frame.c_str());
+		ImGui::SameLine(0.0f, 16.0f);
+		const auto pill = [&](const std::string& text, int count, const ImVec4& colour, const char* tip) {
+			ImGui::PushStyleColor(ImGuiCol_Text, count > 0 ? colour : style.Colors[ImGuiCol_TextDisabled]);
+			const bool clicked = ImGui::SmallButton(text.c_str());
+			ImGui::PopStyleColor();
+			ImGui::SetItemTooltip("%s", tip);
+			if (clicked) {
+				focusConsoleTab_ = true;
+				if (editorLayout_.bottomFolded) { StudioLayout l = editorLayout_; l.bottomFolded = false; SetEditorLayout(l); }
+			}
+		};
+		pill(warnings + "##StatusWarnings", warningCount_, ImVec4(1.0f, 0.78f, 0.25f, 1.0f), Tr("Warnings in the Console. Click to open it."));
+		ImGui::SameLine();
+		pill(errors + "##StatusErrors", errorCount_, ImVec4(1.0f, 0.40f, 0.40f, 1.0f), Tr("Errors in the Console. Click to open it."));
+	}
+	ImGui::End();
+	ImGui::PopStyleVar(2);
+#endif
+}
+
+void EditorSuite::DrawInteractiveSceneImage(const ImVec2& size)
+{
+#ifdef USE_IMGUI
+	// The Scene view image with everything it does: fly / pan / zoom, terrain sculpting, gizmos and overlays.
+	// Used by the "# Scene" tab and the left half of "Dual Split".
+	ImGuiIO& io = ImGui::GetIO();
+	ImVec2 imgPos = ImGui::GetCursorScreenPos();
+
+	sceneViewAspect_ = ViewAspect(size.x, size.y, sceneViewAspect_);
+	ImGui::Image(ImTextureRef((ImTextureID)editViewRT_.GetSrvGPUHandle().ptr), size);
+
+	bool isHovered = ImGui::IsItemHovered();
+
+	// Flight Camera Navigation (RMB held inside # Scene)
+	if (isHovered && ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+		isFlightNavigating_ = true;
+		ImVec2 mouseDelta = io.MouseDelta;
+		float rotSpeed = 0.003f;
+		editorCamera_.rotation.y += mouseDelta.x * rotSpeed;
+		editorCamera_.rotation.x += mouseDelta.y * rotSpeed;
+		editorCamera_.rotation.x = std::clamp(editorCamera_.rotation.x, -1.5f, 1.5f);
+
+		float moveSpeed = 8.0f * io.DeltaTime;
+		if (io.KeyShift) moveSpeed *= 2.5f;
+
+		Vector3 forward = { std::sin(editorCamera_.rotation.y), 0.0f, std::cos(editorCamera_.rotation.y) };
+		Vector3 right = { std::cos(editorCamera_.rotation.y), 0.0f, -std::sin(editorCamera_.rotation.y) };
+
+		if (ImGui::IsKeyDown(ImGuiKey_W)) editorCamera_.translation = editorCamera_.translation + (forward * moveSpeed);
+		if (ImGui::IsKeyDown(ImGuiKey_S)) editorCamera_.translation = editorCamera_.translation - (forward * moveSpeed);
+		if (ImGui::IsKeyDown(ImGuiKey_D)) editorCamera_.translation = editorCamera_.translation + (right * moveSpeed);
+		if (ImGui::IsKeyDown(ImGuiKey_A)) editorCamera_.translation = editorCamera_.translation - (right * moveSpeed);
+		if (ImGui::IsKeyDown(ImGuiKey_E)) editorCamera_.translation.y += moveSpeed;
+		if (ImGui::IsKeyDown(ImGuiKey_Q)) editorCamera_.translation.y -= moveSpeed;
+	} else {
+		isFlightNavigating_ = false;
+	}
+
+	// MMB Pan
+	if (isHovered && ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
+		float panSpeed = 0.015f;
+		Vector3 right = { std::cos(editorCamera_.rotation.y), 0.0f, -std::sin(editorCamera_.rotation.y) };
+		editorCamera_.translation = editorCamera_.translation - (right * (io.MouseDelta.x * panSpeed));
+		editorCamera_.translation.y += io.MouseDelta.y * panSpeed;
+	}
+
+	// Mouse Wheel Zoom
+	if (isHovered && io.MouseWheel != 0.0f) {
+		Vector3 forward = { std::sin(editorCamera_.rotation.y), -std::sin(editorCamera_.rotation.x), std::cos(editorCamera_.rotation.y) };
+		editorCamera_.translation = editorCamera_.translation + (forward * (io.MouseWheel * 1.5f));
+	}
+
+	UpdateTerrainSculptInput(imgPos, size, isHovered);
+	DrawSceneViewOverlays(imgPos, size);
+#else
+	(void)size;
+#endif
+}

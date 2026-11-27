@@ -205,9 +205,10 @@ void SetEditorSettingBool(const char* key, bool value)
 
 } // namespace Localization
 
-StudioLayout LoadStudioLayout()
+StudioLayout LoadStudioLayout(const char* prefix, const StudioLayout& defaults)
 {
-	StudioLayout layout;
+	StudioLayout layout = defaults;
+	const std::string p = prefix ? prefix : "studio";
 	const fs::path file = SettingsFilePath();
 	const auto j = file.empty() ? std::nullopt : ReadJson(file);
 	if (!j) return layout;
@@ -221,26 +222,27 @@ StudioLayout LoadStudioLayout()
 		const auto it = j->find(key);
 		if (it != j->end() && it->is_boolean()) out = it->get<bool>();
 	};
-	width("studioLeft", layout.left);
-	width("studioRight", layout.right);
-	flag("studioLeftFolded", layout.leftFolded);
-	flag("studioRightFolded", layout.rightFolded);
-	width("studioBottom", layout.bottom);
-	flag("studioBottomFolded", layout.bottomFolded);
+	width((p + "Left").c_str(), layout.left);
+	width((p + "Right").c_str(), layout.right);
+	flag((p + "LeftFolded").c_str(), layout.leftFolded);
+	flag((p + "RightFolded").c_str(), layout.rightFolded);
+	width((p + "Bottom").c_str(), layout.bottom);
+	flag((p + "BottomFolded").c_str(), layout.bottomFolded);
 	return layout;
 }
 
-void SaveStudioLayout(const StudioLayout& layout)
+void SaveStudioLayout(const StudioLayout& layout, const char* prefix)
 {
 	const fs::path file = SettingsFilePath();
 	if (file.empty()) return;
+	const std::string p = prefix ? prefix : "studio";
 	nlohmann::json j = ReadJson(file).value_or(nlohmann::json::object()); // keep the other settings
-	j["studioLeft"] = layout.left;
-	j["studioRight"] = layout.right;
-	j["studioLeftFolded"] = layout.leftFolded;
-	j["studioRightFolded"] = layout.rightFolded;
-	j["studioBottom"] = layout.bottom;
-	j["studioBottomFolded"] = layout.bottomFolded;
+	j[p + "Left"] = layout.left;
+	j[p + "Right"] = layout.right;
+	j[p + "LeftFolded"] = layout.leftFolded;
+	j[p + "RightFolded"] = layout.rightFolded;
+	j[p + "Bottom"] = layout.bottom;
+	j[p + "BottomFolded"] = layout.bottomFolded;
 	std::error_code ec;
 	fs::create_directories(file.parent_path(), ec);
 	EditorSuiteDetail::WriteFileAtomic(file, j.dump(1, '\t') + '\n'); // a crash while writing must not wipe every setting

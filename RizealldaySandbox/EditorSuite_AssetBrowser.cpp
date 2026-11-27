@@ -266,15 +266,10 @@ void EditorSuite::DrawProjectAndConsolePanel()
 {
 #ifdef USE_IMGUI
 	ImGuiIO& io = ImGui::GetIO();
-	float screenW = io.DisplaySize.x;
-	float screenH = io.DisplaySize.y;
-	float topY = ImGui::GetFrameHeight() + kTopBarHeight;
-	float midH = (screenH - topY) * 0.65f;
-	float bottomH = screenH - topY - midH;
-
-	ImGui::SetNextWindowPos(ImVec2(0.0f, topY + midH));
-	ImGui::SetNextWindowSize(ImVec2(screenW, bottomH));
-	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
+	const EditorAreas& areas = editorAreas_;
+	ImGui::SetNextWindowPos(ImVec2(0.0f, areas.top + areas.middle));
+	ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, areas.bottom));
+	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove;
 
 	if (ImGui::Begin(TrId("Project / Console"), nullptr, flags)) {
 		if (ImGui::BeginTabBar("BottomPanelTabs")) {
@@ -557,7 +552,8 @@ void EditorSuite::DrawProjectAndConsolePanel()
 			}
 
 			// TAB 2: CONSOLE
-			if (ImGui::BeginTabItem(TrId("Console"))) {
+			if (ImGui::BeginTabItem(TrId("Console"), nullptr, focusConsoleTab_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
+				focusConsoleTab_ = false;
 				bottomPanelTab_ = 1;
 				if (ImGui::Button(TrId("Clear"))) {
 					consoleLogs_.clear();

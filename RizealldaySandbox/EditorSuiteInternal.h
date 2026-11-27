@@ -35,6 +35,7 @@ using Localization::TrId;
 #endif
 #include "base/EditorIcons.h" // ICON_MD_* (Material Icons, merged into the editor font)
 #include "EditorTheme.h"
+#include "EditorLayout.h"
 
 namespace EditorSuiteDetail {
 /// Files a model references next to it (.obj: .mtl + maps, .gltf: buffers + images), as relative paths

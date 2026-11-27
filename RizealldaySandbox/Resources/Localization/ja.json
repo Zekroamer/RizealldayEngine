@@ -1559,5 +1559,21 @@
 	"Saves the open scene, then opens the other one. An untitled scene opens Save As instead.": "開いているシーンを保存してから別のシーンを開きます。名前のないシーンでは「名前を付けて保存」を開きます。",
 	"Discard & Switch": "破棄して切り替え",
 	"Opens the other scene. The unsaved changes are lost.": "別のシーンを開きます。保存していない変更は失われます。",
-	"Theme": "テーマ"
+	"Theme": "テーマ",
+	"Show the Hierarchy": "ヒエラルキーを表示",
+	"Show Project / Console": "プロジェクト / コンソールを表示",
+	"Show the Inspector": "インスペクターを表示",
+	"Wide Viewport": "ビューポートを広く",
+	"Tall Inspector": "インスペクターを広く",
+	"VFX Focus": "VFX 作業用",
+	"Drag the gaps between panels to resize them; double-click one to fold.": "パネルの間をドラッグすると大きさを変えられます。ダブルクリックで折りたたみます。",
+	"Drag to resize. Double-click to fold this panel.": "ドラッグで大きさを変更。ダブルクリックでこのパネルを折りたたみます。",
+	"Environment": "環境",
+	"Environment Settings": "環境設定",
+	"Skybox, lighting, post processing and fog of the scene": "シーンのスカイボックス、ライティング、ポストプロセス、フォグ",
+	"Untitled": "無題",
+	"objects": "オブジェクト",
+	"selected": "選択中",
+	"Warnings in the Console. Click to open it.": "コンソールの警告。クリックで開きます。",
+	"Errors in the Console. Click to open it.": "コンソールのエラー。クリックで開きます。"
 }

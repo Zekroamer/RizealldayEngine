@@ -18,6 +18,7 @@
 #include "GraphEditorModel.h"
 #include "PreviewPanel.h"
 #include "StudioLayout.h"
+#include "EditorLayout.h"
 #include <atomic>
 #include <future>
 #include "Timeline.h"
@@ -1237,6 +1238,7 @@ private:
 
 	// Viewport Overlays and Gizmos
 	void DrawSceneViewOverlays(const ImVec2& vpPos, const ImVec2& vpSize);
+	void DrawInteractiveSceneImage(const ImVec2& size); // Scene image + camera controls + gizmos (Scene tab, Dual Split)
 	void DrawFloatingToolStrip(const ImVec2& vpPos, const ImVec2& vpSize);
 	void DrawOrientationCompass(const ImVec2& vpPos, const ImVec2& vpSize);
 	void DrawFloatingBottomBar(const ImVec2& vpPos, const ImVec2& vpSize);
@@ -1354,7 +1356,14 @@ private:
 	float gameViewRect_[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 	void RecordGameViewRect(float x, float y, float w, float h) {
 		gameViewRect_[0] = x; gameViewRect_[1] = y; gameViewRect_[2] = w; gameViewRect_[3] = h;
+		gameViewAspect_ = ViewAspect(w, h, gameViewAspect_);
 	}
+	// Width / height of the box each view was drawn in last frame: the cameras use it, so a view never looks
+	// squashed when its box is not 16:9 (Dual Split, a resized panel). The targets stay 1920x1080.
+	float sceneViewAspect_ = 16.0f / 9.0f;
+	float gameViewAspect_ = 16.0f / 9.0f;
+	/// Pure helper (tested): w / h, or `fallback` for an empty or degenerate box
+	static float ViewAspect(float w, float h, float fallback) { return (w >= 1.0f && h >= 1.0f) ? w / h : fallback; }
 	// Mouse position inside the Game view in pixels (0,0 = top-left); false if the mouse is outside or the view is hidden
 	bool GetGameViewMousePosition(float& outX, float& outY, float& outW, float& outH) const;
 	// Intersects the game camera's ray through the mouse with the horizontal plane y = planeY
@@ -1467,7 +1476,6 @@ private:
 	float previewRotationY_ = 0.0f;
 	bool focusDetailsTab_ = false;
 	Skybox skybox_{};
-	bool showLightingSettings_ = false;
 	bool showProfiler_ = false;
 	void DrawProfilerWindow();
 	int selectedCubemapIndex_ = 0;
@@ -2038,7 +2046,22 @@ private:
 	bool collapseLogs_ = false;
 
 	// Right panel active tab
-	int rightPanelTab_ = 0; // 0: Inspector, 1: Details
+	int rightPanelTab_ = 0; // 0: Inspector, 1: Details, 2: Environment
+	// Main window layout (EditorLayout.h): solved once per frame, read by every panel
+	StudioLayout editorLayout_ = kEditorLayoutDefault;
+	EditorAreas editorAreas_{};
+	struct LayoutDrag {
+		int divider = -1; // 0 Hierarchy | Viewport, 1 Viewport | Inspector, 2 top row | bottom panel
+		StudioLayout start{};
+		float startX = 0.0f, startY = 0.0f;
+	} layoutDrag_;
+	bool focusEnvironmentTab_ = false;
+	bool focusConsoleTab_ = false;
+	void SetEditorLayout(const StudioLayout& layout); // applies and remembers it
+	void DrawEditorLayoutDividers();
+	void DrawStatusBar();
+	/// A folded panel: a thin strip with one button that unfolds it. True when it was clicked.
+	bool DrawFoldedPanelStrip(const char* id, float x, float y, float w, float h, const char* icon, const char* tooltip);
 	int bottomPanelTab_ = 0; // 0: Project, 1: Console
 
 	// Built-in Playable 3D Tetris Game Mode

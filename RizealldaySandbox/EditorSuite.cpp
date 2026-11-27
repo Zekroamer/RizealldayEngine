@@ -511,6 +511,7 @@ void EditorSuite::Initialize(
 
 #ifdef USE_IMGUI
 	ApplyEditorTheme(Localization::EditorSettingString("theme", kEditorThemes[0].name));
+	editorLayout_ = LoadStudioLayout("editor", kEditorLayoutDefault);
 
 	// Optional: `--run-tests [filter]` runs the headless self-tests, then quits with the result as exit code
 	{

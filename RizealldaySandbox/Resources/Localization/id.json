@@ -1559,5 +1559,21 @@
 	"Saves the open scene, then opens the other one. An untitled scene opens Save As instead.": "Menyimpan scene yang terbuka, lalu membuka scene lain. Scene tanpa nama membuka Save As.",
 	"Discard & Switch": "Buang & Ganti",
 	"Opens the other scene. The unsaved changes are lost.": "Membuka scene lain. Perubahan yang belum disimpan hilang.",
-	"Theme": "Tema"
+	"Theme": "Tema",
+	"Show the Hierarchy": "Tampilkan Hierarchy",
+	"Show Project / Console": "Tampilkan Project / Console",
+	"Show the Inspector": "Tampilkan Inspector",
+	"Wide Viewport": "Viewport Lebar",
+	"Tall Inspector": "Inspector Lebar",
+	"VFX Focus": "Fokus VFX",
+	"Drag the gaps between panels to resize them; double-click one to fold.": "Seret celah antar panel untuk mengubah ukurannya; klik dua kali untuk melipat.",
+	"Drag to resize. Double-click to fold this panel.": "Seret untuk mengubah ukuran. Klik dua kali untuk melipat panel ini.",
+	"Environment": "Lingkungan",
+	"Environment Settings": "Pengaturan Lingkungan",
+	"Skybox, lighting, post processing and fog of the scene": "Skybox, pencahayaan, post processing dan kabut scene",
+	"Untitled": "Tanpa Judul",
+	"objects": "objek",
+	"selected": "dipilih",
+	"Warnings in the Console. Click to open it.": "Peringatan di Console. Klik untuk membukanya.",
+	"Errors in the Console. Click to open it.": "Error di Console. Klik untuk membukanya."
 }

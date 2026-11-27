@@ -4,16 +4,10 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 {
 #ifdef USE_IMGUI
 	ImGuiIO& io = ImGui::GetIO();
-	float screenW = io.DisplaySize.x;
-	float screenH = io.DisplaySize.y;
-	float topY = ImGui::GetFrameHeight() + kTopBarHeight;
-	float rightW = screenW * 0.24f;
-	if (rightW < 300.0f) rightW = 300.0f;
-	float midH = (screenH - topY) * 0.65f;
-
-	ImGui::SetNextWindowPos(ImVec2(screenW - rightW, topY));
-	ImGui::SetNextWindowSize(ImVec2(rightW, midH));
-	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
+	const EditorAreas& areas = editorAreas_;
+	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - areas.right, areas.top));
+	ImGui::SetNextWindowSize(ImVec2(areas.right, areas.middle));
+	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove;
 
 	if (ImGui::Begin(TrId("Inspector"), nullptr, flags)) {
 		if (ImGui::BeginTabBar("InspectorTabs")) {
@@ -23,370 +17,375 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 				if (selectedObjectIndex_ < 0 || selectedObjectIndex_ >= static_cast<int>(gameObjects_.size())) {
 					ImGui::TextDisabled(Tr("No GameObject Selected"));
 					ImGui::Separator();
-					DrawSkyboxSettingsUI();
-					DrawPostProcessSettingsUI();
-					ImGui::EndTabItem();
-					ImGui::EndTabBar();
-					ImGui::End();
-					return;
-				}
+					if (ImGui::Button(TrId("Environment Settings"))) focusEnvironmentTab_ = true;
+					ImGui::SetItemTooltip("%s", Tr("Skybox, lighting, post processing and fog of the scene"));
+				} else {
+					auto& obj = gameObjects_[selectedObjectIndex_];
 
-				auto& obj = gameObjects_[selectedObjectIndex_];
+					// Widgets take ~60% of the width so right-hand labels (e.g. "Geometry Shader Effect") are not clipped
+					const float inspectorLabelW = (std::max)(120.0f, ImGui::GetContentRegionAvail().x * 0.40f);
+					ImGui::PushItemWidth(-inspectorLabelW);
 
-				// Widgets take ~60% of the width so right-hand labels (e.g. "Geometry Shader Effect") are not clipped
-				const float inspectorLabelW = (std::max)(120.0f, ImGui::GetContentRegionAvail().x * 0.40f);
-				ImGui::PushItemWidth(-inspectorLabelW);
-
-				// Header: Active Checkbox + Object Name + Static
-				if (ImGui::Checkbox("##Active", &obj.isActive)) {
-					isSceneDirty_ = true;
-					PushUndoSnapshot();
-				}
-				ImGui::SameLine();
-				char nameBuf[128]{};
-				strncpy_s(nameBuf, obj.name.c_str(), sizeof(nameBuf) - 1);
-				const float staticCheckboxW = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Static").x;
-				ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - staticCheckboxW - ImGui::GetStyle().ItemSpacing.x);
-				if (ImGui::InputText("##ObjName", nameBuf, sizeof(nameBuf))) {
-					obj.name = nameBuf;
-					isSceneDirty_ = true;
-				}
-				if (ImGui::IsItemDeactivatedAfterEdit()) {
-					PushUndoSnapshot();
-				}
-				ImGui::SameLine();
-				if (ImGui::Checkbox(TrId("Static"), &obj.isStatic)) {
-					isSceneDirty_ = true;
-					PushUndoSnapshot();
-				}
-
-				// Tag + collision layer / mask (layer names match ScriptLayer in ScriptAPI.h)
-				{
-					char tagBuf[64]{};
-					strncpy_s(tagBuf, obj.tag.c_str(), sizeof(tagBuf) - 1);
-					if (ImGui::InputText(TrId("Tag"), tagBuf, sizeof(tagBuf))) {
-						obj.tag = tagBuf;
+					// Header: Active Checkbox + Object Name + Static
+					if (ImGui::Checkbox("##Active", &obj.isActive)) {
+						isSceneDirty_ = true;
+						PushUndoSnapshot();
+					}
+					ImGui::SameLine();
+					char nameBuf[128]{};
+					strncpy_s(nameBuf, obj.name.c_str(), sizeof(nameBuf) - 1);
+					const float staticCheckboxW = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Static").x;
+					ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - staticCheckboxW - ImGui::GetStyle().ItemSpacing.x);
+					if (ImGui::InputText("##ObjName", nameBuf, sizeof(nameBuf))) {
+						obj.name = nameBuf;
 						isSceneDirty_ = true;
 					}
 					if (ImGui::IsItemDeactivatedAfterEdit()) {
 						PushUndoSnapshot();
 					}
-					ImGui::SetItemTooltip(Tr("Free-form tag scripts can compare (e.g. \"Enemy\")"));
-
-					const uint32_t layer = obj.layer & 31u;
-					if (ImGui::BeginCombo(TrId("Layer"), GetCollisionLayerName(layer).c_str())) {
-						for (uint32_t i = 0; i < 32; ++i) {
-							if (ImGui::Selectable(GetCollisionLayerName(i).c_str(), i == layer)) {
-								obj.layer = i;
-								isSceneDirty_ = true;
-								PushUndoSnapshot();
-							}
-						}
-						ImGui::EndCombo();
-					}
-					ImGui::SetItemTooltip("%s", Tr("Collision layer of this object's colliders"));
-
-					std::string maskPreview;
-					if (obj.collisionMask == 0xFFFFFFFFu) {
-						maskPreview = "Everything";
-					} else if (obj.collisionMask == 0u) {
-						maskPreview = "Nothing";
-					} else {
-						for (uint32_t i = 0; i < 32; ++i) {
-							if (obj.collisionMask & (1u << i)) {
-								if (!maskPreview.empty()) maskPreview += ", ";
-								maskPreview += GetCollisionLayerName(i);
-							}
-						}
-					}
-					if (ImGui::BeginCombo(TrId("Collides With"), maskPreview.c_str())) {
-						if (ImGui::Selectable(TrId("Everything"))) { obj.collisionMask = 0xFFFFFFFFu; isSceneDirty_ = true; PushUndoSnapshot(); }
-						if (ImGui::Selectable(TrId("Nothing"))) { obj.collisionMask = 0u; isSceneDirty_ = true; PushUndoSnapshot(); }
-						ImGui::Separator();
-						for (uint32_t i = 0; i < 32; ++i) {
-							bool on = (obj.collisionMask & (1u << i)) != 0;
-							if (ImGui::Checkbox(GetCollisionLayerName(i).c_str(), &on)) {
-								obj.collisionMask = on ? (obj.collisionMask | (1u << i)) : (obj.collisionMask & ~(1u << i));
-								isSceneDirty_ = true;
-								PushUndoSnapshot();
-							}
-						}
-						ImGui::EndCombo();
-					}
-					ImGui::SetItemTooltip("%s", Tr("Layers this object collides with. A pair collides only if both masks accept each other's layer."));
-				}
-
-				// 1. TRANSFORM COMPONENT (Always Present)
-				if (ImGui::CollapsingHeader(TrId("Transform"), ImGuiTreeNodeFlags_DefaultOpen)) {
-					DrawVec3Control(TrId("Position"), obj.translation, 0.0f, 85.0f, 1.0f, "translation");
-					ImGui::SetItemTooltip("%s", Tr("World position (X, Y, Z)"));
-
-					constexpr float kRadToDeg = 180.0f / 3.1415926535f;
-					if (DrawVec3Control(TrId("Rotation"), obj.rotation, 0.0f, 85.0f, kRadToDeg, "rotation")) {
-						obj.rotationQuat = Quaternion::FromEuler(obj.rotation);
-					}
-					ImGui::SetItemTooltip("%s", Tr("Euler rotation in degrees (X, Y, Z)"));
-
-					DrawVec3Control(TrId("Scale"), obj.scale, 1.0f, 85.0f, 1.0f, "scale");
-					ImGui::SetItemTooltip("%s", Tr("Local scale vector (X, Y, Z)"));
-
-					// Debug-only readouts stay out of the way unless expanded
-					if (ImGui::TreeNodeEx(TrId("Debug##TransformDebug"), ImGuiTreeNodeFlags_SpanAvailWidth)) {
-						float qVal[4] = { obj.rotationQuat.x, obj.rotationQuat.y, obj.rotationQuat.z, obj.rotationQuat.w };
-						ImGui::InputFloat4("Quaternion", qVal, "%.4f", ImGuiInputTextFlags_ReadOnly);
-						ImGui::SetItemTooltip("%s", Tr("Live unit quaternion (X, Y, Z, W)"));
-
-						if (ImGui::Button(TrId("Test 90-deg Roll Slerp"), ImVec2(-1.0f, 0.0f))) {
-							Quaternion target = Quaternion::FromAxisAngle({ 0, 0, 1 }, 3.14159265f / 2.0f);
-							obj.rotationQuat = Quaternion::Slerp(obj.rotationQuat, target, 0.5f);
-							obj.rotation = obj.rotationQuat.ToEuler();
-							isSceneDirty_ = true;
-							PushUndoSnapshot();
-						}
-						ImGui::SetItemTooltip("%s", Tr("Interpolate orientation using spherical linear interpolation (Slerp)"));
-						ImGui::TreePop();
-					}
-				}
-
-				DrawPrefabLinkInspector(obj);
-				if (!extraSelection_.empty()) {
-					ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), Tr("%d objects selected: the Inspector edits the first, the gizmo moves all."), static_cast<int>(SelectedIds().size()));
-				}
-				// 2..9. Built-in and data components, in registry order (EditorSuite_Components.cpp)
-				DrawComponentInspectors(obj);
-
-				// 10. SCRIPT COMPONENTS
-				EnsureEditModeScriptInstances();
-				for (size_t sIdx = 0; sIdx < obj.scripts.size(); ) {
-					ImGui::PushID(static_cast<int>(sIdx));
-					std::string headerLabel = std::format("{} (Script)##ScriptHeader_{}", obj.scripts[sIdx].className, sIdx);
-					bool open = ImGui::CollapsingHeader(headerLabel.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
-					bool removeScript = false;
-					if (ImGui::BeginPopupContextItem("ScriptCompCtx")) {
-						if (ImGui::MenuItem(TrId("Open Script (.cpp)"))) {
-							std::filesystem::path cppPath = ResolveGameScriptsDir() / "Scripts" / (obj.scripts[sIdx].className + ".cpp");
-							OpenFileInVisualStudio(cppPath);
-						}
-						if (ImGui::MenuItem(TrId("Open Header (.h)"))) {
-							std::filesystem::path hPath = ResolveGameScriptsDir() / "Scripts" / (obj.scripts[sIdx].className + ".h");
-							OpenFileInVisualStudio(hPath);
-						}
-						ImGui::Separator();
-						if (ImGui::MenuItem(TrId("Remove Component"))) {
-							removeScript = true;
-						}
-						ImGui::EndPopup();
-					}
-					if (open) {
-						ImGui::Indent(8.0f);
-						auto& sc = obj.scripts[sIdx];
-						ImGui::Text(Tr("Script Class: %s"), sc.className.c_str());
-						bool isReg = scriptModule_.IsRegistered(sc.className);
-						if (sc.isCompiling || (isBuildingScripts_.load() && !isReg)) {
-							ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), Tr("Status: Compiling..."));
-						} else if (!isReg || sc.isMissingScript) {
-							ImGui::TextColored(ImVec4(1.0f, 0.40f, 0.25f, 1.0f), Tr("Status: Missing Script (Click [ Build Scripts ] or fix class)"));
-						} else if (sceneState_ == EditorSceneState::Play || sceneState_ == EditorSceneState::Pause) {
-							ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.4f, 1.0f), Tr("Status: Active (Running in Play Mode)"));
-						} else {
-							ImGui::TextDisabled(Tr("Status: Ready (GameScripts.dll)"));
-						}
-
-						// [ Open Script ] and [ .h ] buttons on the same line, plus [ Remove ]
-						float availW = ImGui::GetContentRegionAvail().x;
-						float openW = (std::max)(90.0f, availW - 135.0f);
-						if (ImGui::Button(TrId("[ Open Script ]"), ImVec2(openW, 24.0f))) {
-							std::filesystem::path cppPath = ResolveGameScriptsDir() / "Scripts" / (sc.className + ".cpp");
-							OpenFileInVisualStudio(cppPath);
-						}
-						ImGui::SetItemTooltip(Tr("Open %s.cpp in Visual Studio"), sc.className.c_str());
-
-						ImGui::SameLine();
-						if (ImGui::Button(TrId("[ .h ]"), ImVec2(45.0f, 24.0f))) {
-							std::filesystem::path hPath = ResolveGameScriptsDir() / "Scripts" / (sc.className + ".h");
-							OpenFileInVisualStudio(hPath);
-						}
-						ImGui::SetItemTooltip(Tr("Open %s.h in Visual Studio"), sc.className.c_str());
-
-						ImGui::SameLine();
-						if (ImGui::Button(TrId("Remove"), ImVec2(75.0f, 24.0f))) {
-							removeScript = true;
-						}
-						ImGui::SetItemTooltip("%s", Tr("Remove this Script component from GameObject"));
-
-						// Exposed Fields UI (EXPOSE_FIELD reflection)
-						if (sc.instance && isReg) {
-							int fieldCount = scriptModule_.GetFieldCount(sc.instance.get());
-							if (fieldCount > 0) {
-								ImGui::Spacing();
-								ImGui::Separator();
-								ImGui::TextDisabled(Tr("Exposed Fields:"));
-								for (int fIdx = 0; fIdx < fieldCount; ++fIdx) {
-									ScriptFieldInfo info{};
-									if (!scriptModule_.GetFieldInfo(sc.instance.get(), fIdx, info) || !info.dataPtr || !info.name || info.name[0] == '\0') continue;
-
-									ImGui::PushID(fIdx);
-									bool fieldEdited = false;
-									bool fieldCommitted = false;
-
-									switch (info.type) {
-									case ScriptFieldType::Float: {
-										float* ptr = static_cast<float*>(info.dataPtr);
-										if (ImGui::DragFloat(info.name, ptr, 0.05f, 0.0f, 0.0f, "%.3f")) {
-											fieldEdited = true;
-										}
-										if (ImGui::IsItemDeactivatedAfterEdit()) {
-											fieldCommitted = true;
-										}
-										break;
-									}
-									case ScriptFieldType::Int: {
-										int* ptr = static_cast<int*>(info.dataPtr);
-										if (ImGui::DragInt(info.name, ptr, 1.0f)) {
-											fieldEdited = true;
-										}
-										if (ImGui::IsItemDeactivatedAfterEdit()) {
-											fieldCommitted = true;
-										}
-										break;
-									}
-									case ScriptFieldType::Bool: {
-										bool* ptr = static_cast<bool*>(info.dataPtr);
-										if (ImGui::Checkbox(info.name, ptr)) {
-											fieldEdited = true;
-											fieldCommitted = true;
-										}
-										break;
-									}
-									case ScriptFieldType::Vec3: {
-										Vector3* ptr = static_cast<Vector3*>(info.dataPtr);
-										if (DrawVec3Control(info.name, *ptr, 0.0f)) {
-											fieldEdited = true;
-											fieldCommitted = true;
-										}
-										break;
-									}
-									case ScriptFieldType::CharBuffer: {
-										char* ptr = static_cast<char*>(info.dataPtr);
-										if (ImGui::InputText(info.name, ptr, info.sizeInBytes)) {
-											fieldEdited = true;
-										}
-										if (ImGui::IsItemDeactivatedAfterEdit()) {
-											fieldCommitted = true;
-										}
-										break;
-									}
-									}
-
-									if (fieldEdited || fieldCommitted) {
-										CaptureScriptFieldsToSaved(sc);
-										isSceneDirty_ = true;
-									}
-									if (fieldCommitted) {
-										PushUndoSnapshot();
-									}
-									ImGui::PopID();
-								}
-							}
-						}
-
-						ImGui::Unindent(8.0f);
-					}
-					ImGui::PopID();
-
-					if (removeScript) {
-						if (obj.scripts[sIdx].instance) {
-							if (sceneState_ == EditorSceneState::Play || sceneState_ == EditorSceneState::Pause || IsStandaloneMode()) {
-								obj.scripts[sIdx].instance->SetOwner(GetOrUpdateScriptViewById(obj.id), obj.id);
-								obj.scripts[sIdx].instance->SetEngineAPI(&engineApi_);
-								obj.scripts[sIdx].instance->SetHost(this, this);
-								ScriptBase* instance = obj.scripts[sIdx].instance.get();
-								CallScript(instance, obj.id, "OnDestroy", [&] { instance->OnDestroy(); });
-							}
-							obj.scripts[sIdx].instance.reset();
-						}
-						obj.scripts.erase(obj.scripts.begin() + static_cast<std::ptrdiff_t>(sIdx));
-						obj.hasScript = !obj.scripts.empty();
-						obj.scriptClassName = obj.scripts.empty() ? "" : obj.scripts.front().className;
+					ImGui::SameLine();
+					if (ImGui::Checkbox(TrId("Static"), &obj.isStatic)) {
 						isSceneDirty_ = true;
 						PushUndoSnapshot();
-					} else {
-						++sIdx;
 					}
-				}
 
-				// Centered [ Add Component ] Button
-				ImGui::Spacing();
-				ImGui::Separator();
-				float btnWidth = 180.0f;
-				float availWidth = ImGui::GetContentRegionAvail().x;
-				ImGui::SetCursorPosX((availWidth - btnWidth) * 0.5f);
-				if (ImGui::Button(TrId("Add Component"), ImVec2(btnWidth, 28.0f))) {
-					ImGui::OpenPopup("AddComponentPopup");
-				}
+					// Tag + collision layer / mask (layer names match ScriptLayer in ScriptAPI.h)
+					{
+						char tagBuf[64]{};
+						strncpy_s(tagBuf, obj.tag.c_str(), sizeof(tagBuf) - 1);
+						if (ImGui::InputText(TrId("Tag"), tagBuf, sizeof(tagBuf))) {
+							obj.tag = tagBuf;
+							isSceneDirty_ = true;
+						}
+						if (ImGui::IsItemDeactivatedAfterEdit()) {
+							PushUndoSnapshot();
+						}
+						ImGui::SetItemTooltip(Tr("Free-form tag scripts can compare (e.g. \"Enemy\")"));
 
-				if (ImGui::BeginPopup("AddComponentPopup")) {
-					DrawAddComponentMenuItems(obj);
-					ImGui::Separator();
-					if (ImGui::BeginMenu(TrId("Script"))) {
-						const auto& registeredScripts = scriptModule_.GetRegisteredNames();
-						if (registeredScripts.empty()) {
-							ImGui::TextDisabled(Tr("No registered scripts in GameScripts.dll"));
-						} else {
-							for (const auto& scriptName : registeredScripts) {
-								if (ImGui::MenuItem(scriptName.c_str())) {
-									GameObject::ScriptComponent sc(scriptName);
-									sc.instance = ScriptInstancePtr(scriptModule_.CreateScript(scriptName), ScriptInstanceDeleter{ &scriptModule_ });
-									if (sc.instance) {
-										RefreshAllScriptObjectViews();
-										ScriptGameObjectView* view = GetOrUpdateScriptViewById(obj.id);
-										sc.instance->SetOwner(view, obj.id);
-										sc.instance->SetEngineAPI(&engineApi_);
-										sc.instance->SetHost(this, this);
-										CaptureScriptFieldsToSaved(sc);
-									}
-									ScriptBase* instance = sc.instance.get();
-									obj.scripts.push_back(std::move(sc)); // before Initialize: a crash there finds and leaks it
-									if (instance && (sceneState_ == EditorSceneState::Play || sceneState_ == EditorSceneState::Pause || IsStandaloneMode())) {
-										ScriptGameObjectView* view = GetOrUpdateScriptViewById(obj.id);
-										CallScript(instance, obj.id, "Initialize", [&] { instance->Initialize(); });
-										if (view && view->dirtyFromScript) {
-											SyncViewToGameObject(*view, obj);
-										}
-									}
-									obj.hasScript = true;
-									obj.scriptClassName = obj.scripts.front().className;
+						const uint32_t layer = obj.layer & 31u;
+						if (ImGui::BeginCombo(TrId("Layer"), GetCollisionLayerName(layer).c_str())) {
+							for (uint32_t i = 0; i < 32; ++i) {
+								if (ImGui::Selectable(GetCollisionLayerName(i).c_str(), i == layer)) {
+									obj.layer = i;
 									isSceneDirty_ = true;
 									PushUndoSnapshot();
 								}
 							}
+							ImGui::EndCombo();
 						}
+						ImGui::SetItemTooltip("%s", Tr("Collision layer of this object's colliders"));
+
+						std::string maskPreview;
+						if (obj.collisionMask == 0xFFFFFFFFu) {
+							maskPreview = "Everything";
+						} else if (obj.collisionMask == 0u) {
+							maskPreview = "Nothing";
+						} else {
+							for (uint32_t i = 0; i < 32; ++i) {
+								if (obj.collisionMask & (1u << i)) {
+									if (!maskPreview.empty()) maskPreview += ", ";
+									maskPreview += GetCollisionLayerName(i);
+								}
+							}
+						}
+						if (ImGui::BeginCombo(TrId("Collides With"), maskPreview.c_str())) {
+							if (ImGui::Selectable(TrId("Everything"))) { obj.collisionMask = 0xFFFFFFFFu; isSceneDirty_ = true; PushUndoSnapshot(); }
+							if (ImGui::Selectable(TrId("Nothing"))) { obj.collisionMask = 0u; isSceneDirty_ = true; PushUndoSnapshot(); }
+							ImGui::Separator();
+							for (uint32_t i = 0; i < 32; ++i) {
+								bool on = (obj.collisionMask & (1u << i)) != 0;
+								if (ImGui::Checkbox(GetCollisionLayerName(i).c_str(), &on)) {
+									obj.collisionMask = on ? (obj.collisionMask | (1u << i)) : (obj.collisionMask & ~(1u << i));
+									isSceneDirty_ = true;
+									PushUndoSnapshot();
+								}
+							}
+							ImGui::EndCombo();
+						}
+						ImGui::SetItemTooltip("%s", Tr("Layers this object collides with. A pair collides only if both masks accept each other's layer."));
+					}
+
+					// 1. TRANSFORM COMPONENT (Always Present)
+					if (ImGui::CollapsingHeader(TrId("Transform"), ImGuiTreeNodeFlags_DefaultOpen)) {
+						DrawVec3Control(TrId("Position"), obj.translation, 0.0f, 85.0f, 1.0f, "translation");
+						ImGui::SetItemTooltip("%s", Tr("World position (X, Y, Z)"));
+
+						constexpr float kRadToDeg = 180.0f / 3.1415926535f;
+						if (DrawVec3Control(TrId("Rotation"), obj.rotation, 0.0f, 85.0f, kRadToDeg, "rotation")) {
+							obj.rotationQuat = Quaternion::FromEuler(obj.rotation);
+						}
+						ImGui::SetItemTooltip("%s", Tr("Euler rotation in degrees (X, Y, Z)"));
+
+						DrawVec3Control(TrId("Scale"), obj.scale, 1.0f, 85.0f, 1.0f, "scale");
+						ImGui::SetItemTooltip("%s", Tr("Local scale vector (X, Y, Z)"));
+
+						// Debug-only readouts stay out of the way unless expanded
+						if (ImGui::TreeNodeEx(TrId("Debug##TransformDebug"), ImGuiTreeNodeFlags_SpanAvailWidth)) {
+							float qVal[4] = { obj.rotationQuat.x, obj.rotationQuat.y, obj.rotationQuat.z, obj.rotationQuat.w };
+							ImGui::InputFloat4("Quaternion", qVal, "%.4f", ImGuiInputTextFlags_ReadOnly);
+							ImGui::SetItemTooltip("%s", Tr("Live unit quaternion (X, Y, Z, W)"));
+
+							if (ImGui::Button(TrId("Test 90-deg Roll Slerp"), ImVec2(-1.0f, 0.0f))) {
+								Quaternion target = Quaternion::FromAxisAngle({ 0, 0, 1 }, 3.14159265f / 2.0f);
+								obj.rotationQuat = Quaternion::Slerp(obj.rotationQuat, target, 0.5f);
+								obj.rotation = obj.rotationQuat.ToEuler();
+								isSceneDirty_ = true;
+								PushUndoSnapshot();
+							}
+							ImGui::SetItemTooltip("%s", Tr("Interpolate orientation using spherical linear interpolation (Slerp)"));
+							ImGui::TreePop();
+						}
+					}
+
+					DrawPrefabLinkInspector(obj);
+					if (!extraSelection_.empty()) {
+						ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), Tr("%d objects selected: the Inspector edits the first, the gizmo moves all."), static_cast<int>(SelectedIds().size()));
+					}
+					// 2..9. Built-in and data components, in registry order (EditorSuite_Components.cpp)
+					DrawComponentInspectors(obj);
+
+					// 10. SCRIPT COMPONENTS
+					EnsureEditModeScriptInstances();
+					for (size_t sIdx = 0; sIdx < obj.scripts.size(); ) {
+						ImGui::PushID(static_cast<int>(sIdx));
+						std::string headerLabel = std::format("{} (Script)##ScriptHeader_{}", obj.scripts[sIdx].className, sIdx);
+						bool open = ImGui::CollapsingHeader(headerLabel.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+						bool removeScript = false;
+						if (ImGui::BeginPopupContextItem("ScriptCompCtx")) {
+							if (ImGui::MenuItem(TrId("Open Script (.cpp)"))) {
+								std::filesystem::path cppPath = ResolveGameScriptsDir() / "Scripts" / (obj.scripts[sIdx].className + ".cpp");
+								OpenFileInVisualStudio(cppPath);
+							}
+							if (ImGui::MenuItem(TrId("Open Header (.h)"))) {
+								std::filesystem::path hPath = ResolveGameScriptsDir() / "Scripts" / (obj.scripts[sIdx].className + ".h");
+								OpenFileInVisualStudio(hPath);
+							}
+							ImGui::Separator();
+							if (ImGui::MenuItem(TrId("Remove Component"))) {
+								removeScript = true;
+							}
+							ImGui::EndPopup();
+						}
+						if (open) {
+							ImGui::Indent(8.0f);
+							auto& sc = obj.scripts[sIdx];
+							ImGui::Text(Tr("Script Class: %s"), sc.className.c_str());
+							bool isReg = scriptModule_.IsRegistered(sc.className);
+							if (sc.isCompiling || (isBuildingScripts_.load() && !isReg)) {
+								ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), Tr("Status: Compiling..."));
+							} else if (!isReg || sc.isMissingScript) {
+								ImGui::TextColored(ImVec4(1.0f, 0.40f, 0.25f, 1.0f), Tr("Status: Missing Script (Click [ Build Scripts ] or fix class)"));
+							} else if (sceneState_ == EditorSceneState::Play || sceneState_ == EditorSceneState::Pause) {
+								ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.4f, 1.0f), Tr("Status: Active (Running in Play Mode)"));
+							} else {
+								ImGui::TextDisabled(Tr("Status: Ready (GameScripts.dll)"));
+							}
+
+							// [ Open Script ] and [ .h ] buttons on the same line, plus [ Remove ]
+							float availW = ImGui::GetContentRegionAvail().x;
+							float openW = (std::max)(90.0f, availW - 135.0f);
+							if (ImGui::Button(TrId("[ Open Script ]"), ImVec2(openW, 24.0f))) {
+								std::filesystem::path cppPath = ResolveGameScriptsDir() / "Scripts" / (sc.className + ".cpp");
+								OpenFileInVisualStudio(cppPath);
+							}
+							ImGui::SetItemTooltip(Tr("Open %s.cpp in Visual Studio"), sc.className.c_str());
+
+							ImGui::SameLine();
+							if (ImGui::Button(TrId("[ .h ]"), ImVec2(45.0f, 24.0f))) {
+								std::filesystem::path hPath = ResolveGameScriptsDir() / "Scripts" / (sc.className + ".h");
+								OpenFileInVisualStudio(hPath);
+							}
+							ImGui::SetItemTooltip(Tr("Open %s.h in Visual Studio"), sc.className.c_str());
+
+							ImGui::SameLine();
+							if (ImGui::Button(TrId("Remove"), ImVec2(75.0f, 24.0f))) {
+								removeScript = true;
+							}
+							ImGui::SetItemTooltip("%s", Tr("Remove this Script component from GameObject"));
+
+							// Exposed Fields UI (EXPOSE_FIELD reflection)
+							if (sc.instance && isReg) {
+								int fieldCount = scriptModule_.GetFieldCount(sc.instance.get());
+								if (fieldCount > 0) {
+									ImGui::Spacing();
+									ImGui::Separator();
+									ImGui::TextDisabled(Tr("Exposed Fields:"));
+									for (int fIdx = 0; fIdx < fieldCount; ++fIdx) {
+										ScriptFieldInfo info{};
+										if (!scriptModule_.GetFieldInfo(sc.instance.get(), fIdx, info) || !info.dataPtr || !info.name || info.name[0] == '\0') continue;
+
+										ImGui::PushID(fIdx);
+										bool fieldEdited = false;
+										bool fieldCommitted = false;
+
+										switch (info.type) {
+										case ScriptFieldType::Float: {
+											float* ptr = static_cast<float*>(info.dataPtr);
+											if (ImGui::DragFloat(info.name, ptr, 0.05f, 0.0f, 0.0f, "%.3f")) {
+												fieldEdited = true;
+											}
+											if (ImGui::IsItemDeactivatedAfterEdit()) {
+												fieldCommitted = true;
+											}
+											break;
+										}
+										case ScriptFieldType::Int: {
+											int* ptr = static_cast<int*>(info.dataPtr);
+											if (ImGui::DragInt(info.name, ptr, 1.0f)) {
+												fieldEdited = true;
+											}
+											if (ImGui::IsItemDeactivatedAfterEdit()) {
+												fieldCommitted = true;
+											}
+											break;
+										}
+										case ScriptFieldType::Bool: {
+											bool* ptr = static_cast<bool*>(info.dataPtr);
+											if (ImGui::Checkbox(info.name, ptr)) {
+												fieldEdited = true;
+												fieldCommitted = true;
+											}
+											break;
+										}
+										case ScriptFieldType::Vec3: {
+											Vector3* ptr = static_cast<Vector3*>(info.dataPtr);
+											if (DrawVec3Control(info.name, *ptr, 0.0f)) {
+												fieldEdited = true;
+												fieldCommitted = true;
+											}
+											break;
+										}
+										case ScriptFieldType::CharBuffer: {
+											char* ptr = static_cast<char*>(info.dataPtr);
+											if (ImGui::InputText(info.name, ptr, info.sizeInBytes)) {
+												fieldEdited = true;
+											}
+											if (ImGui::IsItemDeactivatedAfterEdit()) {
+												fieldCommitted = true;
+											}
+											break;
+										}
+										}
+
+										if (fieldEdited || fieldCommitted) {
+											CaptureScriptFieldsToSaved(sc);
+											isSceneDirty_ = true;
+										}
+										if (fieldCommitted) {
+											PushUndoSnapshot();
+										}
+										ImGui::PopID();
+									}
+								}
+							}
+
+							ImGui::Unindent(8.0f);
+						}
+						ImGui::PopID();
+
+						if (removeScript) {
+							if (obj.scripts[sIdx].instance) {
+								if (sceneState_ == EditorSceneState::Play || sceneState_ == EditorSceneState::Pause || IsStandaloneMode()) {
+									obj.scripts[sIdx].instance->SetOwner(GetOrUpdateScriptViewById(obj.id), obj.id);
+									obj.scripts[sIdx].instance->SetEngineAPI(&engineApi_);
+									obj.scripts[sIdx].instance->SetHost(this, this);
+									ScriptBase* instance = obj.scripts[sIdx].instance.get();
+									CallScript(instance, obj.id, "OnDestroy", [&] { instance->OnDestroy(); });
+								}
+								obj.scripts[sIdx].instance.reset();
+							}
+							obj.scripts.erase(obj.scripts.begin() + static_cast<std::ptrdiff_t>(sIdx));
+							obj.hasScript = !obj.scripts.empty();
+							obj.scriptClassName = obj.scripts.empty() ? "" : obj.scripts.front().className;
+							isSceneDirty_ = true;
+							PushUndoSnapshot();
+						} else {
+							++sIdx;
+						}
+					}
+
+					// Centered [ Add Component ] Button
+					ImGui::Spacing();
+					ImGui::Separator();
+					float btnWidth = 180.0f;
+					float availWidth = ImGui::GetContentRegionAvail().x;
+					ImGui::SetCursorPosX((availWidth - btnWidth) * 0.5f);
+					if (ImGui::Button(TrId("Add Component"), ImVec2(btnWidth, 28.0f))) {
+						ImGui::OpenPopup("AddComponentPopup");
+					}
+
+					if (ImGui::BeginPopup("AddComponentPopup")) {
+						DrawAddComponentMenuItems(obj);
 						ImGui::Separator();
-						if (ImGui::MenuItem(TrId("New Script..."))) {
-							scriptGenTargetObjectIndex_ = selectedObjectIndex_;
-							scriptGenErrorMsg_.clear();
-							showScriptGenModal_ = true;
+						if (ImGui::BeginMenu(TrId("Script"))) {
+							const auto& registeredScripts = scriptModule_.GetRegisteredNames();
+							if (registeredScripts.empty()) {
+								ImGui::TextDisabled(Tr("No registered scripts in GameScripts.dll"));
+							} else {
+								for (const auto& scriptName : registeredScripts) {
+									if (ImGui::MenuItem(scriptName.c_str())) {
+										GameObject::ScriptComponent sc(scriptName);
+										sc.instance = ScriptInstancePtr(scriptModule_.CreateScript(scriptName), ScriptInstanceDeleter{ &scriptModule_ });
+										if (sc.instance) {
+											RefreshAllScriptObjectViews();
+											ScriptGameObjectView* view = GetOrUpdateScriptViewById(obj.id);
+											sc.instance->SetOwner(view, obj.id);
+											sc.instance->SetEngineAPI(&engineApi_);
+											sc.instance->SetHost(this, this);
+											CaptureScriptFieldsToSaved(sc);
+										}
+										ScriptBase* instance = sc.instance.get();
+										obj.scripts.push_back(std::move(sc)); // before Initialize: a crash there finds and leaks it
+										if (instance && (sceneState_ == EditorSceneState::Play || sceneState_ == EditorSceneState::Pause || IsStandaloneMode())) {
+											ScriptGameObjectView* view = GetOrUpdateScriptViewById(obj.id);
+											CallScript(instance, obj.id, "Initialize", [&] { instance->Initialize(); });
+											if (view && view->dirtyFromScript) {
+												SyncViewToGameObject(*view, obj);
+											}
+										}
+										obj.hasScript = true;
+										obj.scriptClassName = obj.scripts.front().className;
+										isSceneDirty_ = true;
+										PushUndoSnapshot();
+									}
+								}
+							}
+							ImGui::Separator();
+							if (ImGui::MenuItem(TrId("New Script..."))) {
+								scriptGenTargetObjectIndex_ = selectedObjectIndex_;
+								scriptGenErrorMsg_.clear();
+								showScriptGenModal_ = true;
+							}
+							ImGui::EndMenu();
 						}
-						ImGui::EndMenu();
+						ImGui::EndPopup();
 					}
-					ImGui::EndPopup();
-				}
 
-				// Apply a "Remove Component" request now that nothing else reads this object's component data
-				if (pendingComponentRemoval_ >= 0) {
-					if (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) {
-						RemoveComponent(gameObjects_[selectedObjectIndex_], static_cast<ComponentKind>(pendingComponentRemoval_));
+					// Apply a "Remove Component" request now that nothing else reads this object's component data
+					if (pendingComponentRemoval_ >= 0) {
+						if (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) {
+							RemoveComponent(gameObjects_[selectedObjectIndex_], static_cast<ComponentKind>(pendingComponentRemoval_));
+						}
+						pendingComponentRemoval_ = -1;
 					}
-					pendingComponentRemoval_ = -1;
-				}
-				if (!pendingDataComponentRemoval_.empty()) {
-					if (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) {
-						RemoveComponentByName(gameObjects_[selectedObjectIndex_], pendingDataComponentRemoval_);
+					if (!pendingDataComponentRemoval_.empty()) {
+						if (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) {
+							RemoveComponentByName(gameObjects_[selectedObjectIndex_], pendingDataComponentRemoval_);
+						}
+						pendingDataComponentRemoval_.clear();
 					}
-					pendingDataComponentRemoval_.clear();
-				}
 
-				ImGui::PopItemWidth();
+					ImGui::PopItemWidth();
+				}
+				ImGui::EndTabItem();
+			}
+
+			// ENVIRONMENT TAB: the scene's look, one click away whatever is selected
+			if (ImGui::BeginTabItem(TrId("Environment"), nullptr, focusEnvironmentTab_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
+				focusEnvironmentTab_ = false;
+				rightPanelTab_ = 2;
+				DrawSkyboxSettingsUI();
+				DrawPostProcessSettingsUI();
 				ImGui::EndTabItem();
 			}
 

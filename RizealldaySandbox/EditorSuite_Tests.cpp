@@ -146,6 +146,9 @@ struct EditorSuiteTestAccess {
 		s.gameCamera_->Update();
 	}
 	static Camera& GameCamera(EditorSuite& s) { return *s.gameCamera_; }
+	static Camera& EditorCamera(EditorSuite& s) { return s.editorCamera_; }
+	static float ViewAspect(float w, float h, float fallback) { return EditorSuite::ViewAspect(w, h, fallback); }
+	static void RecordGameViewRect(EditorSuite& s, float x, float y, float w, float h) { s.RecordGameViewRect(x, y, w, h); }
 	static void AimAudioListener(EditorSuite& s, const Vector3& position, float yaw)
 	{
 		s.gameCamera_->translation = position;
@@ -196,6 +199,8 @@ struct EditorSuiteTestAccess {
 	static bool& SceneViewShown(EditorSuite& s) { return s.sceneViewShown_; }
 	static bool& GameViewShown(EditorSuite& s) { return s.gameViewShown_; }
 	static bool SceneViewRendered(const EditorSuite& s) { return s.sceneViewRenderedThisFrame_; }
+	static float& SceneViewAspect(EditorSuite& s) { return s.sceneViewAspect_; }
+	static float* GameViewRect(EditorSuite& s) { return s.gameViewRect_; }
 	static const std::string& EditorTheme(const EditorSuite& s) { return s.editorTheme_; }
 	static void ApplyTheme(EditorSuite& s, const std::string& name) { s.ApplyEditorTheme(name); }
 	static void SyncScripts(EditorSuite& s) { s.SyncScriptModuleWithProject(); }
@@ -2727,6 +2732,31 @@ TEST_CASE(Physics, BoxColliderFitsScaledModel)
 	CHECK_NEAR(cube.boxSize.x, 1.0f, 1e-6f);
 }
 
+TEST_CASE(Render, CamerasTakeTheShapeOfTheBoxTheirViewIsShownIn)
+{
+	CHECK_NEAR(A::ViewAspect(800.0f, 900.0f, 1.0f), 800.0f / 900.0f, 1e-6f); // half of a Dual Split
+	CHECK_NEAR(A::ViewAspect(0.0f, 900.0f, 1.5f), 1.5f, 1e-6f);             // hidden: keep the last one
+	CHECK_NEAR(A::ViewAspect(800.0f, 0.5f, 1.5f), 1.5f, 1e-6f);
+
+	// The Game view drawn in a tall box: the game camera renders that shape (a cube stays square on screen)
+	const float savedGame = A::GameCamera(s).aspectRatio;
+	const float savedRect[4] = { A::GameViewRect(s)[0], A::GameViewRect(s)[1], A::GameViewRect(s)[2], A::GameViewRect(s)[3] };
+	A::RecordGameViewRect(s, 10.0f, 20.0f, 600.0f, 800.0f);
+	A::SceneViewAspect(s) = 2.0f;
+	RizeEngine::EndFrame();
+	RizeEngine::BeginFrame();
+	s.RenderViewports(A::Dx(s)->GetCommandList());
+	CHECK_NEAR(A::GameCamera(s).aspectRatio, 0.75f, 1e-5f);
+	CHECK_NEAR(A::EditorCamera(s).aspectRatio, 2.0f, 1e-5f);
+	RizeEngine::EndFrame();
+	A::Dx(s)->SignalAndWaitFence();
+	RizeEngine::BeginFrame();
+	A::RecordGameViewRect(s, savedRect[0], savedRect[1], savedRect[2], savedRect[3]);
+	A::SceneViewAspect(s) = 16.0f / 9.0f;
+	A::GameCamera(s).aspectRatio = savedGame;
+	A::EditorCamera(s).aspectRatio = 16.0f / 9.0f;
+}
+
 TEST_CASE(Render, AHiddenSceneViewIsSkippedAndAnimationsStillRun)
 {
 	GameObject& hero = s.CreateGameObject("Hidden View Hero", GameObjectType::Cube);
@@ -4717,6 +4747,62 @@ TEST_CASE(UI, HierarchyAndProjectIconsMatchWhatTheyShow)
 	CHECK(std::string(EditorSuite::AssetIcon("Fire.vfxmat.json")) == ICON_MD_PALETTE);
 	CHECK(std::string(EditorSuite::AssetIcon("Waves.hlsl")) == ICON_MD_CODE);
 	CHECK(std::string(EditorSuite::AssetIcon("notes.txt")) == ICON_MD_INSERT_DRIVE_FILE);
+}
+
+TEST_CASE(UI, EditorLayoutResizesFoldsAndKeepsTheViewport)
+{
+	// Default on a 1920x1080 screen: three columns, the bottom panel, the status bar at the very bottom
+	const float top = 60.0f;
+	EditorAreas a = SolveEditorLayout(kEditorLayoutDefault, 1920.0f, 1080.0f, top);
+	CHECK(a.leftShown && a.rightShown && a.bottomShown);
+	CHECK_NEAR(a.left + a.center + a.right, 1920.0f, 0.01f);
+	CHECK_NEAR(a.top + a.middle + a.bottom, a.statusTop, 0.01f);
+	CHECK_NEAR(a.statusTop, 1080.0f - kEditorStatusBarHeight, 0.01f);
+	CHECK_NEAR(a.left, kEditorLayoutDefault.left, 0.01f);
+
+	// A small window: the sides fold by themselves before the viewport gets too narrow, and come back on a big one
+	a = SolveEditorLayout(kEditorLayoutDefault, 800.0f, 600.0f, top);
+	CHECK(a.center >= kStudioMinGraph - 0.01f);
+	CHECK(!a.leftShown); // the Hierarchy goes first
+	CHECK(SolveEditorLayout(kEditorLayoutDefault, 1920.0f, 1080.0f, top).leftShown);
+	a = SolveEditorLayout(kEditorLayoutDefault, 1920.0f, 400.0f, top);
+	CHECK(!a.bottomShown);
+	CHECK(a.middle >= kStudioMinViewer - 0.01f);
+
+	// Dragging: never below the minimum and never squeezing the viewport
+	StudioLayout l = DragDivider(kEditorLayoutDefault, StudioDivider::Left, 5000.0f, 1920.0f);
+	a = SolveEditorLayout(l, 1920.0f, 1080.0f, top);
+	CHECK(a.leftShown && a.center >= kStudioMinGraph - 0.01f);
+	l = DragDivider(kEditorLayoutDefault, StudioDivider::Right, 5000.0f, 1920.0f); // to the right = a narrower Inspector
+	CHECK_NEAR(l.right, kStudioMinSide, 0.01f);
+	l = DragBottomDivider(kEditorLayoutDefault, -5000.0f, 1080.0f - top - kEditorStatusBarHeight); // up = a taller bottom panel
+	CHECK(SolveEditorLayout(l, 1920.0f, 1080.0f, top).middle >= kStudioMinViewer - 0.01f);
+
+	// Folding keeps the size for when it comes back; every preset leaves a usable viewport on a laptop screen
+	l = kEditorLayoutDefault;
+	l.rightFolded = true;
+	a = SolveEditorLayout(l, 1920.0f, 1080.0f, top);
+	CHECK(!a.rightShown);
+	CHECK_NEAR(a.right, kStudioFoldedStrip, 0.01f);
+	CHECK_NEAR(l.right, kEditorLayoutDefault.right, 0.01f);
+	for (const EditorLayoutPreset& preset : kEditorLayoutPresets) {
+		a = SolveEditorLayout(preset.layout, 1366.0f, 768.0f, top);
+		CHECK_MSG(a.center >= kStudioMinGraph - 0.01f && a.middle >= kStudioMinViewer - 0.01f, preset.name);
+	}
+
+	// Remembered under its own keys: the Effect Studio's layout is a different one
+	const std::filesystem::path settings = A::TempRoot() / "layout_settings.json";
+	std::error_code ec;
+	std::filesystem::remove(settings, ec);
+	Localization::SetSettingsFileOverride(settings);
+	StudioLayout mine = kEditorLayoutPresets[2].layout;
+	mine.bottomFolded = true;
+	SaveStudioLayout(mine, "editor");
+	const StudioLayout back = LoadStudioLayout("editor", kEditorLayoutDefault);
+	CHECK_NEAR(back.right, mine.right, 1e-4f);
+	CHECK(back.bottomFolded);
+	CHECK_NEAR(LoadStudioLayout().left, StudioLayout{}.left, 1e-6f); // "studio" keys untouched
+	Localization::SetSettingsFileOverride({});
 }
 
 TEST_CASE(UI, EditorFontHasIcons)
@@ -16930,6 +17016,8 @@ int EditorSuite::RunSelfTests(const std::string& filter)
 		ctx.name = test.name;
 		try {
 			EditorSuiteTestAccess::PrepareForTest(*this);
+			// Every test sees 16:9 views (the reference images), whatever shape the editor's panels had
+			sceneViewAspect_ = gameViewAspect_ = 16.0f / 9.0f;
 			test.fn(*this, ctx);
 		} catch (const std::exception& e) {
 			ctx.Fail(__FILE__, __LINE__, std::string("unhandled exception: ") + e.what());
