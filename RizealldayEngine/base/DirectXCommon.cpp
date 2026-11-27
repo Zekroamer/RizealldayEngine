@@ -1,4 +1,5 @@
 ﻿#include "base/DirectXCommon.h"
+#include "base/EditorIcons.h"
 #include "base/Log.h"
 #include "base/Profiler.h"
 #include "base/ConvertString.h"
@@ -121,9 +122,13 @@ void DirectXCommon::Initialize(HWND hwnd, uint32_t width, uint32_t height)
 	// UI font: Segoe UI ships with Windows; fall back to ImGui's built-in font if it is missing.
 	// Must happen before the first NewFrame() because the font atlas is locked during a frame.
 	const char* uiFontPath = "C:/Windows/Fonts/segoeui.ttf";
+	// The icon font's codepoints (Unicode Private Use Area) come from the icon font only, never from the text fonts
+	static const ImWchar kIconRange[] = { ICON_MIN_MD, ICON_MAX_MD, 0 };
 	ImFont* uiFont = nullptr;
 	if (GetFileAttributesA(uiFontPath) != INVALID_FILE_ATTRIBUTES) {
-		uiFont = io.Fonts->AddFontFromFileTTF(uiFontPath, 16.0f);
+		ImFontConfig text;
+		text.GlyphExcludeRanges = kIconRange;
+		uiFont = io.Fonts->AddFontFromFileTTF(uiFontPath, 16.0f, &text);
 	}
 	if (!uiFont) uiFont = io.Fonts->AddFontDefault();
 	io.FontDefault = uiFont;
@@ -134,6 +139,7 @@ void DirectXCommon::Initialize(HWND hwnd, uint32_t width, uint32_t height)
 		if (GetFileAttributesA(jpFontPath) == INVALID_FILE_ATTRIBUTES) continue;
 		ImFontConfig merge;
 		merge.MergeMode = true;
+		merge.GlyphExcludeRanges = kIconRange;
 		if (io.Fonts->AddFontFromFileTTF(jpFontPath, 16.0f, &merge)) {
 			japaneseFont = true;
 			break;
@@ -141,6 +147,16 @@ void DirectXCommon::Initialize(HWND hwnd, uint32_t width, uint32_t height)
 	}
 	if (!japaneseFont) {
 		Log::GetInstance()->logOutput("[ImGui] No Japanese font found (Yu Gothic / Meiryo / MS Gothic); Japanese text shows as '?'.\n");
+	}
+	// Editor icons (Material Icons, EditorIcons.h): ICON_MD_* strings draw inline with text
+	{
+		ImFontConfig icons;
+		icons.MergeMode = true;
+		icons.GlyphMinAdvanceX = 16.0f; // icons line up in lists
+		icons.GlyphOffset.y = 3.0f;     // the icons sit on the baseline; this centres them on the text
+		if (GetFileAttributesA(ICON_MD_FONT_FILE) == INVALID_FILE_ATTRIBUTES || !io.Fonts->AddFontFromFileTTF(ICON_MD_FONT_FILE, 16.0f, &icons)) {
+			Log::GetInstance()->logOutput("[ImGui] " ICON_MD_FONT_FILE " not found: editor icons show as '?'.\n");
+		}
 	}
 	io.Fonts->Build();
 

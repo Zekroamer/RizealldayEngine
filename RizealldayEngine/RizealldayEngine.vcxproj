@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -186,6 +186,7 @@
   <ItemGroup>
     <ClInclude Include="base\RizeEngine.h" />
     <ClInclude Include="base\DirectXCommon.h" />
+    <ClInclude Include="base\EditorIcons.h" />
     <ClInclude Include="base\Profiler.h" />
     <ClInclude Include="base\WinApp.h" />
     <ClInclude Include="base\DXCManager.h" />

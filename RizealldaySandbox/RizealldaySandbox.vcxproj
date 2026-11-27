@@ -298,6 +298,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClInclude Include="StudioLayout.h" />
     <ClInclude Include="StudioGraphs.h" />
     <ClInclude Include="EffectTree.h" />
+    <ClInclude Include="EditorTheme.h" />
     <ClInclude Include="EffectLayerList.h" />
     <ClInclude Include="EffectParamTabs.h" />
     <ClInclude Include="Timeline.h" />

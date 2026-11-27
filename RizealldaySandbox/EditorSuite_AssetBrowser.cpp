@@ -417,7 +417,7 @@ void EditorSuite::DrawProjectAndConsolePanel()
 						// Render directories first (double-click to enter subfolder)
 						for (const auto& entry : dirs) {
 							std::string filename = entry.path().filename().string();
-							ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.3f, 1.0f), Tr("[DIR]"));
+							ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.3f, 1.0f), "%s", ICON_MD_FOLDER);
 							ImGui::SameLine();
 							bool isSel = (selectedAssetPath_ == entry.path());
 							if (ImGui::Selectable(filename.c_str(), isSel, ImGuiSelectableFlags_AllowDoubleClick)) {
@@ -439,38 +439,29 @@ void EditorSuite::DrawProjectAndConsolePanel()
 							std::string ext = entry.path().extension().string();
 							std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
-							std::string badge = "[FILE]";
+							std::string badge = AssetIcon(filename);
 							ImVec4 badgeCol = ImVec4(0.7f, 0.7f, 0.7f, 1.0f);
 
 							if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".dds") {
-								badge = "[TEX]";
 								badgeCol = ImVec4(0.9f, 0.4f, 0.6f, 1.0f);
 							} else if (ext == ".obj" || ext == ".fbx" || ext == ".gltf" || ext == ".glb") {
-								badge = "[3D]";
 								badgeCol = ImVec4(0.3f, 0.8f, 0.9f, 1.0f);
 							} else if (const GraphDomainInfo* graphDomain = GraphDomainForFile(filename)) {
-								badge = graphDomain->projectTag;
+								badge += std::string(" ") + graphDomain->projectTag; // [MAT] / [PFX] / [MSH] stay readable
 								badgeCol = ImVec4(1.0f, 0.7f, 0.3f, 1.0f);
 							} else if (filename.ends_with(".prefab.json")) {
-								badge = "[PREFAB]";
 								badgeCol = ImVec4(0.4f, 0.65f, 1.0f, 1.0f);
 							} else if (filename.find(".scene.json") != std::string::npos || ext == ".json") {
-								badge = "[SCENE]";
 								badgeCol = ImVec4(0.9f, 0.5f, 0.2f, 1.0f);
 							} else if (ext == ".csv") {
-								badge = "[MAP]";
 								badgeCol = ImVec4(0.2f, 0.8f, 0.3f, 1.0f);
 							} else if (ext == ".hlsl" || ext == ".hlsli") {
-								badge = "[HLSL]";
 								badgeCol = ImVec4(0.7f, 0.5f, 0.95f, 1.0f);
 							} else if (ext == ".wav" || ext == ".mp3" || ext == ".ogg" || ext == ".m4a" || ext == ".wma") {
-								badge = "[AUDIO]";
 								badgeCol = ImVec4(0.4f, 0.9f, 0.7f, 1.0f);
 							} else if (ext == ".cpp") {
-								badge = "[CPP]";
 								badgeCol = ImVec4(0.35f, 0.75f, 1.0f, 1.0f);
 							} else if (ext == ".h" || ext == ".hpp") {
-								badge = "[H]";
 								badgeCol = ImVec4(0.65f, 0.55f, 1.0f, 1.0f);
 							}
 

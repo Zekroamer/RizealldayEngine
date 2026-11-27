@@ -171,6 +171,27 @@ bool EditorSettingBool(const char* key, bool fallback)
 	return (it != j->end() && it->is_boolean()) ? it->get<bool>() : fallback;
 }
 
+std::string EditorSettingString(const char* key, const std::string& fallback)
+{
+	const fs::path file = SettingsFilePath();
+	if (file.empty() || !key) return fallback;
+	const auto j = ReadJson(file);
+	if (!j) return fallback;
+	const auto it = j->find(key);
+	return (it != j->end() && it->is_string()) ? it->get<std::string>() : fallback;
+}
+
+void SetEditorSettingString(const char* key, const std::string& value)
+{
+	const fs::path file = SettingsFilePath();
+	if (file.empty() || !key) return;
+	nlohmann::json j = ReadJson(file).value_or(nlohmann::json::object()); // keep the other settings
+	j[key] = value;
+	std::error_code ec;
+	fs::create_directories(file.parent_path(), ec);
+	EditorSuiteDetail::WriteFileAtomic(file, j.dump(1, '\t') + '\n');
+}
+
 void SetEditorSettingBool(const char* key, bool value)
 {
 	const fs::path file = SettingsFilePath();

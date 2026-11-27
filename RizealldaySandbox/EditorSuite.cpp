@@ -510,7 +510,7 @@ void EditorSuite::Initialize(
 	}
 
 #ifdef USE_IMGUI
-	ApplyUnity6DarkTheme();
+	ApplyEditorTheme(Localization::EditorSettingString("theme", kEditorThemes[0].name));
 
 	// Optional: `--run-tests [filter]` runs the headless self-tests, then quits with the result as exit code
 	{

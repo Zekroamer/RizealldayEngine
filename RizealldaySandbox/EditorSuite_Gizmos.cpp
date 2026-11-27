@@ -173,7 +173,7 @@ void EditorSuite::DrawFloatingToolStrip(const ImVec2& vpPos, const ImVec2& vpSiz
 
 	drawList->AddRectFilled(stripPos, ImVec2(stripPos.x + btnW * 6.0f + 20.0f, stripPos.y + btnH + 8.0f), IM_COL32(28, 28, 30, 220), 4.0f);
 
-	const char* toolLabels[] = { "Q", "W", "E", "R", "T", "C" };
+	const char* toolLabels[] = { ICON_MD_PAN_TOOL, ICON_MD_OPEN_WITH, ICON_MD_ROTATE_RIGHT, ICON_MD_OPEN_IN_FULL, ICON_MD_CROP_SQUARE, ICON_MD_BORDER_OUTER };
 	const char* toolTips[] = {
 		"Hand / Pan Tool (Q)",
 		"Move / Translate Gizmo (W)",

@@ -88,8 +88,53 @@ void EditorSuite::DrawEditorUI(float deltaTime)
 #endif
 }
 
-void EditorSuite::ApplyUnity6DarkTheme()
+const char* EditorSuite::HierarchyIcon(const GameObject& obj)
 {
+	switch (obj.type) {
+	case GameObjectType::Camera: return ICON_MD_VIDEOCAM;
+	case GameObjectType::DirectionalLight: return ICON_MD_WB_SUNNY;
+	case GameObjectType::PointLight: return ICON_MD_LIGHTBULB;
+	case GameObjectType::SpotLight: return ICON_MD_HIGHLIGHT;
+	case GameObjectType::ParticleSystem: return ICON_MD_AUTO_AWESOME;
+	case GameObjectType::MapchipGrid: return ICON_MD_GRID_ON;
+	case GameObjectType::Sprite: return ICON_MD_IMAGE;
+	case GameObjectType::AudioSource: return ICON_MD_VOLUME_UP;
+	case GameObjectType::Canvas: return ICON_MD_DASHBOARD;
+	default: break;
+	}
+	// What an Empty or a mesh object mainly is, by what it carries
+	if (obj.components.Has(kEffectTimingComponent) || obj.components.Has(kGpuParticlesComponent)) return ICON_MD_AUTO_AWESOME;
+	if (obj.components.Has(kTerrainComponent)) return ICON_MD_TERRAIN;
+	if (obj.hasCamera) return ICON_MD_VIDEOCAM;
+	if (obj.hasLight) return ICON_MD_LIGHTBULB;
+	if (obj.hasMesh) return ICON_MD_VIEW_IN_AR;
+	if (obj.hasAudioSource) return ICON_MD_VOLUME_UP;
+	return ICON_MD_CROP_FREE; // an empty frame: a group or a pivot
+}
+
+const char* EditorSuite::AssetIcon(const std::string& filename)
+{
+	std::string lower = filename;
+	for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+	const auto ends = [&](const char* suffix) { return lower.ends_with(suffix); };
+	if (ends(".png") || ends(".jpg") || ends(".jpeg") || ends(".dds")) return ICON_MD_IMAGE;
+	if (ends(".obj") || ends(".fbx") || ends(".gltf") || ends(".glb")) return ICON_MD_VIEW_IN_AR;
+	if (GraphDomainForFile(filename)) return ICON_MD_PALETTE;
+	if (ends(".prefab.json")) return ICON_MD_WIDGETS;
+	if (ends(".scene.json")) return ICON_MD_LANDSCAPE;
+	if (ends(".animator.json")) return ICON_MD_DIRECTIONS_RUN;
+	if (ends(".timeline.json")) return ICON_MD_TIMELINE;
+	if (ends(".csv") || ends(".tileset.json")) return ICON_MD_GRID_ON;
+	if (ends(".hlsl") || ends(".hlsli")) return ICON_MD_CODE;
+	if (ends(".wav") || ends(".mp3") || ends(".ogg") || ends(".m4a") || ends(".wma")) return ICON_MD_AUDIOTRACK;
+	if (ends(".cpp") || ends(".h") || ends(".hpp")) return ICON_MD_DESCRIPTION;
+	return ICON_MD_INSERT_DRIVE_FILE;
+}
+
+void EditorSuite::ApplyEditorTheme(const std::string& name)
+{
+	const EditorThemePalette& theme = FindEditorTheme(name.c_str());
+	editorTheme_ = theme.name;
 #ifdef USE_IMGUI
 	// The UI font is loaded in DirectXCommon::Initialize: the font atlas is locked during a frame,
 	// and EditorSuite is created mid-frame by SceneManager.
@@ -115,22 +160,22 @@ void EditorSuite::ApplyUnity6DarkTheme()
 	style.WindowTitleAlign = ImVec2(0.0f, 0.5f);
 	style.SeparatorTextBorderSize = 1.0f;
 
-	// Neutral dark greys with a single blue accent
-	const ImVec4 bgDark     = ImVec4(0.098f, 0.098f, 0.106f, 1.0f); // #19191B
-	const ImVec4 bgPanel    = ImVec4(0.137f, 0.137f, 0.145f, 1.0f); // #232325
-	const ImVec4 bgRaised   = ImVec4(0.180f, 0.180f, 0.192f, 1.0f); // #2E2E31
-	const ImVec4 bgHover    = ImVec4(0.235f, 0.235f, 0.251f, 1.0f); // #3C3C40
-	const ImVec4 bgActive   = ImVec4(0.290f, 0.290f, 0.310f, 1.0f);
-	const ImVec4 accent     = ImVec4(0.231f, 0.510f, 0.965f, 1.0f); // #3B82F6
-	const ImVec4 accentSoft = ImVec4(0.231f, 0.510f, 0.965f, 0.35f);
-	const ImVec4 border     = ImVec4(0.067f, 0.067f, 0.075f, 1.0f);
+	const auto c = [](const ThemeColor& t, float alpha = -1.0f) { return ImVec4(t.r, t.g, t.b, alpha < 0.0f ? t.a : alpha); };
+	const ImVec4 bgDark     = c(theme.bgDark);
+	const ImVec4 bgPanel    = c(theme.bgPanel);
+	const ImVec4 bgRaised   = c(theme.bgRaised);
+	const ImVec4 bgHover    = c(theme.bgHover);
+	const ImVec4 bgActive   = c(theme.bgActive);
+	const ImVec4 accent     = c(theme.accent);
+	const ImVec4 accentSoft = c(theme.accent, 0.35f);
+	const ImVec4 border     = c(theme.border);
 
 	ImVec4* colors = style.Colors;
-	colors[ImGuiCol_Text]                 = ImVec4(0.902f, 0.902f, 0.918f, 1.0f);
-	colors[ImGuiCol_TextDisabled]         = ImVec4(0.502f, 0.502f, 0.533f, 1.0f);
+	colors[ImGuiCol_Text]                 = c(theme.text);
+	colors[ImGuiCol_TextDisabled]         = c(theme.textDisabled);
 	colors[ImGuiCol_WindowBg]             = bgPanel;
 	colors[ImGuiCol_ChildBg]              = bgDark;
-	colors[ImGuiCol_PopupBg]              = ImVec4(0.118f, 0.118f, 0.126f, 0.98f);
+	colors[ImGuiCol_PopupBg]              = c(theme.popup);
 	colors[ImGuiCol_Border]               = border;
 	colors[ImGuiCol_BorderShadow]         = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
 	colors[ImGuiCol_FrameBg]              = bgDark;
@@ -285,6 +330,16 @@ void EditorSuite::DrawMainMenuBar()
 			if (ImGui::MenuItem(TrId("Input Actions..."), nullptr, showInputActionsWindow_)) showInputActionsWindow_ = !showInputActionsWindow_;
 			if (ImGui::MenuItem(TrId("Auto Save"), nullptr, &autoSaveEnabled_)) Localization::SetEditorSettingBool("autoSave", autoSaveEnabled_);
 			ImGui::SetItemTooltip("%s", Tr("Every 2 minutes, a copy of a scene with unsaved changes goes to Library/AutoSave."));
+			if (ImGui::BeginMenu(TrId("Theme"))) {
+				for (const EditorThemePalette& theme : kEditorThemes) {
+					const bool current = editorTheme_ == theme.name;
+					if (ImGui::MenuItem(theme.name, nullptr, current) && !current) {
+						ApplyEditorTheme(theme.name);
+						if (!isRunningTests_) Localization::SetEditorSettingString("theme", editorTheme_);
+					}
+				}
+				ImGui::EndMenu();
+			}
 			if (ImGui::BeginMenu(TrId("Language"))) {
 				// Language names come from the files ("_language"), so each one is shown in its own script
 				for (const Localization::LanguageInfo& lang : Localization::AvailableLanguages()) {
@@ -380,15 +435,22 @@ void EditorSuite::DrawTopPlayBar()
 		const bool isPause = (sceneState_ == EditorSceneState::Pause);
 		const bool inPlaySession = (isPlay || isPause);
 		// Wide enough for the longest label in the current language (stable while toggling Play / Pause)
-		const float playW = (std::max)({ 76.0f, buttonWidth(TrId("Play")), buttonWidth(TrId("Playing")) });
-		const float smallW = (std::max)({ 64.0f, buttonWidth(TrId("Pause")), buttonWidth(TrId("Resume")),
-			buttonWidth(TrId("Step")), buttonWidth(TrId("Stop")) });
+		const auto withIcon = [](const char* icon, const char* label) { return std::string(icon) + ' ' + label; };
+		const std::string playLabel = withIcon(ICON_MD_PLAY_ARROW, TrId("Play"));
+		const std::string playingLabel = withIcon(ICON_MD_PLAY_ARROW, TrId("Playing"));
+		const std::string pauseLabel = withIcon(ICON_MD_PAUSE, TrId("Pause"));
+		const std::string resumeLabel = withIcon(ICON_MD_PLAY_ARROW, TrId("Resume"));
+		const std::string stepLabel = withIcon(ICON_MD_SKIP_NEXT, TrId("Step"));
+		const std::string stopLabel = withIcon(ICON_MD_STOP, TrId("Stop"));
+		const float playW = (std::max)({ 76.0f, buttonWidth(playLabel.c_str()), buttonWidth(playingLabel.c_str()) });
+		const float smallW = (std::max)({ 64.0f, buttonWidth(pauseLabel.c_str()), buttonWidth(resumeLabel.c_str()),
+			buttonWidth(stepLabel.c_str()), buttonWidth(stopLabel.c_str()) });
 		const float groupW = playW + smallW * 3.0f + spacing * 3.0f;
 		ImGui::SameLine((std::max)((screenW - groupW) * 0.5f, ImGui::GetCursorPosX() + 16.0f));
 
 		if (inPlaySession) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.50f, 0.25f, 1.0f));
 		if (inPlaySession) ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.58f, 0.30f, 1.0f));
-		if (ImGui::Button(TrId(inPlaySession ? "Playing" : "Play"), ImVec2(playW, 0.0f))) {
+		if (ImGui::Button((inPlaySession ? playingLabel : playLabel).c_str(), ImVec2(playW, 0.0f))) {
 			if (!inPlaySession) {
 				StartPlayMode();
 			} else {
@@ -401,7 +463,7 @@ void EditorSuite::DrawTopPlayBar()
 		ImGui::SameLine();
 		ImGui::BeginDisabled(!inPlaySession);
 		if (isPause) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.60f, 0.42f, 0.12f, 1.0f));
-		if (ImGui::Button(TrId(isPause ? "Resume" : "Pause"), ImVec2(smallW, 0.0f))) {
+		if (ImGui::Button((isPause ? resumeLabel : pauseLabel).c_str(), ImVec2(smallW, 0.0f))) {
 			sceneState_ = isPlay ? EditorSceneState::Pause : EditorSceneState::Play;
 		}
 		if (isPause) ImGui::PopStyleColor();
@@ -409,7 +471,7 @@ void EditorSuite::DrawTopPlayBar()
 		ImGui::SetItemTooltip("%s", Tr("Pause / resume the running game"));
 
 		ImGui::SameLine();
-		if (ImGui::Button(TrId("Step"), ImVec2(smallW, 0.0f))) {
+		if (ImGui::Button(stepLabel.c_str(), ImVec2(smallW, 0.0f))) {
 			if (sceneState_ == EditorSceneState::Edit) {
 				StartPlayMode();
 			}
@@ -420,7 +482,7 @@ void EditorSuite::DrawTopPlayBar()
 
 		ImGui::SameLine();
 		ImGui::BeginDisabled(!inPlaySession);
-		if (ImGui::Button(TrId("Stop"), ImVec2(smallW, 0.0f))) {
+		if (ImGui::Button(stopLabel.c_str(), ImVec2(smallW, 0.0f))) {
 			StopPlayMode();
 		}
 		ImGui::EndDisabled();
@@ -625,8 +687,9 @@ void EditorSuite::DrawHierarchyPanel()
 					}
 					if (kids && hierarchyScrollToId_ != 0 && IsDescendantOf(hierarchyScrollToId_, obj.id)) ImGui::SetNextItemOpen(true);
 					ImGui::SetNextItemAllowOverlap();
-					const bool nodeIsOpen = conflictCount > 0 ? ImGui::TreeNodeEx("##Row", nodeFlags, "%s  (!)", obj.name.c_str())
-						: ImGui::TreeNodeEx("##Row", nodeFlags, "%s", obj.name.c_str());
+					const char* rowIcon = HierarchyIcon(obj);
+					const bool nodeIsOpen = conflictCount > 0 ? ImGui::TreeNodeEx("##Row", nodeFlags, "%s %s  (!)", rowIcon, obj.name.c_str())
+						: ImGui::TreeNodeEx("##Row", nodeFlags, "%s %s", rowIcon, obj.name.c_str());
 					if (coloured) ImGui::PopStyleColor();
 					if (conflictCount > 0 && ImGui::IsItemHovered()) ImGui::SetTooltip("%s: %d %s", Tr("Merge conflict"), conflictCount, Tr("field(s)"));
 					if (obj.id == hierarchyScrollToId_) {

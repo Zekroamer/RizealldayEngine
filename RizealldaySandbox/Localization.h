@@ -45,6 +45,8 @@ void SavePreference();
 /// Other editor preferences in the same file (e.g. "autoSave"); other keys in it are kept
 bool EditorSettingBool(const char* key, bool fallback);
 void SetEditorSettingBool(const char* key, bool value);
+std::string EditorSettingString(const char* key, const std::string& fallback);
+void SetEditorSettingString(const char* key, const std::string& value);
 /// Self-tests: use this file instead of %LOCALAPPDATA%; empty = back to the real one
 void SetSettingsFileOverride(const std::filesystem::path& file);
 

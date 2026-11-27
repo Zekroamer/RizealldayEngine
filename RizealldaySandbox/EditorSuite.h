@@ -1175,7 +1175,9 @@ private:
 	int ComputeShadowCascades(const Camera& camera, ShadowCascade outCascades[4]);
 	Model* ResolveMeshModel(const GameObject& obj);
 	void RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& camera, bool isEditView);
-	void ApplyUnity6DarkTheme();
+	/// Options > Theme: one of kEditorThemes (EditorTheme.h); unknown names get the first one
+	void ApplyEditorTheme(const std::string& name);
+	std::string editorTheme_;
 	// Height of the Play/Build toolbar below the main menu bar; panels are laid out under it
 	static constexpr float kTopBarHeight = 40.0f;
 	void DrawMainMenuBar();
@@ -1392,6 +1394,9 @@ private:
 #endif
 	}
 public:
+	/// Pure helpers (tested): the Material Icon a Hierarchy row / a Project panel file shows (EditorIcons.h)
+	static const char* HierarchyIcon(const GameObject& obj);
+	static const char* AssetIcon(const std::string& filename);
 	/// Pure helper (tested): an exported game's window of width x height (frame included), centred in the work area and never bigger
 	static RECT GameWindowRect(int width, int height, const RECT& workArea);
 	// Pure helper (tested): ray through NDC (x right, y up) intersected with y = planeY

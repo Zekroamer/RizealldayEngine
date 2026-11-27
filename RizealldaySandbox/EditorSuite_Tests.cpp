@@ -196,6 +196,8 @@ struct EditorSuiteTestAccess {
 	static bool& SceneViewShown(EditorSuite& s) { return s.sceneViewShown_; }
 	static bool& GameViewShown(EditorSuite& s) { return s.gameViewShown_; }
 	static bool SceneViewRendered(const EditorSuite& s) { return s.sceneViewRenderedThisFrame_; }
+	static const std::string& EditorTheme(const EditorSuite& s) { return s.editorTheme_; }
+	static void ApplyTheme(EditorSuite& s, const std::string& name) { s.ApplyEditorTheme(name); }
 	static void SyncScripts(EditorSuite& s) { s.SyncScriptModuleWithProject(); }
 	static void AddScriptFiles(EditorSuite& s, const std::vector<std::string>& names) { s.AddScriptFilesToVcxproj(names); }
 	static const char* BuildOutputDir(const EditorSuite& s) { return s.buildOutputDirBuf_; }
@@ -4663,6 +4665,75 @@ TEST_CASE(UI, EditorFontHasJapaneseGlyphs)
 		static_cast<unsigned>(glyph->Codepoint), glyph->Visible != 0,
 		(ImGui::GetIO().BackendFlags & ImGuiBackendFlags_RendererHasTextures) != 0, font->OwnerAtlas->Locked,
 		(font->Flags & ImFontFlags_NoLoadGlyphs) != 0, font->Sources.Size));
+}
+
+TEST_CASE(UI, EditorThemesAreReadableAndSwitch)
+{
+	CHECK(kEditorThemeCount == 3);
+	for (const EditorThemePalette& theme : kEditorThemes) {
+		CHECK(&FindEditorTheme(theme.name) == &theme);
+		// WCAG: body text >= 7:1 on every background it sits on, dimmed text >= 3:1, the accent visible on panels
+		for (const ThemeColor& bg : { theme.bgDark, theme.bgPanel, theme.bgRaised, theme.popup }) {
+			CHECK_MSG(ThemeContrastRatio(theme.text, bg) >= 7.0f, std::format("{}: text contrast {:.1f}", theme.name, ThemeContrastRatio(theme.text, bg)));
+			CHECK_MSG(ThemeContrastRatio(theme.textDisabled, bg) >= 3.0f, std::format("{}: disabled text contrast {:.1f}", theme.name, ThemeContrastRatio(theme.textDisabled, bg)));
+		}
+		CHECK_MSG(ThemeContrastRatio(theme.accent, theme.bgPanel) >= 3.0f, std::format("{}: accent contrast {:.1f}", theme.name, ThemeContrastRatio(theme.accent, theme.bgPanel)));
+	}
+	CHECK(&FindEditorTheme("No Such Theme") == &kEditorThemes[0]);
+	CHECK(&FindEditorTheme(nullptr) == &kEditorThemes[0]);
+
+	const std::string saved = A::EditorTheme(s);
+	A::ApplyTheme(s, "Studio Slate");
+	CHECK(A::EditorTheme(s) == "Studio Slate");
+	const ImVec4 bg = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
+	CHECK_NEAR(bg.x, kEditorThemes[2].bgPanel.r, 1e-6f);
+	CHECK_NEAR(ImGui::GetStyle().Colors[ImGuiCol_CheckMark].y, kEditorThemes[2].accent.g, 1e-6f);
+	A::ApplyTheme(s, saved);
+}
+
+TEST_CASE(UI, HierarchyAndProjectIconsMatchWhatTheyShow)
+{
+	GameObject cam;
+	cam.type = GameObjectType::Camera;
+	CHECK(std::string(EditorSuite::HierarchyIcon(cam)) == ICON_MD_VIDEOCAM);
+	GameObject empty;
+	empty.type = GameObjectType::Empty;
+	empty.hasMesh = false;
+	CHECK(std::string(EditorSuite::HierarchyIcon(empty)) == ICON_MD_CROP_FREE);
+	GameObject model;
+	model.type = GameObjectType::Empty;
+	model.hasMesh = true;
+	CHECK(std::string(EditorSuite::HierarchyIcon(model)) == ICON_MD_VIEW_IN_AR);
+	GameObject& effect = s.CreateGameObject("Icon Effect", GameObjectType::Empty);
+	REQUIRE(s.AddComponentByName(effect, kGpuParticlesComponent));
+	CHECK(std::string(EditorSuite::HierarchyIcon(effect)) == ICON_MD_AUTO_AWESOME);
+	s.QueueDeleteGameObjectById(effect.id);
+	s.ProcessPendingDeletes();
+
+	CHECK(std::string(EditorSuite::AssetIcon("Hero.FBX")) == ICON_MD_VIEW_IN_AR); // case does not matter
+	CHECK(std::string(EditorSuite::AssetIcon("Wall.png")) == ICON_MD_IMAGE);
+	CHECK(std::string(EditorSuite::AssetIcon("Enemy.prefab.json")) == ICON_MD_WIDGETS);
+	CHECK(std::string(EditorSuite::AssetIcon("Stage1.scene.json")) == ICON_MD_LANDSCAPE);
+	CHECK(std::string(EditorSuite::AssetIcon("Fire.vfxmat.json")) == ICON_MD_PALETTE);
+	CHECK(std::string(EditorSuite::AssetIcon("Waves.hlsl")) == ICON_MD_CODE);
+	CHECK(std::string(EditorSuite::AssetIcon("notes.txt")) == ICON_MD_INSERT_DRIVE_FILE);
+}
+
+TEST_CASE(UI, EditorFontHasIcons)
+{
+	ImFont* font = ImGui::GetIO().FontDefault ? ImGui::GetIO().FontDefault : ImGui::GetFont();
+	REQUIRE(font != nullptr);
+	CHECK_MSG(std::filesystem::exists(ICON_MD_FONT_FILE), ICON_MD_FONT_FILE " is not next to the editor");
+	CHECK_MSG(font->IsGlyphInFont(0xE2C7), "ICON_MD_FOLDER is not in the editor font");
+	// Baked at the UI size from the icon font itself, not the fallback and not a text font's private-use glyph
+	ImFontBaked* baked = font->GetFontBaked(ImGui::GetStyle().FontSizeBase > 0.0f ? ImGui::GetStyle().FontSizeBase : 16.0f);
+	REQUIRE(baked != nullptr);
+	const ImFontGlyph* glyph = baked->FindGlyph(0xE2C7);
+	REQUIRE(glyph != nullptr);
+	CHECK(glyph->Codepoint == 0xE2C7);
+	CHECK(glyph->Visible != 0);
+	CHECK(glyph->AdvanceX >= 15.0f); // GlyphMinAdvanceX keeps icons the same width
+	CHECK(std::string(ICON_MD_FOLDER) == "\xee\x8b\x87");
 }
 
 TEST_CASE(Localization, TranslateWithEnglishFallbackAndStableIds)

@@ -1558,5 +1558,6 @@
 	"Save & Switch": "保存して切り替え",
 	"Saves the open scene, then opens the other one. An untitled scene opens Save As instead.": "開いているシーンを保存してから別のシーンを開きます。名前のないシーンでは「名前を付けて保存」を開きます。",
 	"Discard & Switch": "破棄して切り替え",
-	"Opens the other scene. The unsaved changes are lost.": "別のシーンを開きます。保存していない変更は失われます。"
+	"Opens the other scene. The unsaved changes are lost.": "別のシーンを開きます。保存していない変更は失われます。",
+	"Theme": "テーマ"
 }
