@@ -216,6 +216,9 @@ bool EditorSuite::MoveAssetAndUpdateReferences(const std::string& from, const st
 	}
 	const int changed = RepointAssetReferences(src, dst);
 	if (changed > 0) isSceneDirty_ = true;
+	EnsureSceneTabsLoaded();
+	sceneTabs_.Renamed(src, dst); // tabs follow a renamed scene or folder
+	SaveSceneTabs();
 	if (wasSelected) selectedAssetPath_ = db.ToAbsolute(dst);
 	// Keep browsing the same folder when it (or one of its parents) was the one moved
 	const std::string browsing = db.ToAssetPath(std::filesystem::absolute(currentDirectory_).string());
@@ -245,6 +248,9 @@ bool EditorSuite::DeleteAssetToRecycleBin(const std::string& path)
 	}
 	resolvedAssetCache_.clear();
 	ClearPrefabCache();
+	EnsureSceneTabsLoaded();
+	sceneTabs_.Removed(assetPath);
+	SaveSceneTabs();
 	// The graph window must not write the deleted file (or a file of a deleted folder) back on its next edit
 	const auto deleted = [&](const std::string& open) {
 		return !assetPath.empty() && open.size() >= assetPath.size() && _strnicmp(open.c_str(), assetPath.c_str(), assetPath.size()) == 0 &&

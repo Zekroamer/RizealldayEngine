@@ -422,7 +422,8 @@ PreviewClaimant EditorSuite::PreviewOwner() const
 	PreviewWants wants;
 	wants.model = previewModel_ && previewObject3d_;
 	// One Effect Studio: the effect's preview while it shows an effect, else the open graph's
-	wants.graph = EffectStudioOpen() && !materialEditorPath_.empty() && !studioGraphHidden_;
+	// Screen graphs have no preview of their own yet (they will show in the Game view)
+	wants.graph = EffectStudioOpen() && !materialEditorPath_.empty() && !studioGraphHidden_ && materialEditor_.graph.kind != GraphKind::Screen;
 	wants.effect = EffectStudioOpen() && effectPreviewRoot_ != 0 && sceneState_ == EditorSceneState::Edit;
 	return PickPreviewOwner(wants, previewLastUsed_);
 #else

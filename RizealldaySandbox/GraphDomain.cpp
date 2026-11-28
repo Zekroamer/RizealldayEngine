@@ -36,6 +36,13 @@ std::span<const GraphDomainInfo> GraphDomains()
 			std::vector<const char*>(std::begin(kMeshTemplates), std::end(kMeshTemplates)),
 			&MakeMeshTemplate,
 		},
+		{
+			GraphKind::Screen, ".vfxscreen.json", "Screen Graph", "Screen Effect", "New Screen Effect", "[SCR]",
+			"A screen graph changes the whole picture after the scene is drawn: blur, colour, outlines, distortion.",
+			{ { kDomainScreen, "Screen Output", false } },
+			std::vector<const char*>(std::begin(kScreenTemplates), std::end(kScreenTemplates)),
+			&MakeScreenTemplate,
+		},
 	};
 	return domains;
 }

@@ -21,14 +21,16 @@ const char* HlslTypeName(PinType type);
 /// A Float spreads over every channel, a wider value gives its first channels; nothing else converts
 bool CanConvert(PinType from, PinType to);
 
-enum class GraphKind : uint8_t { Material, Particle, Mesh };
+enum class GraphKind : uint8_t { Material, Particle, Mesh, Screen };
+inline constexpr size_t kGraphKindCount = 4;
 /// Where a node may be used (NodeDef::domains)
 inline constexpr uint32_t kDomainMaterial = 1u;
 inline constexpr uint32_t kDomainParticleSpawn = 2u;
 inline constexpr uint32_t kDomainParticleUpdate = 4u;
 inline constexpr uint32_t kDomainMesh = 8u; // the surface of a 3D object (pixel stage)
 inline constexpr uint32_t kDomainMeshVertex = 16u; // a 3D object's Vertex offset (vertex stage)
-inline constexpr uint32_t kDomainAll = kDomainMaterial | kDomainParticleSpawn | kDomainParticleUpdate | kDomainMesh | kDomainMeshVertex;
+inline constexpr uint32_t kDomainScreen = 32u; // a full-screen effect (one pixel shader over the rendered scene)
+inline constexpr uint32_t kDomainAll = kDomainMaterial | kDomainParticleSpawn | kDomainParticleUpdate | kDomainMesh | kDomainMeshVertex | kDomainScreen;
 /// Particles and trails only: nodes that read what a particle knows
 inline constexpr uint32_t kDomainEffects = kDomainMaterial | kDomainParticleSpawn | kDomainParticleUpdate;
 

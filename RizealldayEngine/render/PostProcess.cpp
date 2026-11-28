@@ -1,4 +1,5 @@
 ﻿#include "base/DirectXCommon.h"
+#include "render/GraphPreamble.h"
 #include "base/DXCManager.h"
 #include "render/PostProcess.h"
 #include "base/RenderTexture.h"
@@ -419,4 +420,20 @@ void PostProcess::ClearScreenEffects()
 bool PostProcess::HasScreenEffect(int slot) const
 {
 	return slot >= 0 && slot < kMaxScreenEffects && effects_[slot].pso != nullptr;
+}
+
+std::string PostProcess::ScreenGraphShaderSource(const std::string& code)
+{
+	const auto [preamble, body] = SplitGraphPreamble(code); // functions of shader files go before main
+	return "#include \"Post.hlsli\"\n"
+		"#include \"GraphCommon.hlsli\"\n"
+		"#include \"ScreenGraph.hlsli\"\n"
+		+ preamble +
+		"float4 main(PostVSOutput input) : SV_TARGET\n{\n"
+		"const float2 uv = input.uv;\n"
+		"const float4 sceneColor = gScene.SampleLevel(gLinearSampler, uv, 0);\n"
+		"float3 screenColor = sceneColor.rgb;\n"
+		"float screenIntensity = 1.0;\n"
+		+ body +
+		"\nreturn float4(lerp(sceneColor.rgb, screenColor, saturate(screenIntensity)), sceneColor.a);\n}\n";
 }

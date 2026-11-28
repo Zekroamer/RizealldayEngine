@@ -284,7 +284,7 @@ std::string NodeGraph::ToJson() const
 {
 	using SceneJson::Json;
 	Json root;
-	root["kind"] = kind == GraphKind::Particle ? "particle" : kind == GraphKind::Mesh ? "mesh" : "material";
+	root["kind"] = kind == GraphKind::Particle ? "particle" : kind == GraphKind::Mesh ? "mesh" : kind == GraphKind::Screen ? "screen" : "material";
 	root["nextId"] = nextId;
 	Json nodeArray = Json::array();
 	for (const GraphNode& n : nodes) {
@@ -327,12 +327,12 @@ bool NodeGraph::FromJson(const std::string& text, NodeGraph& out, std::string* w
 	NodeGraph g;
 	std::string kind;
 	SceneJson::Read(root, "kind", kind);
-	if (!kind.empty() && kind != "material" && kind != "particle" && kind != "mesh") {
+	if (!kind.empty() && kind != "material" && kind != "particle" && kind != "mesh" && kind != "screen") {
 		// Made by a newer engine (e.g. a Mesh graph): reading it as a material would save it back as one
 		if (why) *why = "This is a \"" + kind + "\" graph from a newer engine version. It is not opened, so it is not overwritten. Update the engine to edit it.";
 		return false;
 	}
-	g.kind = kind == "particle" ? GraphKind::Particle : kind == "mesh" ? GraphKind::Mesh : GraphKind::Material;
+	g.kind = kind == "particle" ? GraphKind::Particle : kind == "mesh" ? GraphKind::Mesh : kind == "screen" ? GraphKind::Screen : GraphKind::Material;
 	SceneJson::Read(root, "nextId", g.nextId);
 	std::set<uint32_t> ids;
 	if (const Json* nodes = SceneJson::Find(root, "nodes"); nodes && nodes->is_array()) {
@@ -506,12 +506,15 @@ bool MeshOutputCastsShadow(const GraphNode& meshOutput)
 
 const std::string& PinDefaultExpr(const PinDef& pin, uint32_t domain)
 {
-	return (domain & (kDomainMesh | kDomainMeshVertex)) && !pin.meshExpr.empty() ? pin.meshExpr : pin.defaultExpr;
+	// Meshes and the screen have no particle: they read what the pin names for meshes (time instead of age)
+	return (domain & (kDomainMesh | kDomainMeshVertex | kDomainScreen)) && !pin.meshExpr.empty() ? pin.meshExpr : pin.defaultExpr;
 }
 
 const std::string& PinDefaultLabel(const PinDef& pin, uint32_t domain)
 {
-	return (domain & (kDomainMesh | kDomainMeshVertex)) && !pin.meshLabel.empty() ? pin.meshLabel : pin.defaultLabel;
+	static const std::string kScreenUv = "Screen UV";
+	if ((domain & kDomainScreen) && pin.defaultExpr == "uv") return kScreenUv;
+	return (domain & (kDomainMesh | kDomainMeshVertex | kDomainScreen)) && !pin.meshLabel.empty() ? pin.meshLabel : pin.defaultLabel;
 }
 
 int NodeEmitContext::AddTexture(const std::string& path) const

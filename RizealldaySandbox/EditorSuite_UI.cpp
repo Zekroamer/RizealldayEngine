@@ -43,9 +43,10 @@ void EditorSuite::DrawEditorUI(float deltaTime)
 
 	DrawMainMenuBar();
 	DrawTopPlayBar();
+	DrawSceneTabsBar();
 	{
 		const ImGuiIO& io = ImGui::GetIO();
-		editorAreas_ = SolveEditorLayout(editorLayout_, io.DisplaySize.x, io.DisplaySize.y, ImGui::GetFrameHeight() + kTopBarHeight);
+		editorAreas_ = SolveEditorLayout(editorLayout_, io.DisplaySize.x, io.DisplaySize.y, ImGui::GetFrameHeight() + kTopBarHeight + kSceneTabsHeight);
 	}
 	const EditorAreas& areas = editorAreas_;
 	const float screenW = ImGui::GetIO().DisplaySize.x;
@@ -468,7 +469,8 @@ void EditorSuite::DrawTopPlayBar()
 		const float playW = (std::max)({ 76.0f, buttonWidth(playLabel.c_str()), buttonWidth(playingLabel.c_str()) });
 		const float smallW = (std::max)({ 64.0f, buttonWidth(pauseLabel.c_str()), buttonWidth(resumeLabel.c_str()),
 			buttonWidth(stepLabel.c_str()), buttonWidth(stopLabel.c_str()) });
-		const float groupW = playW + smallW * 3.0f + spacing * 3.0f;
+		const float startupW = ImGui::GetFrameHeight() * 1.6f;
+		const float groupW = playW + startupW + smallW * 3.0f + spacing * 4.0f;
 		ImGui::SameLine((std::max)((screenW - groupW) * 0.5f, ImGui::GetCursorPosX() + 16.0f));
 
 		if (inPlaySession) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.50f, 0.25f, 1.0f));
@@ -482,6 +484,12 @@ void EditorSuite::DrawTopPlayBar()
 		}
 		if (inPlaySession) ImGui::PopStyleColor(2);
 		ImGui::SetItemTooltip("%s", Tr(inPlaySession ? "Stop play mode" : "Enter play mode"));
+
+		ImGui::SameLine();
+		ImGui::BeginDisabled(inPlaySession || ProjectStartupScene().empty());
+		if (ImGui::Button(ICON_MD_PLAY_ARROW ICON_MD_STAR "##PlayStartup", ImVec2(startupW, 0.0f))) PlayFromStartupScene();
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("%s", Tr("Play from the startup scene. Stop comes back to the scene you are editing."));
 
 		ImGui::SameLine();
 		ImGui::BeginDisabled(!inPlaySession);

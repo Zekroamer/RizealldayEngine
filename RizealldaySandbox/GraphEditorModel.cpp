@@ -662,3 +662,105 @@ NodeGraph MakeMaterialTemplate(const std::string& name)
 	}
 	return g;
 }
+
+NodeGraph MakeScreenTemplate(const std::string& name)
+{
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	NodeGraph g;
+	g.kind = GraphKind::Screen;
+	const uint32_t out = g.AddNode("Screen Output", 300.0f, 0.0f, lib);
+	const auto add = [&](const char* type, float x, float y) { return g.AddNode(type, x, y, lib); };
+	const auto set = [&](uint32_t id, const char* key, Vector4 v) { g.FindMutable(id)->values[key] = v; };
+	const auto link = [&](uint32_t from, const char* pin, uint32_t to, const char* input) { g.Connect(from, pin, to, input, lib, nullptr); };
+	if (name == "Radial Blur") {
+		const uint32_t blur = add("Radial Blur", -60.0f, 0.0f);
+		set(blur, "Strength", { 0.15f, 0.0f, 0.0f, 0.0f });
+		link(blur, "RGB", out, "Color");
+	} else if (name == "Chromatic Glitch") {
+		// The fringes flicker: the amount follows a fast noise over time
+		const uint32_t time = add("Time", -700.0f, 120.0f);
+		const uint32_t speed = add("Multiply", -500.0f, 120.0f);
+		set(speed, "B", { 12.0f, 12.0f, 12.0f, 12.0f });
+		const uint32_t noise = add("Noise", -320.0f, 120.0f);
+		const uint32_t amount = add("Multiply", -140.0f, 120.0f);
+		set(amount, "B", { 0.03f, 0.03f, 0.03f, 0.03f });
+		const uint32_t chroma = add("Chromatic Aberration", 60.0f, 0.0f);
+		link(time, "Time", speed, "A");
+		link(speed, "Result", noise, "UV");
+		link(noise, "Noise", amount, "A");
+		link(amount, "Result", chroma, "Amount");
+		link(chroma, "RGB", out, "Color");
+	} else if (name == "Damage Vignette") {
+		// Red at the edges, the middle stays clear
+		const uint32_t vignette = add("Vignette Mask", -420.0f, 160.0f);
+		set(vignette, "Radius", { 0.75f, 0.0f, 0.0f, 0.0f });
+		const uint32_t edge = add("One Minus", -220.0f, 160.0f);
+		const uint32_t red = add("Color", -220.0f, -60.0f);
+		set(red, "Color", { 1.2f, 0.05f, 0.05f, 1.0f });
+		const uint32_t mix = add("Lerp", 60.0f, 0.0f);
+		const uint32_t scene = add("Scene Color", -220.0f, -200.0f);
+		link(scene, "RGB", mix, "A");
+		link(red, "RGB", mix, "B");
+		link(vignette, "Mask", edge, "Value");
+		link(edge, "Result", mix, "Alpha");
+		link(mix, "Result", out, "Color");
+	} else if (name == "Retro CRT & Pixel") {
+		const uint32_t pixel = add("Pixelate", -620.0f, 0.0f);
+		const uint32_t scene = add("Scene Color", -400.0f, 0.0f);
+		const uint32_t lines = add("Scanlines", -400.0f, 180.0f);
+		const uint32_t posterize = add("Color Adjust", -180.0f, 0.0f);
+		set(posterize, "Posterize", { 6.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t dark = add("Multiply", 60.0f, 0.0f);
+		link(pixel, "UV", scene, "UV");
+		link(scene, "RGB", posterize, "Color");
+		link(posterize, "RGB", dark, "A");
+		link(lines, "Mask", dark, "B");
+		link(dark, "Result", out, "Color");
+	} else if (name == "Anime Depth Outline") {
+		const uint32_t edge = add("Depth Outline", -420.0f, 160.0f);
+		const uint32_t ink = add("Color", -220.0f, 60.0f);
+		set(ink, "Color", { 0.02f, 0.02f, 0.04f, 1.0f });
+		const uint32_t scene = add("Scene Color", -220.0f, -100.0f);
+		const uint32_t mix = add("Lerp", 60.0f, 0.0f);
+		link(scene, "RGB", mix, "A");
+		link(ink, "RGB", mix, "B");
+		link(edge, "Edge", mix, "Alpha");
+		link(mix, "Result", out, "Color");
+	} else if (name == "Underwater Ripple") {
+		const uint32_t wave = add("Wave Distort", -520.0f, 0.0f);
+		const uint32_t scene = add("Scene Color", -320.0f, 0.0f);
+		const uint32_t tint = add("Color", -320.0f, 160.0f);
+		set(tint, "Color", { 0.55f, 0.85f, 1.0f, 1.0f });
+		const uint32_t colored = add("Multiply", 60.0f, 0.0f);
+		link(wave, "UV", scene, "UV");
+		link(scene, "RGB", colored, "A");
+		link(tint, "RGB", colored, "B");
+		link(colored, "Result", out, "Color");
+	} else if (name == "Slash Cut") {
+		// The upper half of the screen slides along a diagonal cut; a white line marks the cut
+		const uint32_t uv = add("Screen UV", -900.0f, 0.0f);
+		const uint32_t split = add("Split", -720.0f, 0.0f);
+		const uint32_t diagonal = add("Subtract", -540.0f, 0.0f); // y - x + 0.5: the cut runs corner to corner
+		const uint32_t side = add("Step", -360.0f, 0.0f);
+		set(side, "Edge", { 0.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t shift = add("Multiply", -200.0f, 0.0f);
+		set(shift, "B", { 0.02f, -0.02f, 0.0f, 0.0f });
+		const uint32_t moved = add("Add", -40.0f, 0.0f);
+		const uint32_t scene = add("Scene Color", 120.0f, 0.0f);
+		link(uv, "UV", split, "Value");
+		link(split, "G", diagonal, "A");
+		link(split, "R", diagonal, "B");
+		link(diagonal, "Result", side, "Value");
+		link(side, "Result", shift, "A");
+		link(uv, "UV", moved, "A");
+		link(shift, "Result", moved, "B");
+		link(moved, "Result", scene, "UV");
+		link(scene, "RGB", out, "Color");
+	}
+	// "Blank" (and unknown names): Scene Color straight into the output, a starting point that changes nothing
+	if (g.nodes.size() == 1) {
+		const uint32_t scene = add("Scene Color", 0.0f, 0.0f);
+		link(scene, "RGB", out, "Color");
+	}
+	return g;
+}

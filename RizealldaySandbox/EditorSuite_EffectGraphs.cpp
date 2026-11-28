@@ -285,6 +285,33 @@ const EffectMaterialEntry* EditorSuite::GetEffectMaterial(const std::string& ass
 	return &entry;
 }
 
+const EffectMaterialEntry* EditorSuite::GetScreenGraph(const std::string& assetPath)
+{
+	if (assetPath.empty()) return nullptr;
+	EffectMaterialEntry& entry = graphCaches_[static_cast<size_t>(GraphKind::Screen)][assetPath];
+	NodeGraph graph;
+	if (!ReloadGraphFile(entry, assetPath, "Screen Effect", graph)) return &entry;
+	if (graph.kind != GraphKind::Screen) {
+		entry.errors = { { 0, "This file is not a screen graph." } };
+		return &entry;
+	}
+	const GeneratedGraphCode code = GenerateGraphCode(graph, NodeLibrary::Effects(), kDomainScreen);
+	entry.errors = code.errors;
+	if (code.ok && entry.errors.empty()) {
+		const std::string source = PostProcess::ScreenGraphShaderSource(GraphShaderPreamble(graph, entry) + code.body);
+		std::string why;
+		if (dxc_.TryCompileShaderSource(source, L"ScreenGraph.PS.hlsl", L"ps_6_0", &why)) {
+			entry.ok = true;
+			entry.key = std::hash<std::string>{}(source) | 1u;
+			entry.body = source;
+		} else {
+			entry.errors = CompileErrors("The screen graph does not compile: ", why);
+		}
+	}
+	for (const GraphError& e : entry.errors) LogMessage("[Screen Effect] " + assetPath + ": " + e.message, 2);
+	return &entry;
+}
+
 const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& assetPath)
 {
 	if (assetPath.empty()) return nullptr;
@@ -364,6 +391,7 @@ const EffectMaterialEntry* EditorSuite::GetGraph(GraphKind kind, const std::stri
 	switch (kind) {
 	case GraphKind::Particle: return GetParticleGraph(assetPath);
 	case GraphKind::Mesh: return GetMeshMaterial(assetPath);
+	case GraphKind::Screen: return GetScreenGraph(assetPath);
 	case GraphKind::Material: break;
 	}
 	return GetEffectMaterial(assetPath);
@@ -382,6 +410,8 @@ void EditorSuite::ReleaseReplacedGraph(uint64_t oldKey, uint64_t newKey, GraphKi
 		for (auto& pso : retired) dxCommon_->DeferRelease(pso); // frames in flight may still draw with it
 	} else if (kind == GraphKind::Particle) {
 		GpuParticles::GetInstance()->ReleaseParticleGraph(oldKey);
+	} else if (kind == GraphKind::Screen) {
+		// shortcut: screen graphs are only compiled so far (no pipeline of their own until the scene stack uses them)
 	} else {
 		GpuParticles::GetInstance()->ReleaseMaterial(oldKey);
 	}

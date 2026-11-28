@@ -19,6 +19,7 @@
 #include "PreviewPanel.h"
 #include "StudioLayout.h"
 #include "EditorLayout.h"
+#include "SceneTabs.h"
 #include <atomic>
 #include <future>
 #include "Timeline.h"
@@ -886,6 +887,8 @@ public:
 	const EffectMaterialEntry* GetParticleGraph(const std::string& assetPath);
 	/// A Mesh-domain Material Graph file turned into an object pipeline (entry.key = GraphicPipeline mesh graph key)
 	const EffectMaterialEntry* GetMeshMaterial(const std::string& assetPath);
+	/// A .vfxscreen.json: generated and compiled into a screen-effect pixel shader (ok / errors; body = the full HLSL)
+	const EffectMaterialEntry* GetScreenGraph(const std::string& assetPath);
 	/// The first material or particle graph used in the scene that is missing or does not compile ("" = all fine)
 	std::string EffectGraphProblem();
 	/// A script's value for one parameter of the object's particle graph (until Stop / scene load). False when the
@@ -1181,6 +1184,7 @@ private:
 	std::string editorTheme_;
 	// Height of the Play/Build toolbar below the main menu bar; panels are laid out under it
 	static constexpr float kTopBarHeight = 40.0f;
+	static constexpr float kSceneTabsHeight = 28.0f; // scene tabs under the play bar (U7)
 	void DrawMainMenuBar();
 	void DrawTopPlayBar();
 	void DrawHierarchyPanel();
@@ -1445,7 +1449,7 @@ private:
 		bool failed = false;
 	};
 	std::unordered_map<std::string, MaterialAssetEntry> materialAssets_; // by asset path; every object using one follows it
-	std::unordered_map<std::string, EffectMaterialEntry> graphCaches_[3]; // by GraphKind, then asset path
+	std::unordered_map<std::string, EffectMaterialEntry> graphCaches_[kGraphKindCount]; // by GraphKind, then asset path
 	float graphShaderTime_ = 0.0f; // what graphs read as time this frame: Game time in Play, Wall clock in Edit
 	// Script (and Timeline) values of graph parameters: object id -> component name -> parameter name -> value
 	std::unordered_map<uint32_t, std::map<std::string, std::map<std::string, Vector4>>> effectParameterOverrides_;
@@ -2058,6 +2062,30 @@ private:
 	bool focusEnvironmentTab_ = false;
 	bool focusConsoleTab_ = false;
 	void SetEditorLayout(const StudioLayout& layout); // applies and remembers it
+	// Scene tabs, All Scenes, New Scene from a template, Play from the startup scene (EditorSuite_SceneTabs.cpp)
+	enum class SceneTemplate { Basic3D = 0, Empty = 1, UIMenu = 2 };
+	SceneTabs sceneTabs_;
+	std::filesystem::path sceneTabsRoot_; // the project sceneTabs_ belongs to (reloaded when it changes)
+	bool sceneTabsFromHistory_ = false;    // the LoadScene running now was Back / Forward
+	bool sceneTabsInTests_ = false;        // self-tests write editor_state.json only when a test asks
+	std::vector<std::string> allScenesCache_;
+	char allScenesSearch_[128] = "";
+	char newSceneNameBuf_[128] = "New Scene";
+	int newSceneTemplate_ = 0;
+	std::string SceneAssetPath(const std::string& scenePath); // "" outside the project
+	void EnsureSceneTabsLoaded();
+	void SaveSceneTabs();
+	void NoteSceneOpened(const std::string& scenePath);
+	/// historyStep: 0 = a normal open, -1 / +1 = Back / Forward
+	void OpenSceneTab(const std::string& assetPath, int historyStep = 0);
+	void GoSceneHistory(int direction);
+	std::string ProjectStartupScene() const; // asset path from project.json
+	bool SetProjectStartupScene(const std::string& assetPath);
+	std::vector<std::string> ProjectScenes(); // every .scene.json of the project, sorted
+	std::string DuplicateSceneAsset(const std::string& assetPath); // the copy's asset path ("" = failed)
+	bool CreateSceneFromTemplate(const std::string& name, SceneTemplate kind);
+	void PlayFromStartupScene();
+	void DrawSceneTabsBar();
 	void DrawEditorLayoutDividers();
 	void DrawStatusBar();
 	/// A folded panel: a thin strip with one button that unfolds it. True when it was clicked.

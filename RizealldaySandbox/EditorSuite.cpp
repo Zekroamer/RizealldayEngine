@@ -738,6 +738,14 @@ void EditorSuite::Update(float deltaTime, Input* input)
 		if (!IsStandaloneMode()) {
 			if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S)) SaveScene(currentScenePath_);
 			if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N) && !io.WantTextInput && !shortcutWindowFocused_) RequestSceneSwitch([this] { NewScene(); return true; });
+			if (sceneState_ == EditorSceneState::Edit && !io.WantTextInput) {
+				if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
+					EnsureSceneTabsLoaded();
+					OpenSceneTab(sceneTabs_.Next(SceneAssetPath(currentScenePath_), io.KeyShift ? -1 : 1));
+				}
+				if (io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false)) GoSceneHistory(-1);
+				if (io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_RightArrow, false)) GoSceneHistory(+1);
+			}
 			if (ImGui::IsKeyPressed(ImGuiKey_Delete) && !io.WantTextInput && !shortcutWindowFocused_) DeleteSelectedGameObject();
 			if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D) && !io.WantTextInput && !shortcutWindowFocused_) pendingDuplicateIndex_ = selectedObjectIndex_;
 

@@ -52,6 +52,14 @@ struct EditorSuiteTestAccess {
 	static EngineAPI& Api(EditorSuite& s) { return s.engineApi_; }
 	template <typename F> static void RunAsScript(EditorSuite& s, F&& fn) { s.CallScript(nullptr, 0, "Test", fn); }
 	static std::function<bool()>& PendingSceneSwitch(EditorSuite& s) { return s.pendingSceneSwitch_; }
+	static bool& SceneTabsInTests(EditorSuite& s) { return s.sceneTabsInTests_; }
+	static SceneTabs& Tabs(EditorSuite& s) { s.EnsureSceneTabsLoaded(); return s.sceneTabs_; }
+	static bool CreateSceneTemplate(EditorSuite& s, const std::string& name, int kind) { return s.CreateSceneFromTemplate(name, static_cast<EditorSuite::SceneTemplate>(kind)); }
+	static bool SetStartupScene(EditorSuite& s, const std::string& path) { return s.SetProjectStartupScene(path); }
+	static std::string StartupScene(const EditorSuite& s) { return s.ProjectStartupScene(); }
+	static std::string DuplicateScene(EditorSuite& s, const std::string& path) { return s.DuplicateSceneAsset(path); }
+	static std::vector<std::string> ProjectSceneList(EditorSuite& s) { return s.ProjectScenes(); }
+	static void GoHistory(EditorSuite& s, int direction) { s.GoSceneHistory(direction); }
 	static double& GameTime(EditorSuite& s) { return s.gameTime_; }
 	static std::string& ScenePath(EditorSuite& s) { return s.currentScenePath_; }
 	static std::string& SceneName(EditorSuite& s) { return s.currentSceneName_; }
@@ -199,6 +207,7 @@ struct EditorSuiteTestAccess {
 	static bool& SceneViewShown(EditorSuite& s) { return s.sceneViewShown_; }
 	static bool& GameViewShown(EditorSuite& s) { return s.gameViewShown_; }
 	static bool SceneViewRendered(const EditorSuite& s) { return s.sceneViewRenderedThisFrame_; }
+	static const EffectMaterialEntry* ScreenGraph(EditorSuite& s, const std::string& path) { return s.GetScreenGraph(path); }
 	static float& SceneViewAspect(EditorSuite& s) { return s.sceneViewAspect_; }
 	static float* GameViewRect(EditorSuite& s) { return s.gameViewRect_; }
 	static const std::string& EditorTheme(const EditorSuite& s) { return s.editorTheme_; }
@@ -5526,6 +5535,101 @@ TEST_CASE(ScriptGuard, CrashStopsPlayRestoresSceneAndKeepsEditorAlive)
 	s.StopPlayMode();
 }
 
+TEST_CASE(SceneTabs, TabsPinsHistoryAndRenames)
+{
+	SceneTabs t;
+	t.Opened("Assets/Scenes/A.scene.json");
+	t.Opened("Assets/Scenes/B.scene.json");
+	t.Opened("Assets/Scenes/A.scene.json"); // already a tab: no second one
+	CHECK(t.tabs.size() == 2u);
+	CHECK(t.history.size() == 3u);
+	CHECK(t.Back() == "Assets/Scenes/B.scene.json");
+	t.Opened("Assets/Scenes/B.scene.json", true);
+	CHECK(t.CanGoForward());
+	CHECK(t.Forward() == "Assets/Scenes/A.scene.json");
+	t.Opened("Assets/Scenes/A.scene.json", true);
+	CHECK(t.Back() == "Assets/Scenes/B.scene.json");
+	t.Opened("Assets/Scenes/C.scene.json"); // a new scene after going back drops the forward part
+	CHECK(!t.CanGoForward());
+
+	// Pinned tabs come first and are never pushed out by new ones
+	t.TogglePin("Assets/Scenes/C.scene.json");
+	CHECK(t.tabs.front() == "Assets/Scenes/C.scene.json");
+	for (int i = 0; i < 12; ++i) t.Opened(std::format("Assets/Scenes/S{}.scene.json", i));
+	CHECK(t.Has("Assets/Scenes/C.scene.json"));
+	CHECK(!t.Has("Assets/Scenes/A.scene.json"));
+	CHECK(t.tabs.size() == SceneTabs::kMaxUnpinned + 1);
+	CHECK(t.Has("Assets/Scenes/S11.scene.json"));
+
+	// Ctrl+Tab wraps; renames and deletes follow files and folders
+	CHECK(t.Next("Assets/Scenes/S11.scene.json", 1) == "Assets/Scenes/C.scene.json");
+	CHECK(t.Next("Assets/Scenes/C.scene.json", -1) == "Assets/Scenes/S11.scene.json");
+	t.Renamed("Assets/Scenes", "Assets/Levels");
+	CHECK(t.IsPinned("Assets/Levels/C.scene.json"));
+	CHECK(t.Has("Assets/Levels/S11.scene.json"));
+	t.Removed("Assets/Levels/C.scene.json");
+	CHECK(!t.Has("Assets/Levels/C.scene.json"));
+	CHECK(t.pinned.empty());
+
+	// Saved and read back (the history is per session)
+	t.TogglePin("Assets/Levels/S5.scene.json");
+	const SceneTabs back = SceneTabs::FromJson(t.ToJson());
+	CHECK(back.tabs == t.tabs);
+	CHECK(back.IsPinned("Assets/Levels/S5.scene.json"));
+	CHECK(back.history.empty());
+	CHECK(SceneTabs::FromJson("not json").tabs.empty());
+}
+
+TEST_CASE(SceneTabs, EditorOpensTemplatesStartupAndDuplicates)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "SceneTabsProject";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "Assets" / "Scenes", ec);
+	fs::create_directories(root / "ProjectSettings", ec);
+	std::ofstream(root / "ProjectSettings" / "project.json") << "{\"projectName\":\"Tabs\"}";
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	A::SceneTabsInTests(s) = true;
+
+	// New scenes from templates: each one is saved, opened and gets a tab
+	REQUIRE(A::CreateSceneTemplate(s, "Menu", 2));
+	CHECK(fs::exists(root / "Assets" / "Scenes" / "Menu.scene.json"));
+	CHECK(s.FindGameObjectByName("Ground Plane", false) == nullptr);
+	CHECK(s.FindGameObjectByName("Canvas", false) != nullptr);
+	REQUIRE(A::CreateSceneTemplate(s, "Stage", 0));
+	CHECK(s.FindGameObjectByName("Ground Plane", false) != nullptr);
+	REQUIRE(A::CreateSceneTemplate(s, "Bare", 1));
+	CHECK(A::Objects(s).size() == 1u); // the camera
+	SceneTabs& tabs = A::Tabs(s);
+	CHECK(tabs.Has("Assets/Scenes/Menu.scene.json"));
+	CHECK(tabs.Has("Assets/Scenes/Bare.scene.json"));
+	CHECK(fs::exists(root / "Library" / "editor_state.json"));
+
+	// The startup scene is the project's, the export reads it too
+	REQUIRE(A::SetStartupScene(s, "Assets/Scenes/Menu.scene.json"));
+	CHECK(A::StartupScene(s) == "Assets/Scenes/Menu.scene.json");
+	// Duplicates get their own name (and GUID); the list knows every scene
+	const std::string copy = A::DuplicateScene(s, "Assets/Scenes/Stage.scene.json");
+	CHECK(copy == "Assets/Scenes/Stage Copy.scene.json");
+	CHECK(A::ProjectSceneList(s).size() == 4u);
+
+	// Opening another scene adds it to the history; Back opens the one before
+	REQUIRE(s.LoadScene((root / "Assets" / "Scenes" / "Menu.scene.json").string()));
+	A::GoHistory(s, -1);
+	CHECK(A::ScenePath(s).find("Bare.scene.json") != std::string::npos);
+	// Renaming a scene in the Project panel keeps its tab
+	REQUIRE(s.MoveAssetAndUpdateReferences("Assets/Scenes/Stage.scene.json", "Assets/Scenes/Level1.scene.json"));
+	CHECK(tabs.Has("Assets/Scenes/Level1.scene.json"));
+	CHECK(!tabs.Has("Assets/Scenes/Stage.scene.json"));
+
+	A::SceneTabsInTests(s) = false;
+	A::ProjectRoot(s) = savedRoot;
+	s.NewScene();
+	fs::remove_all(root, ec);
+}
+
 TEST_CASE(SceneIO, SwitchingScenesAsksBeforeUnsavedChangesAreLost)
 {
 	s.NewScene();
@@ -10747,6 +10851,88 @@ TEST_CASE(Graph, CodegenOrdersNodesAndConvertsTypes)
 	CHECK(!none.ok);
 	REQUIRE(!none.errors.empty());
 	CHECK_MSG(none.errors.front().message.find("Material Output") != std::string::npos, none.errors.front().message);
+}
+
+TEST_CASE(ScreenGraph, EveryNodeAndTemplateCompiles)
+{
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	DXCManager* dxc = RizeEngine::GetDXCManager();
+	REQUIRE(dxc != nullptr);
+	const auto compiles = [&](const GeneratedGraphCode& code, const std::string& what) {
+		CHECK_MSG(code.ok, what + ": " + (code.errors.empty() ? std::string() : code.errors.front().message));
+		std::string error;
+		const auto blob = dxc->TryCompileShaderSource(PostProcess::ScreenGraphShaderSource(code.body), L"ScreenGraphTest.PS.hlsl", L"ps_6_0", &error);
+		CHECK_MSG(blob != nullptr, what + ": " + error);
+	};
+	// Every node the Screen domain offers (math, UV tools and the screen nodes) feeds the Screen Output
+	int checked = 0;
+	for (const NodeDef& def : lib.All()) {
+		if (!(def.domains & kDomainScreen) || def.isOutput) continue;
+		NodeGraph g;
+		g.kind = GraphKind::Screen;
+		const uint32_t node = g.AddNode(def.type, 0.0f, 0.0f, lib);
+		const uint32_t out = g.AddNode("Screen Output", 200.0f, 0.0f, lib);
+		std::string why;
+		bool linked = false;
+		for (const PinDef& pin : def.outputs) {
+			if (g.Connect(node, pin.name, out, "Color", lib, &why) || g.Connect(node, pin.name, out, "Intensity", lib, &why)) {
+				linked = true;
+				break;
+			}
+		}
+		if (!linked) continue; // e.g. Shader Function: no output until a file is chosen
+		compiles(GenerateGraphCode(g, lib, kDomainScreen), def.type);
+		++checked;
+	}
+	CHECK(checked >= 30);
+	// Particle-only and texture nodes are not offered: the screen shader has none of their inputs
+	for (const char* missing : { "Particle Age", "Texture Sample", "Mesh UV", "UV" }) {
+		const NodeDef* def = lib.Find(missing);
+		CHECK_MSG(def && !(def->domains & kDomainScreen), missing);
+	}
+
+	// Every template is a complete graph that compiles; Blank changes nothing
+	for (const char* name : kScreenTemplates) {
+		const NodeGraph g = MakeScreenTemplate(name);
+		CHECK(g.kind == GraphKind::Screen);
+		const auto out = std::find_if(g.nodes.begin(), g.nodes.end(), [](const GraphNode& n) { return n.type == "Screen Output"; });
+		REQUIRE(out != g.nodes.end());
+		CHECK_MSG(g.LinkInto(out->id, "Color") != nullptr, std::string(name) + ": nothing reaches the output");
+		CHECK_MSG(g.links.size() + 1 >= g.nodes.size(), std::string(name) + ": a node of the template is not connected");
+		compiles(GenerateGraphCode(g, lib, kDomainScreen), name);
+	}
+	CHECK(MakeScreenTemplate("Blank").nodes.size() == 2u);
+
+	// Saved and read back as a screen graph, found by its file name
+	NodeGraph back;
+	REQUIRE(NodeGraph::FromJson(MakeScreenTemplate("Radial Blur").ToJson(), back, nullptr));
+	CHECK(back.kind == GraphKind::Screen);
+	const GraphDomainInfo* domain = GraphDomainForFile("Assets/Effects/Hit.vfxscreen.json");
+	REQUIRE(domain != nullptr);
+	CHECK(domain->kind == GraphKind::Screen);
+	CHECK(std::string(EditorSuite::AssetIcon("Hit.vfxscreen.json")) == ICON_MD_PALETTE);
+
+	// The editor compiles a screen graph file and reports a broken one on its node
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "ScreenGraphProject";
+	std::error_code ec;
+	fs::create_directories(root / "Assets" / "Effects", ec);
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	std::ofstream(root / "Assets" / "Effects" / "Glitch.vfxscreen.json") << MakeScreenTemplate("Chromatic Glitch").ToJson();
+	const EffectMaterialEntry* entry = A::ScreenGraph(s, "Assets/Effects/Glitch.vfxscreen.json");
+	REQUIRE(entry != nullptr);
+	CHECK_MSG(entry->ok, entry->errors.empty() ? std::string() : entry->errors.front().message);
+	NodeGraph broken = MakeScreenTemplate("Blank");
+	const uint32_t code = broken.AddNode("Custom Code", -200.0f, 100.0f, lib);
+	broken.FindMutable(code)->texts["Code"] = "Out = not_a_variable;";
+	CHECK(broken.Connect(code, "Out", broken.nodes.front().id, "Color", lib, nullptr));
+	std::ofstream(root / "Assets" / "Effects" / "Broken.vfxscreen.json") << broken.ToJson();
+	entry = A::ScreenGraph(s, "Assets/Effects/Broken.vfxscreen.json");
+	REQUIRE(entry != nullptr);
+	CHECK(!entry->ok);
+	CHECK(!entry->errors.empty());
+	A::ProjectRoot(s) = savedRoot;
 }
 
 TEST_CASE(Graph, EveryNodeCompilesToHlsl)

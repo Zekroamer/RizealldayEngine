@@ -1015,8 +1015,10 @@ bool EditorSuite::SaveScene(const std::string& filePath)
 	isSceneDirty_ = false;
 	DiscardAutoSave(currentScenePath_); // an untitled scene saved for the first time leaves its copy behind otherwise
 	DiscardAutoSave(targetPath);
+	const bool newFile = currentScenePath_ != targetPath;
 	currentScenePath_ = targetPath;
 	currentSceneName_ = SceneNameFromPath(p);
+	if (newFile) NoteSceneOpened(currentScenePath_); // Save As / first save: it gets a tab
 	LogMessage(std::format("[Scene] Saved scene to: {}", targetPath), 0);
 	return true;
 }
@@ -1105,6 +1107,7 @@ bool EditorSuite::LoadScene(const std::string& filePath)
 	ResetUndoHistory();
 	isSceneDirty_ = false;
 	CheckForAutoSave(filePath);
+	NoteSceneOpened(currentScenePath_);
 
 	LogMessage(std::format("[Scene] Loaded scene from: {} ({} objects)", filePath, gameObjects_.size()), 0);
 	LoadMergeReport();

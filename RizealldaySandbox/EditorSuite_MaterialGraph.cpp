@@ -483,7 +483,9 @@ void EditorSuite::DrawGraphCanvasPane()
 				if (ImGui::Button(std::format("{}##New{}", Tr(t), d.extension).c_str(), ImVec2(160.0f, 0.0f))) {
 					const std::string path = CreateGraphFile(d.kind, materialNewName_[0] != '\0' ? std::string(materialNewName_) : std::string(t), t);
 					const bool fits = d.kind == GraphKind::Mesh ? (selectedObj && selectedObj->hasMesh)
-						: d.kind == GraphKind::Particle ? selectedParticles != nullptr : selectedMaterial != nullptr;
+						: d.kind == GraphKind::Particle ? selectedParticles != nullptr
+						: d.kind == GraphKind::Screen ? false // a screen effect belongs to no object
+						: selectedMaterial != nullptr;
 					if (!path.empty() && OpenMaterialGraph(path) && fits) AssignMaterialToSelection(path);
 				}
 				ImGui::SameLine();
@@ -1058,7 +1060,9 @@ void EditorSuite::DrawGraphPreviewPane()
 		}
 		ImGui::SetItemTooltip("%s", Tr("What the preview shows the graph on. Selected Object = the model of the object selected in the scene."));
 	}
-	if (MaterialPreviewActive()) {
+	if (graphDomain.kind == GraphKind::Screen) {
+		ImGui::TextWrapped("%s", Tr("Screen graphs have no preview here yet. The Problems list shows whether the shader compiles."));
+	} else if (MaterialPreviewActive()) {
 		const char* what = graphDomain.kind == GraphKind::Mesh ? Tr("Preview: this mesh graph, lit by a light from the camera's side")
 			: particleGraph ? Tr("Preview: this particle graph with its parameters at their defaults") : Tr("Preview: this material on a few particles (white, fading out)");
 		const std::string tip = std::string(what) + "\n" + Tr("Drag to turn around it, mouse wheel to move closer.");

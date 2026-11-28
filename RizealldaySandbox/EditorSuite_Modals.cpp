@@ -225,7 +225,18 @@ void EditorSuite::DrawBuildSettingsModal()
 		ImGui::Combo(TrId("Window Resolution"), &buildResolutionIndex_, resolutions, 3);
 		ImGui::Checkbox(TrId("Start in Fullscreen"), &buildFullscreen_);
 
-		ImGui::InputText(TrId("Startup Scene"), buildStartupSceneBuf_, sizeof(buildStartupSceneBuf_));
+		{
+			const std::string chosen = SceneAssetPath(buildStartupSceneBuf_);
+			const std::string preview = chosen.empty() ? std::string(buildStartupSceneBuf_) : chosen;
+			if (ImGui::BeginCombo(TrId("Startup Scene"), preview.c_str())) {
+				if (ImGui::IsWindowAppearing()) allScenesCache_ = ProjectScenes();
+				for (const std::string& path : allScenesCache_) {
+					if (ImGui::Selectable(path.c_str(), path == chosen)) SetProjectStartupScene(path); // also the project's startup scene
+				}
+				ImGui::EndCombo();
+			}
+			ImGui::SetItemTooltip("%s", Tr("The scene the exported game starts with. The star in the scene tabs marks it."));
+		}
 
 		ImGui::Separator();
 		if (ImGui::Button(TrId("[ Export Standalone Game ]"), ImVec2(200.0f, 28.0f))) {

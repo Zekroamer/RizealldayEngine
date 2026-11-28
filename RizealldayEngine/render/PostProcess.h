@@ -43,6 +43,9 @@ struct PostProcessSettings {
 /// Usage per view: Prepare (off-screen passes), bind the output target, Composite. UI is drawn after that.
 class PostProcess {
 public:
+	/// A screen graph's generated code inside a screen-effect pixel shader (Post.hlsli + ScreenGraph.hlsli): it reads
+	/// `uv` and `sceneColor`, writes `screenColor` / `screenIntensity`; the result is lerp(scene, screenColor, intensity)
+	static std::string ScreenGraphShaderSource(const std::string& code);
 	static constexpr int kMaxScreenEffects = 5; // the editor keeps the last one for its impact pulse
 	static constexpr int kBloomLevels = 5;
 	static constexpr int kScreenEffectParams = 16;

@@ -248,7 +248,7 @@ namespace {
 		def.type = type;
 		def.category = category;
 		def.tooltip = tooltip;
-		def.domains = kDomainMaterial | kDomainMesh;
+		def.domains = kDomainMaterial | kDomainMesh | kDomainScreen; // UV tools also bend the screen
 		return def;
 	}
 
@@ -267,8 +267,9 @@ namespace {
 	void RegisterMaterialNodes(NodeLibrary& lib)
 	{
 		const auto registerNode = [&lib](NodeDef def) {
-			if (def.domains & kDomainMesh) MeshDefaults(def);
+			if (def.domains & (kDomainMesh | kDomainScreen)) MeshDefaults(def);
 			if ((def.domains & kDomainMesh) && def.type != "Texture Sample") def.domains |= kDomainMeshVertex;
+			if (def.type == "Texture Sample") def.domains &= ~kDomainScreen; // screen graphs have no texture slots yet
 			lib.Register(std::move(def));
 		};
 		// ---- What the pixel knows ----
@@ -649,6 +650,128 @@ namespace {
 		}
 	}
 
+	void RegisterScreenNodes(NodeLibrary& lib)
+	{
+		const auto node = [](const char* type, const char* category, const char* tooltip) {
+			NodeDef def;
+			def.type = type;
+			def.category = category;
+			def.tooltip = tooltip;
+			def.domains = kDomainScreen;
+			return def;
+		};
+		const auto uvIn = [] { return Auto("UV", PinType::Float2, "uv", "Screen UV"); };
+		// ---- What the screen knows ----
+		{
+			NodeDef def = node("Screen UV", "Screen", "Where the pixel is on the screen: (0,0) top left, (1,1) bottom right.");
+			def.outputs = { Out("UV", PinType::Float2) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "uv;"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Texel Size", "Screen", "The size of one pixel in UV (1 / width, 1 / height): steps for your own blurs and outlines.");
+			def.outputs = { Out("Size", PinType::Float2) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "gTexelSize;"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Aspect Ratio", "Screen", "Width divided by height (1.78 for 16:9). Multiply UV.x by it for round shapes.");
+			def.outputs = { Out("Aspect", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "gTexelSize.y / max(gTexelSize.x, 1e-6);"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Scene Color", "Screen", "The rendered scene at UV (before tone mapping, so bright parts can be above 1). Bend the UV first to distort it.");
+			def.inputs = { uvIn() };
+			def.outputs = { Out("RGB", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenSceneColor(" + c.in[0] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Scene Depth", "Screen", "How far the scene is at UV: 0 near the camera, 1 at the far plane (not linear: far things are bunched up near 1).");
+			def.inputs = { uvIn() };
+			def.outputs = { Out("Depth", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "gDepth.SampleLevel(gPointSampler, " + c.in[0] + ", 0);"; };
+			lib.Register(def);
+		}
+		// ---- Ready-made effects ----
+		{
+			NodeDef def = node("Chromatic Aberration", "Screen Effects", "Pulls red and blue apart towards the edges: hits, glitches, a cheap lens.");
+			def.inputs = { uvIn(), In("Amount", PinType::Float, F(0.02f), "How far apart (0.02 = a little)."), In("Center", PinType::Float2, { 0.5f, 0.5f, 0.0f, 0.0f }) };
+			def.outputs = { Out("RGB", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenChromaticAberration(" + c.in[0] + ", " + c.in[1] + ", " + c.in[2] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Radial Blur", "Screen Effects", "Smears the scene towards Center: speed lines, dashes, explosions.");
+			def.inputs = { uvIn(), In("Center", PinType::Float2, { 0.5f, 0.5f, 0.0f, 0.0f }), In("Strength", PinType::Float, F(0.1f), "0 = none, 0.3 = strong.") };
+			def.outputs = { Out("RGB", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenRadialBlur(" + c.in[0] + ", " + c.in[1] + ", " + c.in[2] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Blur", "Screen Effects", "Softens the scene (3x3 box). Radius in pixels.");
+			def.inputs = { uvIn(), In("Radius", PinType::Float, F(2.0f), "Pixels between the samples.") };
+			def.outputs = { Out("RGB", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenBlur(" + c.in[0] + ", " + c.in[1] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Pixelate", "Screen Effects", "Snaps the UV to big square blocks. Feed it into Scene Color for a retro look.");
+			def.inputs = { uvIn(), In("Pixels Across", PinType::Float, F(160.0f), "How many blocks across the screen width.") };
+			def.outputs = { Out("UV", PinType::Float2) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenPixelate(" + c.in[0] + ", " + c.in[1] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Wave Distort", "Screen Effects", "Moves the UV in waves over time: underwater, heat haze, dizziness. Feed it into Scene Color.");
+			def.inputs = { uvIn(), In("Amplitude", PinType::Float, F(0.006f), "How far the pixels move (UV)."), In("Frequency", PinType::Float, F(20.0f), "Waves across the screen."),
+				In("Speed", PinType::Float, F(2.0f)), Auto("Time", PinType::Float, "gTime", "Game Time") };
+			def.outputs = { Out("UV", PinType::Float2) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + std::format("ScreenWave({}, {}, {}, {}, {});", c.in[0], c.in[1], c.in[2], c.in[3], c.in[4]); };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Vignette Mask", "Screen Effects", "1 in the middle, 0 in the corners. Multiply a colour by it, or use it as Intensity (damage flashes).");
+			def.inputs = { uvIn(), In("Radius", PinType::Float, F(0.9f), "Where the dark part starts (1 = the corners)."), In("Softness", PinType::Float, F(0.5f)) };
+			def.outputs = { Out("Mask", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenVignetteMask(" + c.in[0] + ", " + c.in[1] + ", " + c.in[2] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Depth Outline", "Screen Effects", "1 on the edges of objects (where the depth jumps): anime / toon outlines.");
+			def.inputs = { uvIn(), In("Thickness", PinType::Float, F(1.0f), "In pixels."), In("Threshold", PinType::Float, F(0.002f), "Smaller = more lines.") };
+			def.outputs = { Out("Edge", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenDepthEdge(" + c.in[0] + ", " + c.in[1] + ", " + c.in[2] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Scanlines", "Screen Effects", "Dark lines across the screen that roll slowly: old TVs and CRT monitors. Multiply the colour by it.");
+			def.inputs = { uvIn(), In("Lines", PinType::Float, F(240.0f), "Lines from top to bottom."), In("Strength", PinType::Float, F(0.3f), "How dark the lines are (0..1)."),
+				Auto("Time", PinType::Float, "gTime", "Game Time") };
+			def.outputs = { Out("Mask", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + std::format("ScreenScanlines({}, {}, {}, {});", c.in[0], c.in[1], c.in[2], c.in[3]); };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Color Adjust", "Screen Effects", "Brightness, contrast, saturation (0 = grey), hue shift (turns) and posterize (steps, 0 = off).");
+			def.inputs = { Auto("Color", PinType::Float3, "sceneColor.rgb", "Scene Color"), In("Brightness", PinType::Float, F(0.0f)), In("Contrast", PinType::Float, F(1.0f)),
+				In("Saturation", PinType::Float, F(1.0f)), In("Hue Shift", PinType::Float, F(0.0f), "0.5 = the opposite colours."), In("Posterize", PinType::Float, F(0.0f), "Colour steps per channel; 0 = off.") };
+			def.outputs = { Out("RGB", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) {
+				return c.Declare(0) + std::format("ScreenColorAdjust({}, {}, {}, {}, {}, {});", c.in[0], c.in[1], c.in[2], c.in[3], c.in[4], c.in[5]);
+			};
+			lib.Register(def);
+		}
+		// ---- Output ----
+		NodeDef def = node("Screen Output", "Output", "What the screen shows: Color mixed over the scene by Intensity (0 = the scene unchanged, 1 = only Color).");
+		def.isOutput = true;
+		def.inputs = { Auto("Color", PinType::Float3, "sceneColor.rgb", "Scene Color", "The new picture. Values above 1 glow through the bloom."),
+			In("Intensity", PinType::Float, F(1.0f), "How much of Color replaces the scene (fade an effect in and out with it).") };
+		def.emit = [](const NodeEmitContext& c) { return "screenColor = " + c.in[0] + ";\nscreenIntensity = " + c.in[1] + ";"; };
+		lib.Register(def);
+	}
+
 	void RegisterMaterialOutput(NodeLibrary& lib)
 	{
 		NodeDef def;
@@ -804,6 +927,7 @@ const NodeLibrary& NodeLibrary::Effects()
 		RegisterMaterialNodes(lib);
 		RegisterMaterialOutput(lib);
 		RegisterMeshNodes(lib);
+		RegisterScreenNodes(lib);
 		RegisterMeshOutput(lib);
 		RegisterParticleNodes(lib);
 		RegisterParticleOutputs(lib);

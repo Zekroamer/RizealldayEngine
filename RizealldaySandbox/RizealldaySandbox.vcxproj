@@ -200,6 +200,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClCompile Include="UIEditing.cpp" />
     <ClCompile Include="EditorSuite_UIEditor.cpp" />
     <ClCompile Include="EditorSuite_Effects.cpp" />
+    <ClCompile Include="EditorSuite_SceneTabs.cpp" />
     <ClCompile Include="EditorSuite_EffectTemplates.cpp" />
     <ClCompile Include="EditorSuite_EffectTree.cpp" />
     <ClCompile Include="EditorSuite_EffectTimeline.cpp" />
@@ -300,6 +301,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClInclude Include="EffectTree.h" />
     <ClInclude Include="EditorTheme.h" />
     <ClInclude Include="EditorLayout.h" />
+    <ClInclude Include="SceneTabs.h" />
     <ClInclude Include="EffectLayerList.h" />
     <ClInclude Include="EffectParamTabs.h" />
     <ClInclude Include="Timeline.h" />
