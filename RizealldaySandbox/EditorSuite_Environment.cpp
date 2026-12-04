@@ -82,14 +82,25 @@ void EditorSuite::DrawPostProcessSettingsUI()
 	ImGui::Spacing();
 	ImGui::TextColored(ImVec4(0.3f, 0.7f, 1.0f, 1.0f), "%s", Tr("Screen Effects"));
 	ImGui::Separator();
-	if (screenEffectStudioFiles_.empty()) screenEffectStudioFiles_ = ListScreenEffectShaders("shaders");
+	// Shader files of the engine and the project's screen graphs (Assets/..., made in the Effect Studio)
+	const auto listEffects = [this] {
+		std::vector<std::string> files = ListScreenEffectShaders("shaders");
+		if (!currentProjectRoot_.empty()) {
+			for (const std::string& guid : AssetDb().AllGuids()) {
+				std::string path = AssetDb().PathForGuid(guid);
+				if (path.ends_with(".vfxscreen.json")) files.push_back(std::move(path));
+			}
+		}
+		return files;
+	};
+	if (screenEffectStudioFiles_.empty()) screenEffectStudioFiles_ = listEffects();
 	if (screenEffectStudioFiles_.empty()) {
 		ImGui::TextDisabled("%s", Tr("No ScreenEffect.*.PS.hlsl shaders in the shaders folder"));
 	} else {
 		screenEffectStudioShader_ = std::clamp(screenEffectStudioShader_, 0, static_cast<int>(screenEffectStudioFiles_.size()) - 1);
 		const std::string& current = screenEffectStudioFiles_[screenEffectStudioShader_];
 		if (ImGui::BeginCombo(TrId("Shader"), current.c_str())) {
-			screenEffectStudioFiles_ = ListScreenEffectShaders("shaders"); // new files show up when the list opens
+			screenEffectStudioFiles_ = listEffects(); // new files show up when the list opens
 			for (int i = 0; i < static_cast<int>(screenEffectStudioFiles_.size()); ++i) {
 				if (ImGui::Selectable(screenEffectStudioFiles_[i].c_str(), i == screenEffectStudioShader_)) {
 					screenEffectStudioShader_ = i;
@@ -98,8 +109,10 @@ void EditorSuite::DrawPostProcessSettingsUI()
 			}
 			ImGui::EndCombo();
 		}
-		const std::string file = "shaders/" + screenEffectStudioFiles_[(std::min)(screenEffectStudioShader_, static_cast<int>(screenEffectStudioFiles_.size()) - 1)];
-		if (screenEffectStudioHint_.empty()) screenEffectStudioHint_ = ScreenEffectShaderHint(file);
+		const std::string& chosen = screenEffectStudioFiles_[(std::min)(screenEffectStudioShader_, static_cast<int>(screenEffectStudioFiles_.size()) - 1)];
+		const bool graph = chosen.ends_with(".vfxscreen.json");
+		const std::string file = graph ? ResolveAssetPath(chosen) : "shaders/" + chosen;
+		if (screenEffectStudioHint_.empty()) screenEffectStudioHint_ = graph ? std::string(Tr("A screen graph: open it in the Effect Studio to edit it. Edits show at once.")) : ScreenEffectShaderHint(file);
 		if (!screenEffectStudioHint_.empty()) {
 			ImGui::PushTextWrapPos(0.0f);
 			ImGui::TextDisabled("%s", screenEffectStudioHint_.c_str());

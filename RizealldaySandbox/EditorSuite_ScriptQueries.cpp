@@ -1262,8 +1262,81 @@ PostProcessSettings EditorSuite::EffectivePostSettings() const
 	return s;
 }
 
+bool EditorSuite::ApplyScreenGraphSlot(int slot, std::string* error)
+{
+	ScreenGraphSlot& s = screenGraphSlots_[slot];
+	const EffectMaterialEntry* entry = GetScreenGraph(s.asset);
+	if (!entry || !entry->ok) {
+		// A broken graph shows the scene unchanged (its problems are on its nodes in the graph window)
+		s.key = entry ? entry->key : 0;
+		postProcess_.ClearScreenEffect(slot);
+#ifdef USE_IMGUI
+		scenePostProcess_.ClearScreenEffect(slot);
+#endif
+		if (error) *error = entry && !entry->errors.empty() ? entry->errors.front().message : std::string("The screen graph could not be read.");
+		return false;
+	}
+	s.key = entry->key;
+	const bool ok = postProcess_.SetScreenEffectSource(slot, entry->key, entry->body, s.params, error);
+#ifdef USE_IMGUI
+	if (ok) scenePostProcess_.SetScreenEffectSource(slot, entry->key, entry->body, s.params, nullptr);
+#endif
+	return ok;
+}
+
+int EditorSuite::ScreenGraphSlotOf(const std::string& asset) const
+{
+	for (int slot = 0; slot < kImpactEffectSlot; ++slot) {
+		if (!asset.empty() && screenGraphSlots_[slot].asset == asset) return slot;
+	}
+	return -1;
+}
+
+int EditorSuite::ShowScreenGraph(const std::string& asset)
+{
+	if (const int shown = ScreenGraphSlotOf(asset); shown >= 0) return shown;
+	int slot = 0;
+	for (int i = 0; i < kImpactEffectSlot; ++i) {
+		if (screenGraphSlots_[i].asset.empty() && !postProcess_.HasScreenEffect(i)) {
+			slot = i;
+			break;
+		}
+	}
+	screenGraphSlots_[slot] = {};
+	screenGraphSlots_[slot].asset = asset;
+	std::string error;
+	if (!ApplyScreenGraphSlot(slot, &error)) LogMessage("[ScreenEffect] " + asset + ": " + error, 1); // shows once the graph is fixed
+	return slot;
+}
+
+void EditorSuite::RefreshScreenGraphSlots()
+{
+	for (int slot = 0; slot < PostProcess::kMaxScreenEffects; ++slot) {
+		ScreenGraphSlot& s = screenGraphSlots_[slot];
+		if (s.asset.empty()) continue;
+		const EffectMaterialEntry* entry = GetScreenGraph(s.asset); // rechecks the file twice a second
+		const uint64_t now = entry ? entry->key : 0;
+		const bool okNow = entry && entry->ok;
+		if (now != s.key || okNow != postProcess_.HasScreenEffect(slot)) ApplyScreenGraphSlot(slot, nullptr);
+	}
+}
+
 bool EditorSuite::SetScreenEffectInViews(int slot, const std::wstring& shaderFile, const float params[PostProcess::kScreenEffectParams], std::string* error)
 {
+	if (slot < 0 || slot >= PostProcess::kMaxScreenEffects) {
+		if (error) *error = "Screen effect slot out of range";
+		return false;
+	}
+	if (shaderFile.ends_with(L".vfxscreen.json")) {
+		ScreenGraphSlot& s = screenGraphSlots_[slot];
+		const std::filesystem::path file(shaderFile);
+		const std::string asset = AssetDb().ToAssetPath(std::filesystem::absolute(file).string());
+		s.asset = asset.empty() ? file.generic_string() : asset;
+		if (params) std::copy(params, params + PostProcess::kScreenEffectParams, s.params);
+		else std::fill(std::begin(s.params), std::end(s.params), 0.0f);
+		return ApplyScreenGraphSlot(slot, error);
+	}
+	screenGraphSlots_[slot] = {};
 	const bool ok = postProcess_.SetScreenEffect(slot, shaderFile, params, error);
 #ifdef USE_IMGUI
 	if (ok) scenePostProcess_.SetScreenEffect(slot, shaderFile, params, nullptr);
@@ -1273,6 +1346,7 @@ bool EditorSuite::SetScreenEffectInViews(int slot, const std::wstring& shaderFil
 
 void EditorSuite::ClearScreenEffectInViews(int slot)
 {
+	if (slot >= 0 && slot < PostProcess::kMaxScreenEffects) screenGraphSlots_[slot] = {};
 	postProcess_.ClearScreenEffect(slot);
 #ifdef USE_IMGUI
 	scenePostProcess_.ClearScreenEffect(slot);
@@ -1281,6 +1355,7 @@ void EditorSuite::ClearScreenEffectInViews(int slot)
 
 void EditorSuite::ClearAllScreenEffects()
 {
+	for (ScreenGraphSlot& s : screenGraphSlots_) s = {};
 	postProcess_.ClearScreenEffects();
 #ifdef USE_IMGUI
 	scenePostProcess_.ClearScreenEffects();

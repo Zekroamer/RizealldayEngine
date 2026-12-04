@@ -1659,5 +1659,11 @@
 	"Retro CRT & Pixel": "レトロ CRT ＆ ピクセル",
 	"Anime Depth Outline": "アニメ調の輪郭線",
 	"Underwater Ripple": "水中の揺らぎ",
-	"Slash Cut": "斬撃カット"
+	"Slash Cut": "斬撃カット",
+	"A screen graph: open it in the Effect Studio to edit it. Edits show at once.": "スクリーングラフ：エフェクトスタジオで開いて編集します。編集はすぐに反映されます。",
+	"Back": "戻る",
+	"Name of the new graph": "新しいグラフの名前",
+	"Show on Screen": "画面に表示",
+	"Stop Showing": "表示をやめる",
+	"Shows this screen effect in the Game view (and in the Scene view while Post FX is on). Play clears it: in the game, a script shows it with SetScreenEffect.": "このスクリーンエフェクトをゲームビューに表示します（Post FX がオンならシーンビューにも）。再生すると消えます：ゲーム中はスクリプトの SetScreenEffect で表示します。"
 }

@@ -72,6 +72,9 @@ public:
 	/// Applies a pixel shader (see shaders/Post.hlsli) to the HDR scene, in slot order. Compiled once per file;
 	/// a shader that does not compile returns false with the reason in `error` and leaves the slot empty.
 	bool SetScreenEffect(int slot, const std::wstring& shaderFile, const float params[kScreenEffectParams], std::string* error);
+	/// The same from shader text (a screen graph, see ScreenGraphShaderSource). `key` names the compiled shader: the same key
+	/// is compiled once; pipelines of keys no slot uses any more are released (an edited graph gets a new key).
+	bool SetScreenEffectSource(int slot, uint64_t key, const std::string& source, const float params[kScreenEffectParams], std::string* error);
 	void ClearScreenEffect(int slot);
 	void ClearScreenEffects();
 	bool HasScreenEffect(int slot) const;

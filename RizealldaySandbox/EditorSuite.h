@@ -591,6 +591,8 @@ public:
 	void DrawOrbitPreviewImage(const char* id, float side, OrbitView& view, const char* tooltip);
 	void RenderPreviewPanel(ID3D12GraphicsCommandList* cmdList); // graph window or Effect Editor preview, into modelPreviewRT_
 	/// Decals, then the objects RenderScene3D held back (decalExcluded_). Call right after RenderScene3D.
+	/// Only the decals (no held-back objects); onlyEffectRoot != 0 = the decals of that effect (Effect Studio Viewer)
+	void DrawDecalMarks(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target, uint32_t onlyEffectRoot);
 	void DrawDecals(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target);
 	/// Moving things (Rigidbody, skinned models) are drawn after the decals, so a mark on the floor never paints a character
 	static bool ReceivesDecals(const GameObject& obj, const Model* model);
@@ -1326,6 +1328,19 @@ private:
 	// Screen effects go to the Game view's PostProcess and to the Scene view preview's
 	bool SetScreenEffectInViews(int slot, const std::wstring& shaderFile, const float params[PostProcess::kScreenEffectParams], std::string* error);
 	void ClearScreenEffectInViews(int slot);
+	// Slots that show a screen graph (.vfxscreen.json): an edit of the file shows at once, a graph that breaks clears the slot
+	struct ScreenGraphSlot {
+		std::string asset;  // "" = the slot shows a shader file (or nothing)
+		uint64_t key = 0;   // the compiled version shown
+		float params[PostProcess::kScreenEffectParams] = {};
+	};
+	ScreenGraphSlot screenGraphSlots_[PostProcess::kMaxScreenEffects];
+	bool ApplyScreenGraphSlot(int slot, std::string* error);
+	void RefreshScreenGraphSlots();
+	/// Editor "Show on Screen": the slot that shows this screen graph ("Assets/..."), -1 when none does
+	int ScreenGraphSlotOf(const std::string& asset) const;
+	/// Puts the screen graph into the first free slot (slot 0 when all are taken); a graph already shown keeps its slot. Returns the slot.
+	int ShowScreenGraph(const std::string& asset);
 	void ClearAllScreenEffects();
 	double physicsAccumulator_ = 0.0; // leftover time for the next fixed physics step
 	std::unique_ptr<Physics::PhysicsWorld> physicsWorld_; // created on first use

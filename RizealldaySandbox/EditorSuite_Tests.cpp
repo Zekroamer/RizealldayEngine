@@ -208,6 +208,14 @@ struct EditorSuiteTestAccess {
 	static bool& GameViewShown(EditorSuite& s) { return s.gameViewShown_; }
 	static bool SceneViewRendered(const EditorSuite& s) { return s.sceneViewRenderedThisFrame_; }
 	static const EffectMaterialEntry* ScreenGraph(EditorSuite& s, const std::string& path) { return s.GetScreenGraph(path); }
+	static void RefreshScreenGraphs(EditorSuite& s) { s.RefreshScreenGraphSlots(); }
+	static int ScreenGraphSlotOf(EditorSuite& s, const std::string& asset) { return s.ScreenGraphSlotOf(asset); }
+	static int ShowScreenGraph(EditorSuite& s, const std::string& asset) { return s.ShowScreenGraph(asset); }
+	static bool SetScreenEffect(EditorSuite& s, int slot, const std::wstring& file, const float* params, std::string* error) { return s.SetScreenEffectInViews(slot, file, params, error); }
+	static void ClearScreenEffect(EditorSuite& s, int slot) { s.ClearScreenEffectInViews(slot); }
+	static void ClearScreenEffects(EditorSuite& s) { s.ClearAllScreenEffects(); }
+	static RenderTexture& PreviewSceneRT(EditorSuite& s) { return s.previewSceneRT_; }
+	static void ForceGraphRecheck(EditorSuite& s) { for (auto& caches : s.graphCaches_) for (auto& [path, entry] : caches) entry.lastCheck = -1.0; }
 	static float& SceneViewAspect(EditorSuite& s) { return s.sceneViewAspect_; }
 	static float* GameViewRect(EditorSuite& s) { return s.gameViewRect_; }
 	static const std::string& EditorTheme(const EditorSuite& s) { return s.editorTheme_; }
@@ -4727,6 +4735,18 @@ TEST_CASE(UI, EditorThemesAreReadableAndSwitch)
 	const ImVec4 bg = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
 	CHECK_NEAR(bg.x, kEditorThemes[2].bgPanel.r, 1e-6f);
 	CHECK_NEAR(ImGui::GetStyle().Colors[ImGuiCol_CheckMark].y, kEditorThemes[2].accent.g, 1e-6f);
+	// Text fields stand out on windows AND on the darker child panes: an outline, and a background unlike the pane's
+	for (const EditorThemePalette& theme : kEditorThemes) {
+		A::ApplyTheme(s, theme.name);
+		const ImGuiStyle& style = ImGui::GetStyle();
+		CHECK(style.FrameBorderSize >= 1.0f);
+		const ImVec4 o = style.Colors[ImGuiCol_Border];
+		const ThemeColor outline{ o.x, o.y, o.z, 1.0f };
+		for (const ThemeColor& pane : { theme.bgDark, theme.bgPanel }) {
+			CHECK_MSG(ThemeContrastRatio(outline, pane) >= 1.3f, std::format("{}: field outline contrast {:.2f}", theme.name, ThemeContrastRatio(outline, pane)));
+		}
+		CHECK(style.Colors[ImGuiCol_FrameBg].x != style.Colors[ImGuiCol_ChildBg].x);
+	}
 	A::ApplyTheme(s, saved);
 }
 
@@ -6896,6 +6916,109 @@ TEST_CASE(Post, SettingsAreSavedPerSceneAndOldScenesStayOff)
 	CHECK_NEAR(s.PostSettings().letterbox, 0.5f, 1e-5f);
 	s.StopPlayMode();
 	CHECK_NEAR(s.PostSettings().exposure, 1.0f, 1e-5f);
+}
+
+TEST_CASE(ScreenGraph, GraphsRunInScreenEffectSlotsAndFollowEdits)
+{
+	namespace fs = std::filesystem;
+	BuildBaselineScene(s);
+	UIRenderer::GetInstance()->Clear();
+	A::State(s) = EditorSceneState::Play;
+	EngineAPI& api = A::Api(s);
+	const std::vector<float> plain = CaptureGameViewSignature(s);
+	REQUIRE(plain.size() == kSignatureColumns * kSignatureRows * 3);
+
+	const fs::path root = A::TempRoot() / "ScreenGraphSlots";
+	std::error_code ec;
+	fs::create_directories(root / "Assets" / "Effects", ec);
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	// A graph that paints the whole screen one colour
+	const auto solid = [&](Vector4 color) {
+		NodeGraph g = MakeScreenTemplate("Blank");
+		g.nodes.erase(std::remove_if(g.nodes.begin(), g.nodes.end(), [](const GraphNode& n) { return n.type == "Scene Color"; }), g.nodes.end());
+		g.links.clear();
+		const uint32_t c = g.AddNode("Color", -200.0f, 0.0f, lib);
+		g.FindMutable(c)->values["Color"] = color;
+		g.Connect(c, "RGB", g.nodes.front().id, "Color", lib, nullptr);
+		return g.ToJson();
+	};
+	const fs::path file = root / "Assets" / "Effects" / "Paint.vfxscreen.json";
+	std::ofstream(file) << solid({ 0.0f, 1.0f, 0.0f, 1.0f });
+	const std::string asset = "Assets/Effects/Paint.vfxscreen.json";
+
+	// A script sets a screen graph like a shader file: it shows in the Game view
+	REQUIRE(api.setScreenEffect(api.hostContext, 0, asset.c_str(), nullptr));
+	std::vector<float> result = CaptureGameViewSignature(s);
+	CHECK(SignatureCell(result, 8, 4, 1) > 250.0f);
+	CHECK(SignatureCell(result, 8, 4, 0) < 3.0f);
+
+	// The file is edited (the graph window saves): the slot shows the new version without being set again
+	std::ofstream(file, std::ios::trunc) << solid({ 1.0f, 0.0f, 0.0f, 1.0f });
+	fs::last_write_time(file, fs::last_write_time(file) + std::chrono::seconds(2));
+	A::ForceGraphRecheck(s);
+	A::RefreshScreenGraphs(s);
+	result = CaptureGameViewSignature(s);
+	CHECK_MSG(SignatureCell(result, 8, 4, 0) > 250.0f, std::format("red {:.1f}", SignatureCell(result, 8, 4, 0)));
+
+	// A graph that breaks: the scene shows unchanged (pass-through), and comes back when the graph is fixed
+	NodeGraph broken = MakeScreenTemplate("Blank");
+	const uint32_t code = broken.AddNode("Custom Code", -200.0f, 100.0f, lib);
+	broken.FindMutable(code)->texts["Code"] = "Out = not_a_variable;";
+	broken.Connect(code, "Out", broken.nodes.front().id, "Color", lib, nullptr);
+	std::ofstream(file, std::ios::trunc) << broken.ToJson();
+	fs::last_write_time(file, fs::last_write_time(file) + std::chrono::seconds(4));
+	A::ForceGraphRecheck(s);
+	A::RefreshScreenGraphs(s);
+	CHECK(!s.PostEffects().HasScreenEffect(0));
+	CHECK_NEAR(LargestSignatureDifference(plain, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+	std::ofstream(file, std::ios::trunc) << solid({ 0.0f, 0.0f, 1.0f, 1.0f });
+	fs::last_write_time(file, fs::last_write_time(file) + std::chrono::seconds(6));
+	A::ForceGraphRecheck(s);
+	A::RefreshScreenGraphs(s);
+	CHECK(s.PostEffects().HasScreenEffect(0));
+	CHECK(SignatureCell(CaptureGameViewSignature(s), 8, 4, 2) > 250.0f);
+
+	// A template that reads the scene: it changes the picture without replacing it
+	std::ofstream(root / "Assets" / "Effects" / "Blur.vfxscreen.json") << MakeScreenTemplate("Radial Blur").ToJson();
+	REQUIRE(api.setScreenEffect(api.hostContext, 0, "Assets/Effects/Blur.vfxscreen.json", nullptr));
+	const float blurred = LargestSignatureDifference(plain, CaptureGameViewSignature(s));
+	CHECK_MSG(blurred > 3.0f && blurred < 200.0f, std::format("{:.1f}", blurred));
+
+	api.setScreenEffect(api.hostContext, 0, nullptr, nullptr);
+	CHECK_NEAR(LargestSignatureDifference(plain, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+	A::State(s) = EditorSceneState::Edit;
+	A::ProjectRoot(s) = savedRoot;
+}
+
+TEST_CASE(ScreenGraph, ShowOnScreenTakesAFreeSlotOnce)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "ScreenGraphShow";
+	std::error_code ec;
+	fs::create_directories(root / "Assets" / "Effects", ec);
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	A::ClearScreenEffects(s);
+	std::ofstream(root / "Assets" / "Effects" / "Glitch.vfxscreen.json") << MakeScreenTemplate("Chromatic Glitch").ToJson();
+	const std::string glitch = "Assets/Effects/Glitch.vfxscreen.json";
+
+	// Slot 0 is taken by a shader file: the graph goes to the next free slot, and a second Show keeps it there
+	float params[PostProcess::kScreenEffectParams] = {};
+	REQUIRE(A::SetScreenEffect(s, 0, L"shaders/ScreenEffect.RadialBlur.PS.hlsl", params, nullptr));
+	CHECK(A::ScreenGraphSlotOf(s, glitch) == -1);
+	CHECK(A::ShowScreenGraph(s, glitch) == 1);
+	CHECK(s.PostEffects().HasScreenEffect(1));
+	CHECK(A::ShowScreenGraph(s, glitch) == 1);
+	CHECK(A::ScreenGraphSlotOf(s, glitch) == 1);
+	// Stop Showing frees it; the shader file stays
+	A::ClearScreenEffect(s, 1);
+	CHECK(A::ScreenGraphSlotOf(s, glitch) == -1);
+	CHECK(!s.PostEffects().HasScreenEffect(1));
+	CHECK(s.PostEffects().HasScreenEffect(0));
+	A::ClearScreenEffects(s);
+	A::ProjectRoot(s) = savedRoot;
 }
 
 TEST_CASE(Post, ScreenEffectsRunReadDepthAndSurviveBrokenShaders)
@@ -12764,6 +12887,53 @@ TEST_CASE(Vfx, EffectEditorPreviewShowsTheEffect)
 
 	A::ShowEffectEditor(s) = false;
 	s.QueueDeleteGameObjectById(decoyId);
+	s.QueueDeleteGameObjectById(root);
+	s.ProcessPendingDeletes();
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Vfx, EffectStudioViewerShowsTheEffectsDecals)
+{
+	A::State(s) = EditorSceneState::Edit;
+	A::CloseMaterialGraph(s);
+	GpuParticles::GetInstance()->Clear();
+	REQUIRE(A::PreviewSceneRT(s).IsInitialized());
+	// An effect with a flat mesh and a red additive decal on it, far from anything else
+	const uint32_t root = s.CreateEffectFromTemplate("Magic Aura", { -40.0f, 1.0f, 30.0f });
+	REQUIRE(root != 0);
+	const uint32_t floor = s.AddEffectLayer(root, EditorSuite::EffectLayerKind::Mesh);
+	const uint32_t mark = s.AddEffectLayer(root, EditorSuite::EffectLayerKind::Decal);
+	REQUIRE(floor != 0 && mark != 0);
+	GameObject* floorObj = s.FindGameObjectById(floor, false);
+	floorObj->scale = { 12.0f, 0.05f, 12.0f };
+	GameObject* markObj = s.FindGameObjectById(mark, false);
+	markObj->scale = { 10.0f, 2.0f, 10.0f };
+	auto* decal = markObj->components.Get<DecalComponent>(kDecalComponent);
+	REQUIRE(decal != nullptr);
+	decal->color = { 1.0f, 0.0f, 0.0f, 1.0f };
+	decal->intensity = 8.0f;
+	decal->additive = true;
+	s.UpdateWorldMatrices();
+	const auto picture = [&] {
+		std::vector<float> last;
+		for (int i = 0; i < 8; ++i) last = CaptureViewSignature(s, A::PreviewRT(s));
+		return last;
+	};
+	const auto redLead = [](const std::vector<float>& p) {
+		float best = -255.0f;
+		for (size_t i = 0; i + 2 < p.size(); i += 3) best = (std::max)(best, p[i] - (std::max)(p[i + 1], p[i + 2]));
+		return best;
+	};
+	A::ShowEffectEditor(s) = true;
+	s.StartEffectPreview(root);
+	const std::vector<float> withDecal = picture();
+	markObj = s.FindGameObjectById(mark, false);
+	markObj->isActive = false;
+	const std::vector<float> withoutDecal = picture();
+	CHECK_MSG(redLead(withDecal) > redLead(withoutDecal) + 20.0f,
+		std::format("the decal shows in the Viewer: red lead {:.0f} with, {:.0f} without", redLead(withDecal), redLead(withoutDecal)));
+	s.StopEffectPreview();
+	A::ShowEffectEditor(s) = false;
 	s.QueueDeleteGameObjectById(root);
 	s.ProcessPendingDeletes();
 	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);

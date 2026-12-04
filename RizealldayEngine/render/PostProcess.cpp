@@ -406,6 +406,42 @@ bool PostProcess::SetScreenEffect(int slot, const std::wstring& shaderFile, cons
 	return true;
 }
 
+bool PostProcess::SetScreenEffectSource(int slot, uint64_t key, const std::string& source, const float params[kScreenEffectParams], std::string* error)
+{
+	if (slot < 0 || slot >= kMaxScreenEffects) {
+		if (error) *error = "Screen effect slot out of range";
+		return false;
+	}
+	const std::wstring name = L"graph:" + std::to_wstring(key);
+	auto it = effectPsos_.find(name);
+	if (it == effectPsos_.end()) {
+		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
+		std::string compileError;
+		auto blob = dxc_->TryCompileShaderSource(source, L"ScreenGraph.PS.hlsl", L"ps_6_0", &compileError);
+		if (blob) pso = CreatePso(blob.Get(), DirectXCommon::kSceneColorFormat, false, false);
+		if (!pso && error) *error = blob ? "Could not create the pipeline" : compileError;
+		it = effectPsos_.emplace(name, pso).first;
+	}
+	if (!it->second) {
+		effects_[slot] = {};
+		return false;
+	}
+	effects_[slot].pso = it->second.Get();
+	if (params) std::memcpy(effects_[slot].params, params, sizeof(effects_[slot].params));
+	// Older versions of edited graphs: released once no slot draws with them (frames in flight may still)
+	for (auto old = effectPsos_.begin(); old != effectPsos_.end();) {
+		const bool graph = old->first.starts_with(L"graph:");
+		const bool used = std::any_of(std::begin(effects_), std::end(effects_), [&](const ScreenEffect& e) { return e.pso == old->second.Get(); });
+		if (graph && !used && old->first != name) {
+			if (old->second) dxCommon_->DeferRelease(old->second);
+			old = effectPsos_.erase(old);
+		} else {
+			++old;
+		}
+	}
+	return true;
+}
+
 void PostProcess::ClearScreenEffect(int slot)
 {
 	if (slot >= 0 && slot < kMaxScreenEffects) effects_[slot] = {};

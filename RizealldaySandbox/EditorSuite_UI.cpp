@@ -1,4 +1,7 @@
 ﻿#include "EditorSuiteInternal.h"
+#ifdef USE_IMGUI
+#include <imgui_internal.h> // HoveredWindow: is a floating window in front of a panel gap
+#endif
 #include "GraphDomain.h"
 
 void EditorSuite::DrawEditorUI(float deltaTime)
@@ -159,7 +162,7 @@ void EditorSuite::ApplyEditorTheme(const std::string& name)
 	style.WindowBorderSize = 1.0f;
 	style.ChildBorderSize = 1.0f;
 	style.PopupBorderSize = 1.0f;
-	style.FrameBorderSize = 0.0f;
+	style.FrameBorderSize = 1.0f; // fields and buttons get an outline: a field is visible on any background
 	style.WindowPadding = ImVec2(8.0f, 8.0f);
 	style.FramePadding = ImVec2(8.0f, 4.0f);
 	style.ItemSpacing = ImVec2(8.0f, 5.0f);
@@ -186,9 +189,9 @@ void EditorSuite::ApplyEditorTheme(const std::string& name)
 	colors[ImGuiCol_WindowBg]             = bgPanel;
 	colors[ImGuiCol_ChildBg]              = bgDark;
 	colors[ImGuiCol_PopupBg]              = c(theme.popup);
-	colors[ImGuiCol_Border]               = border;
+	colors[ImGuiCol_Border]               = c(theme.bgActive); // panel and field outlines
 	colors[ImGuiCol_BorderShadow]         = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-	colors[ImGuiCol_FrameBg]              = bgDark;
+	colors[ImGuiCol_FrameBg]              = border; // fields sit lower than the pane around them (the darkest tone)
 	colors[ImGuiCol_FrameBgHovered]       = bgHover;
 	colors[ImGuiCol_FrameBgActive]        = bgActive;
 	colors[ImGuiCol_TitleBg]              = bgDark;
@@ -1136,7 +1139,10 @@ void EditorSuite::DrawEditorLayoutDividers()
 	else if (a.rightShown && hoverV(rightEdge)) hovered = 1;
 	else if (a.bottomShown && hoverH(bottomEdge)) hovered = 2;
 	const bool popupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
-	const bool free = !popupOpen && !ImGui::IsAnyItemActive() && layoutDrag_.divider < 0;
+	// A floating window (Effect Studio, Animator, ...) in front of a gap gets the mouse: the panels are NoMove, floating windows are not
+	const ImGuiWindow* over = ImGui::GetCurrentContext()->HoveredWindow;
+	const bool floatingInFront = over && !(over->RootWindow->Flags & ImGuiWindowFlags_NoMove);
+	const bool free = !popupOpen && !floatingInFront && !ImGui::IsAnyItemActive() && layoutDrag_.divider < 0;
 	if (free && hovered >= 0) {
 		ImGui::SetMouseCursor(hovered == 2 ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
 		if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {

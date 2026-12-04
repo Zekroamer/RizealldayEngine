@@ -304,6 +304,13 @@ void EditorSuite::DrawProjectAndConsolePanel()
 							assetDeleteTarget_ = p;
 							openAssetDeletePopup_ = true;
 						}
+						if (!isDirectory && assetPath.ends_with(".vfxscreen.json")) {
+							const int shownSlot = ScreenGraphSlotOf(assetPath);
+							if (ImGui::MenuItem(shownSlot >= 0 ? TrId("Stop Showing") : TrId("Show on Screen"))) {
+								if (shownSlot >= 0) ClearScreenEffectInViews(shownSlot);
+								else ShowScreenGraph(assetPath);
+							}
+						}
 						if (const std::string file = p.filename().string(); !isDirectory && file.ends_with(".prefab.json") && ImGui::MenuItem(TrId("Open in Prefab Mode"))) {
 							OpenPrefabMode(file.substr(0, file.size() - std::string_view(".prefab.json").size()));
 						}

@@ -1659,5 +1659,11 @@
 	"Retro CRT & Pixel": "CRT & Piksel Retro",
 	"Anime Depth Outline": "Garis Tepi Anime",
 	"Underwater Ripple": "Riak Bawah Air",
-	"Slash Cut": "Tebasan"
+	"Slash Cut": "Tebasan",
+	"A screen graph: open it in the Effect Studio to edit it. Edits show at once.": "Graph layar: buka di Effect Studio untuk mengeditnya. Perubahan langsung terlihat.",
+	"Back": "Kembali",
+	"Name of the new graph": "Nama graph baru",
+	"Show on Screen": "Tampilkan di Layar",
+	"Stop Showing": "Berhenti Menampilkan",
+	"Shows this screen effect in the Game view (and in the Scene view while Post FX is on). Play clears it: in the game, a script shows it with SetScreenEffect.": "Menampilkan efek layar ini di Game view (dan di Scene view saat Post FX menyala). Play menghapusnya: di dalam game, script menampilkannya dengan SetScreenEffect."
 }

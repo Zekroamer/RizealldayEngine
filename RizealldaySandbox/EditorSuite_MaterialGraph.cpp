@@ -474,23 +474,31 @@ void EditorSuite::DrawGraphCanvasPane()
 
 	// Nothing open: start from a template of any graph domain, or open one of the project's graphs
 	if (materialEditorPath_.empty()) {
-		ImGui::SetNextItemWidth(220.0f);
-		ImGui::InputTextWithHint(TrId("Name"), Tr("(the template's name)"), materialNewName_, sizeof(materialNewName_));
+		ImGui::BeginChild("##GraphStartPage", ImVec2(0.0f, 0.0f), false); // the canvas pane does not scroll: this page does
+		ImGui::SetNextItemWidth(260.0f);
+		ImGui::InputTextWithHint(TrId("Name of the new graph"), Tr("(the template's name)"), materialNewName_, sizeof(materialNewName_));
+		constexpr float kTemplateButtonWidth = 160.0f;
 		for (const GraphDomainInfo& d : GraphDomains()) {
 			ImGui::SeparatorText(Tr(d.title));
 			ImGui::TextWrapped("%s", Tr(d.description));
+			const float lineRight = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+			bool first = true;
 			for (const char* t : d.templates) {
-				if (ImGui::Button(std::format("{}##New{}", Tr(t), d.extension).c_str(), ImVec2(160.0f, 0.0f))) {
+				// Wrap: the next button goes on this line only while it fits
+				if (!first && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + kTemplateButtonWidth <= lineRight) ImGui::SameLine();
+				first = false;
+				if (ImGui::Button(std::format("{}##New{}", Tr(t), d.extension).c_str(), ImVec2(kTemplateButtonWidth, 0.0f))) {
 					const std::string path = CreateGraphFile(d.kind, materialNewName_[0] != '\0' ? std::string(materialNewName_) : std::string(t), t);
 					const bool fits = d.kind == GraphKind::Mesh ? (selectedObj && selectedObj->hasMesh)
 						: d.kind == GraphKind::Particle ? selectedParticles != nullptr
-						: d.kind == GraphKind::Screen ? false // a screen effect belongs to no object
+						: d.kind == GraphKind::Screen ? false // a screen effect belongs to no object: it is shown on the screen instead
 						: selectedMaterial != nullptr;
-					if (!path.empty() && OpenMaterialGraph(path) && fits) AssignMaterialToSelection(path);
+					if (!path.empty() && OpenMaterialGraph(path)) {
+						if (d.kind == GraphKind::Screen) ShowScreenGraph(path);
+						else if (fits) AssignMaterialToSelection(path);
+					}
 				}
-				ImGui::SameLine();
 			}
-			ImGui::NewLine();
 		}
 		if (selectedMaterial) ImGui::TextDisabled("%s", Tr("A new graph is given to the selected GPU Particles."));
 		ImGui::SeparatorText(Tr("Graphs in this project"));
@@ -502,6 +510,7 @@ void EditorSuite::DrawGraphCanvasPane()
 		for (const std::string& path : graphFiles) {
 			if (ImGui::Selectable(path.c_str())) OpenMaterialGraph(path);
 		}
+		ImGui::EndChild();
 		return;
 	}
 
@@ -531,6 +540,14 @@ void EditorSuite::DrawGraphCanvasPane()
 	};
 
 	// ---- Toolbar ----
+	const bool back = ImGui::Button(std::format("{} {}###GraphBack", ICON_MD_ARROW_BACK, Tr("Back")).c_str());
+	ImGui::SetItemTooltip("%s", Tr("Closes this graph and shows the list of graphs and templates"));
+	if (back) FlushMaterialGraph();
+	if (back && !m.dirty) { // a file that could not be saved stays open, so the edits are not lost
+		materialEditorPath_.clear();
+		return;
+	}
+	ImGui::SameLine();
 	ImGui::TextUnformatted(materialEditorPath_.c_str());
 	ImGui::SameLine();
 	if (materialSaveFailed_) {
@@ -567,18 +584,19 @@ void EditorSuite::DrawGraphCanvasPane()
 	}
 	ImGui::SetItemTooltip("%s", Tr("Replaces this graph with a template (Undo brings it back)"));
 	ImGui::SameLine();
-	const char* selectedTarget = particleGraph ? (selectedParticles ? selectedParticles->graph : nullptr) : selectedMaterial;
-	ImGui::BeginDisabled(!selectedTarget || materialEditorPath_ == selectedTarget);
-	if (ImGui::Button(TrId("Use on Selected"))) AssignMaterialToSelection(materialEditorPath_);
-	ImGui::EndDisabled();
-	ImGui::SetItemTooltip("%s", particleGraph ? Tr("Gives this particle graph to the selected object's GPU Particles") : Tr("Gives this material to the selected object's GPU Particles or Trail"));
-	ImGui::SameLine();
-	const bool closeFile = ImGui::Button(TrId("Close##MaterialGraph"));
-	ImGui::SetItemTooltip("%s", Tr("Closes this graph and shows the list of graphs and templates"));
-	if (closeFile) FlushMaterialGraph();
-	if (closeFile && !m.dirty) { // a file that could not be saved stays open, so the edits are not lost
-		materialEditorPath_.clear();
-		return;
+	if (graphDomain.kind == GraphKind::Screen) {
+		const int shownSlot = ScreenGraphSlotOf(materialEditorPath_);
+		if (ImGui::Button(shownSlot >= 0 ? TrId("Stop Showing") : TrId("Show on Screen"))) {
+			if (shownSlot >= 0) ClearScreenEffectInViews(shownSlot);
+			else ShowScreenGraph(materialEditorPath_);
+		}
+		ImGui::SetItemTooltip("%s", Tr("Shows this screen effect in the Game view (and in the Scene view while Post FX is on). Play clears it: in the game, a script shows it with SetScreenEffect."));
+	} else {
+		const char* selectedTarget = particleGraph ? (selectedParticles ? selectedParticles->graph : nullptr) : selectedMaterial;
+		ImGui::BeginDisabled(!selectedTarget || materialEditorPath_ == selectedTarget);
+		if (ImGui::Button(TrId("Use on Selected"))) AssignMaterialToSelection(materialEditorPath_);
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("%s", particleGraph ? Tr("Gives this particle graph to the selected object's GPU Particles") : Tr("Gives this material to the selected object's GPU Particles or Trail"));
 	}
 
 	const ImVec2 avail = ImGui::GetContentRegionAvail();

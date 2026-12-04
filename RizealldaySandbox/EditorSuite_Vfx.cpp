@@ -527,10 +527,26 @@ void EditorSuite::UpdateTrails()
 
 void EditorSuite::DrawDecals(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target)
 {
+	DrawDecalMarks(cmdList, camera, target, 0);
+	// Not in the depth the decals read: drawn over the marks like anything else in front of the floor
+	for (Object3d* held : decalExcluded_) held->Draw(cmdList);
+	decalExcluded_.clear();
+	// See-through mesh graphs last, before particles: Alpha Blend far to near, then Additive (order does not matter)
+	std::stable_sort(translucent_.begin(), translucent_.end(), [](const TranslucentDraw& a, const TranslucentDraw& b) {
+		if (a.sorted != b.sorted) return a.sorted;
+		return a.sorted && a.distance > b.distance;
+	});
+	for (const TranslucentDraw& draw : translucent_) draw.object->Draw(cmdList);
+	translucent_.clear();
+}
+
+void EditorSuite::DrawDecalMarks(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target, uint32_t onlyEffectRoot)
+{
 	std::vector<DecalDraw> decals;
 	for (GameObject& obj : gameObjects_) {
 		const DecalComponent* decal = obj.isActive ? obj.components.Get<DecalComponent>(kDecalComponent) : nullptr;
 		if (!decal || EffectLayerHidden(obj.id)) continue;
+		if (onlyEffectRoot != 0 && EffectRootOf(obj.id) != onlyEffectRoot) continue; // the Effect Studio Viewer: its effect only
 		DecalDraw draw;
 		draw.world = obj.worldMatrix;
 		draw.color = { decal->color.x * decal->intensity, decal->color.y * decal->intensity, decal->color.z * decal->intensity, decal->color.w * EffectLayerOpacity(obj.id) };
@@ -544,16 +560,6 @@ void EditorSuite::DrawDecals(ID3D12GraphicsCommandList* cmdList, const Camera& c
 		DecalRenderer::GetInstance()->Draw(cmdList, camera, target.GetDepthSrvGPUHandle(), target.GetWidth(), target.GetHeight(), decals);
 		target.EndColorOnlyWithDepthRead(cmdList);
 	}
-	// Not in the depth the decals read: drawn over the marks like anything else in front of the floor
-	for (Object3d* held : decalExcluded_) held->Draw(cmdList);
-	decalExcluded_.clear();
-	// See-through mesh graphs last, before particles: Alpha Blend far to near, then Additive (order does not matter)
-	std::stable_sort(translucent_.begin(), translucent_.end(), [](const TranslucentDraw& a, const TranslucentDraw& b) {
-		if (a.sorted != b.sorted) return a.sorted;
-		return a.sorted && a.distance > b.distance;
-	});
-	for (const TranslucentDraw& draw : translucent_) draw.object->Draw(cmdList);
-	translucent_.clear();
 }
 
 bool EditorSuite::EffectPanelPreviewActive() const
@@ -660,6 +666,7 @@ void EditorSuite::RenderPreviewPanel(ID3D12GraphicsCommandList* cmdList)
 			PrimitiveDrawer::GetInstance()->Render(cmdList, camera);
 		}
 		DrawEffectMeshLayers(cmdList, camera, effectPreviewRoot_);
+		DrawDecalMarks(cmdList, camera, previewSceneRT_, effectPreviewRoot_); // on the effect's meshes and the grid
 		DrawEffects(cmdList, camera, previewSceneRT_, effectPreviewRoot_);
 	}
 	previewSceneRT_.EndRender();

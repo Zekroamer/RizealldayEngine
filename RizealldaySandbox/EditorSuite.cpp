@@ -371,7 +371,8 @@ void EditorSuite::Initialize(
 #endif
 #ifdef USE_IMGUI
 	editSceneRT_.Initialize(dxCommon_, 1920, 1080, DirectXCommon::kSceneRtvBaseIndex, DirectXCommon::kSceneDsvBaseIndex, dxCommon_->AllocateSrvIndex(), editClearColor, true, dxCommon_->AllocateSrvIndex());
-	previewSceneRT_.Initialize(dxCommon_, 512, 512, DirectXCommon::kSceneRtvBaseIndex + 2, DirectXCommon::kSceneDsvBaseIndex + 2, dxCommon_->AllocateSrvIndex(), previewClearColor, true);
+	// Readable depth: decals of an effect show in the Effect Studio Viewer too
+	previewSceneRT_.Initialize(dxCommon_, 512, 512, DirectXCommon::kSceneRtvBaseIndex + 2, DirectXCommon::kSceneDsvBaseIndex + 2, dxCommon_->AllocateSrvIndex(), previewClearColor, true, dxCommon_->AllocateSrvIndex());
 	InitializeGameSceneTarget(1920, 1080);
 #else
 	InitializeGameSceneTarget(dxCommon_->GetClientWidth(), dxCommon_->GetClientHeight());
@@ -924,6 +925,7 @@ void EditorSuite::Update(float deltaTime, Input* input)
 		if (advancePlayFrame) UpdateEffectPlayers();
 		if (advancePlayFrame) UpdateEffects(gameDeltaTime);
 		else if (sceneState_ == EditorSceneState::Edit) UpdateEffectPreview(deltaTime);
+		RefreshScreenGraphSlots();
 		// VAT playback: Game time in Play (time scale, hitstop), Wall clock in Edit, still while paused
 		UpdateMeshMaterials(advancePlayFrame ? gameDeltaTime : (inPlay ? 0.0f : deltaTime));
 		UpdateAnimations(animationDeltaTime, inPlay);
