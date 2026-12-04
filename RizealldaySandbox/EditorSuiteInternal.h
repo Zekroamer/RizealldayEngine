@@ -38,6 +38,15 @@ using Localization::TrId;
 #include "EditorLayout.h"
 
 namespace EditorSuiteDetail {
+#ifdef USE_IMGUI
+/// The one widget for a Graph parameter's value: a number, a vector or an HDR colour, by the parameter's type
+inline bool DrawGraphParameterValue(const char* label, PinType type, Vector4& v)
+{
+	if (type == PinType::Float) return ImGui::DragFloat(label, &v.x, 0.01f);
+	if (type == PinType::Float3) return ImGui::DragFloat3(label, &v.x, 0.01f);
+	return ImGui::ColorEdit4(label, &v.x, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+}
+#endif
 /// Files a model references next to it (.obj: .mtl + maps, .gltf: buffers + images), as relative paths
 std::vector<std::string> ModelCompanionFiles(const std::filesystem::path& model);
 

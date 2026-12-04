@@ -330,6 +330,8 @@ struct EffectMaterialEntry {
 	bool castsShadow = true;             // mesh graphs: see-through ones may cast nothing
 	float offsetBounds = 0.0f;           // mesh graphs with a Vertex offset: how far it may move the mesh (culling)
 	float vatDuration = 0.0f;            // mesh graphs with a VAT Sample: seconds of one pass (0 = no VAT)
+	int screenPasses = 1;                // screen graphs: Screen Output "Passes"
+	bool screenAfterToneMapping = false; // screen graphs: Screen Output "Stage" = After Tone Mapping
 	bool loaded = false;
 	std::filesystem::file_time_type writeTime{};
 	double lastCheck = -1.0;
@@ -541,6 +543,7 @@ public:
 	void DrawGraphCanvasPane();                                 // middle: toolbar, node list, canvas (or the start page)
 	void DrawGraphPreviewPane();                                // right: the open graph alone
 	void DrawGraphDetailsPane();                                // right: node settings, parameters, tips, problems
+	void DrawScreenGraphPreview(); // DrawGraphPreviewPane for a screen graph: the Game view with a Before / After line
 	/// The text buffer of a graph slot (GPU Particles graph/material, Trail material, Mesh Material graph); nullptr otherwise
 	static char* GraphSlotText(GameObject& obj, const char* component, const char* field, size_t& capacity);
 	/// Closes the open graph (saved first; a file that cannot be saved stays open so its edits are not lost)
@@ -1337,11 +1340,25 @@ private:
 	ScreenGraphSlot screenGraphSlots_[PostProcess::kMaxScreenEffects];
 	bool ApplyScreenGraphSlot(int slot, std::string* error);
 	void RefreshScreenGraphSlots();
-	/// Editor "Show on Screen": the slot that shows this screen graph ("Assets/..."), -1 when none does
-	int ScreenGraphSlotOf(const std::string& asset) const;
-	/// Puts the screen graph into the first free slot (slot 0 when all are taken); a graph already shown keeps its slot. Returns the slot.
-	int ShowScreenGraph(const std::string& asset);
 	void ClearAllScreenEffects();
+	// The scene's own screen effects (Environment > Screen Effects): passes 0.. of both views, before the slots, saved in the scene
+	std::vector<SceneScreenEffect> sceneScreenEffects_;
+	std::vector<SceneScreenEffect> playModeSceneScreenEffects_;
+	/// Pass `pass` of both views shows `file` (a screen graph or a shader file name); false (pass cleared) when it cannot
+	bool ApplyScreenEffectPass(int pass, const std::string& file, const float params[PostProcess::kScreenEffectParams], float intensity, float wipe);
+	/// Every frame: the scene's stack, then the Effect Studio's preview of an open screen graph
+	void ApplySceneScreenEffects();
+	/// Index of `file` in the scene's stack, -1 when it is not there
+	int SceneScreenEffectIndex(const std::string& file) const;
+	/// Adds `file` at the end of the scene's stack (a graph's parameters start at their defaults); -1 when the stack is full
+	int AddScreenEffectToScene(const std::string& file);
+	void RemoveScreenEffectFromScene(int index);
+	void MoveScreenEffectInScene(int index, int delta);
+	// Effect Studio: the open screen graph shows in the views, right of the Before / After line
+	bool screenPreviewOn_ = true;
+	float screenPreviewSplit_ = 0.5f;
+	/// The screen graph the Effect Studio previews in the views, "" when none
+	std::string ScreenPreviewAsset() const;
 	double physicsAccumulator_ = 0.0; // leftover time for the next fixed physics step
 	std::unique_ptr<Physics::PhysicsWorld> physicsWorld_; // created on first use
 	bool physicsQueryDirty_ = true; // objects may have moved since the physics world last saw them
@@ -1449,13 +1466,7 @@ private:
 	PostProcess postProcess_{};
 	PostProcess scenePostProcess_{}; // Scene view preview of the game look (editor only)
 	bool scenePostPreview_ = false;   // off by default: it costs a second post-process pass
-	// Screen Effect studio (Post Processing panel)
-	int screenEffectStudioShader_ = 0;
-	int screenEffectStudioSlot_ = 0;
-	float screenEffectStudioParams_[8] = { 0.5f, 0.5f, 0.3f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-	ImpactPulse impactPulseTest_{};
-	std::vector<std::string> screenEffectStudioFiles_;
-	std::string screenEffectStudioHint_;
+	ImpactPulse impactPulseTest_{}; // Environment > Impact Pulse test values
 	EnvironmentProbe environmentProbe_{};
 	bool enableInstancing_ = true;
 	struct MaterialAssetEntry {

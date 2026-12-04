@@ -50,6 +50,25 @@ struct ImpactPulse {
 /// Screen effect slot of the impact pulse; scripts use the slots below it
 inline constexpr int kImpactEffectSlot = PostProcess::kMaxScreenEffects - 1;
 
+/// One full-screen effect of a scene's own stack (Environment > Screen Effects): saved in the scene, drawn in list order
+struct SceneScreenEffect {
+	std::string file;       // a screen graph "Assets/....vfxscreen.json", or a shader file name in shaders/ ("ScreenEffect.X.PS.hlsl")
+	bool enabled = true;
+	float intensity = 1.0f; // 0..1, how much of the effect shows
+	float params[PostProcess::kScreenEffectParams] = {}; // gParams[0..3] (a graph's parameters, in order)
+};
+
+/// "Glitch" for "Assets/Effects/Glitch.vfxscreen.json", "RadialBlur" for "ScreenEffect.RadialBlur.PS.hlsl"
+inline std::string ScreenEffectDisplayName(const std::string& file)
+{
+	std::string name = std::filesystem::path(file).filename().string();
+	for (std::string_view suffix : { std::string_view(".vfxscreen.json"), std::string_view(".PS.hlsl") }) {
+		if (name.ends_with(suffix)) name.resize(name.size() - suffix.size());
+	}
+	if (name.starts_with("ScreenEffect.")) name.erase(0, std::string_view("ScreenEffect.").size());
+	return name;
+}
+
 /// File names of the screen effect shaders ("ScreenEffect.*.PS.hlsl") in `folder`, sorted
 inline std::vector<std::string> ListScreenEffectShaders(const std::filesystem::path& folder)
 {

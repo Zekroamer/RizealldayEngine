@@ -21,6 +21,7 @@ PostProcess::~PostProcess()
 	}
 	if (compositeFinal_) dxCommon_->DeferRelease(compositeFinal_);
 	if (compositeTemp_) dxCommon_->DeferRelease(compositeTemp_);
+	if (compositeToEffect_) dxCommon_->DeferRelease(compositeToEffect_);
 	if (fxaaFinal_) dxCommon_->DeferRelease(fxaaFinal_);
 	if (bloomDown_) dxCommon_->DeferRelease(bloomDown_);
 	if (bloomUp_) dxCommon_->DeferRelease(bloomUp_);
@@ -50,6 +51,7 @@ void PostProcess::Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t 
 
 	compositeFinal_ = CreatePso(composite.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, true, false);
 	compositeTemp_ = CreatePso(composite.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, false, false);
+	compositeToEffect_ = CreatePso(composite.Get(), DirectXCommon::kSceneColorFormat, false, false); // before effects after tone mapping
 	fxaaFinal_ = CreatePso(fxaa.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, true, false);
 	bloomDown_ = CreatePso(down.Get(), DirectXCommon::kSceneColorFormat, false, false);
 	bloomUp_ = CreatePso(up.Get(), DirectXCommon::kSceneColorFormat, false, true);
@@ -59,11 +61,12 @@ void PostProcess::Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t 
 
 void PostProcess::CreateRootSignature()
 {
-	D3D12_DESCRIPTOR_RANGE ranges[4] = {};
-	D3D12_ROOT_PARAMETER params[5] = {};
+	// t0..t3 scene / bloom / depth / occlusion, t4..t7 a screen effect's textures, t8 the effect's input
+	D3D12_DESCRIPTOR_RANGE ranges[9] = {};
+	D3D12_ROOT_PARAMETER params[10] = {};
 	params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-	for (uint32_t i = 0; i < 4; ++i) {
+	for (uint32_t i = 0; i < 9; ++i) {
 		ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[i].NumDescriptors = 1;
 		ranges[i].BaseShaderRegister = i;
@@ -73,7 +76,7 @@ void PostProcess::CreateRootSignature()
 		params[i + 1].DescriptorTable.pDescriptorRanges = &ranges[i];
 	}
 
-	D3D12_STATIC_SAMPLER_DESC samplers[2] = {};
+	D3D12_STATIC_SAMPLER_DESC samplers[3] = {};
 	samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
 	samplers[0].AddressU = samplers[0].AddressV = samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
 	samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
@@ -81,6 +84,9 @@ void PostProcess::CreateRootSignature()
 	samplers[1] = samplers[0];
 	samplers[1].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
 	samplers[1].ShaderRegister = 1;
+	samplers[2] = samplers[0];
+	samplers[2].AddressU = samplers[2].AddressV = samplers[2].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+	samplers[2].ShaderRegister = 2;
 
 	D3D12_ROOT_SIGNATURE_DESC desc{};
 	desc.pParameters = params;
@@ -179,8 +185,7 @@ void PostProcess::Resize(uint32_t width, uint32_t height)
 {
 	if (width == 0 || height == 0 || (fxaaSource_.width == width && fxaaSource_.height == height)) return;
 	uint32_t rtv = rtvBase_;
-	CreateTarget(effectTargets_[0], rtv++, width, height, DirectXCommon::kSceneColorFormat);
-	CreateTarget(effectTargets_[1], rtv++, width, height, DirectXCommon::kSceneColorFormat);
+	for (Target& target : effectTargets_) CreateTarget(target, rtv++, width, height, DirectXCommon::kSceneColorFormat);
 	CreateTarget(fxaaSource_, rtv++, width, height, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
 	uint32_t w = width;
 	uint32_t h = height;
@@ -226,7 +231,7 @@ void PostProcess::EndPass(ID3D12GraphicsCommandList* cmdList, Target& target)
 }
 
 void PostProcess::DrawFullscreen(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState* pso, const Constants& constants,
-	D3D12_GPU_DESCRIPTOR_HANDLE source, D3D12_GPU_DESCRIPTOR_HANDLE bloom, D3D12_GPU_DESCRIPTOR_HANDLE depth)
+	D3D12_GPU_DESCRIPTOR_HANDLE source, D3D12_GPU_DESCRIPTOR_HANDLE bloom, D3D12_GPU_DESCRIPTOR_HANDLE depth, const D3D12_GPU_DESCRIPTOR_HANDLE* extra)
 {
 	const D3D12_GPU_VIRTUAL_ADDRESS address = dxCommon_->UploadConstants(constants);
 	if (address == 0 || !pso) return;
@@ -239,6 +244,7 @@ void PostProcess::DrawFullscreen(ID3D12GraphicsCommandList* cmdList, ID3D12Pipel
 	cmdList->SetGraphicsRootDescriptorTable(2, bloom);
 	cmdList->SetGraphicsRootDescriptorTable(3, depth);
 	cmdList->SetGraphicsRootDescriptorTable(4, occlusion_.ptr != 0 ? occlusion_ : source); // read only with flag 8
+	for (uint32_t i = 0; i < 5; ++i) cmdList->SetGraphicsRootDescriptorTable(5 + i, extra && extra[i].ptr != 0 ? extra[i] : source);
 	cmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	cmdList->DrawInstanced(3, 1, 0, 0);
 }
@@ -301,18 +307,7 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 	}
 
 	// Screen effects run even with the look settings off: they are gameplay, not a look
-	int nextTarget = 0;
-	for (const ScreenEffect& effect : effects_) {
-		if (!effect.pso) continue;
-		Target& target = effectTargets_[nextTarget];
-		nextTarget ^= 1;
-		BeginPass(cmdList, target, false);
-		Constants effectConstants = constants;
-		std::memcpy(effectConstants.params, effect.params, sizeof(effect.params));
-		DrawFullscreen(cmdList, effect.pso, effectConstants, source, source, depth);
-		EndPass(cmdList, target);
-		source = target.srv;
-	}
+	source = RunEffects(cmdList, constants, source, depth, false);
 
 	const bool bloom = settings.enabled && settings.bloom && settings.bloomIntensity > 0.0f;
 	if (bloom) {
@@ -356,7 +351,15 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 	compositeSource_ = source;
 
 	useFxaa_ = settings.enabled && settings.fxaa;
-	if (useFxaa_) {
+	compositeCopy_ = std::any_of(std::begin(effects_), std::end(effects_), [](const ScreenEffect& e) { return e.pso && e.options.afterToneMapping; });
+	if (compositeCopy_) {
+		// Effects after tone mapping: the finished picture into an effect target, the effects over it; Composite then only copies it
+		Target& target = FreeEffectTarget(compositeSource_, compositeSource_);
+		BeginPass(cmdList, target, false);
+		DrawFullscreen(cmdList, compositeToEffect_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_);
+		EndPass(cmdList, target);
+		compositeSource_ = RunEffects(cmdList, constants, target.srv, depth, true);
+	} else if (useFxaa_) {
 		BeginPass(cmdList, fxaaSource_, false);
 		DrawFullscreen(cmdList, compositeTemp_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_);
 		EndPass(cmdList, fxaaSource_);
@@ -366,7 +369,47 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 
 void PostProcess::Composite(ID3D12GraphicsCommandList* cmdList)
 {
+	if (compositeCopy_ && !useFxaa_) {
+		Constants copy{}; // flags 0 = pass-through: the picture is finished already
+		DrawFullscreen(cmdList, compositeFinal_.Get(), copy, compositeSource_, compositeSource_, compositeDepth_);
+		return;
+	}
 	DrawFullscreen(cmdList, useFxaa_ ? fxaaFinal_.Get() : compositeFinal_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_);
+}
+
+PostProcess::Target& PostProcess::FreeEffectTarget(D3D12_GPU_DESCRIPTOR_HANDLE a, D3D12_GPU_DESCRIPTOR_HANDLE b)
+{
+	for (Target& target : effectTargets_) {
+		if (target.srv.ptr != a.ptr && target.srv.ptr != b.ptr) return target;
+	}
+	return effectTargets_[0]; // unreachable: three targets, two to avoid
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE PostProcess::RunEffects(ID3D12GraphicsCommandList* cmdList, const Constants& constants, D3D12_GPU_DESCRIPTOR_HANDLE source,
+	D3D12_GPU_DESCRIPTOR_HANDLE depth, bool afterToneMapping)
+{
+	for (const ScreenEffect& effect : effects_) {
+		if (!effect.pso || effect.options.afterToneMapping != afterToneMapping) continue;
+		Constants c = constants;
+		std::memcpy(c.params, effect.params, sizeof(effect.params));
+		c.effectIntensity = effect.intensity;
+		c.effectWipe = effect.wipe;
+		const int passes = std::clamp(effect.options.passes, 1, kMaxEffectRepeats);
+		c.effectPassCount = static_cast<uint32_t>(passes);
+		const D3D12_GPU_DESCRIPTOR_HANDLE input = source; // the last pass mixes the result over it (intensity, wipe)
+		D3D12_GPU_DESCRIPTOR_HANDLE extra[kScreenEffectTextures + 1] = {};
+		std::copy(std::begin(effect.options.textures), std::end(effect.options.textures), extra);
+		extra[kScreenEffectTextures] = input;
+		for (int pass = 0; pass < passes; ++pass) {
+			Target& target = FreeEffectTarget(source, input);
+			c.effectPass = static_cast<uint32_t>(pass);
+			BeginPass(cmdList, target, false);
+			DrawFullscreen(cmdList, effect.pso, c, source, source, depth, extra);
+			EndPass(cmdList, target);
+			source = target.srv;
+		}
+	}
+	return source;
 }
 
 void PostProcess::Resolve(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene)
@@ -381,6 +424,15 @@ bool PostProcess::SetScreenEffect(int slot, const std::wstring& shaderFile, cons
 {
 	if (slot < 0 || slot >= kMaxScreenEffects) {
 		if (error) *error = "Screen effect slot out of range";
+		return false;
+	}
+	return SetEffectPass(kFirstSlotPass + slot, shaderFile, params, error);
+}
+
+bool PostProcess::SetEffectPass(int slot, const std::wstring& shaderFile, const float params[kScreenEffectParams], std::string* error)
+{
+	if (slot < 0 || slot >= kEffectPasses) {
+		if (error) *error = "Screen effect pass out of range";
 		return false;
 	}
 	auto it = effectPsos_.find(shaderFile);
@@ -403,6 +455,7 @@ bool PostProcess::SetScreenEffect(int slot, const std::wstring& shaderFile, cons
 	}
 	effects_[slot].pso = it->second.Get();
 	if (params) std::memcpy(effects_[slot].params, params, sizeof(effects_[slot].params));
+	effects_[slot].options = {}; // shader files: one pass on the HDR scene
 	return true;
 }
 
@@ -410,6 +463,15 @@ bool PostProcess::SetScreenEffectSource(int slot, uint64_t key, const std::strin
 {
 	if (slot < 0 || slot >= kMaxScreenEffects) {
 		if (error) *error = "Screen effect slot out of range";
+		return false;
+	}
+	return SetEffectPassSource(kFirstSlotPass + slot, key, source, params, error);
+}
+
+bool PostProcess::SetEffectPassSource(int slot, uint64_t key, const std::string& source, const float params[kScreenEffectParams], std::string* error)
+{
+	if (slot < 0 || slot >= kEffectPasses) {
+		if (error) *error = "Screen effect pass out of range";
 		return false;
 	}
 	const std::wstring name = L"graph:" + std::to_wstring(key);
@@ -428,34 +490,61 @@ bool PostProcess::SetScreenEffectSource(int slot, uint64_t key, const std::strin
 	}
 	effects_[slot].pso = it->second.Get();
 	if (params) std::memcpy(effects_[slot].params, params, sizeof(effects_[slot].params));
-	// Older versions of edited graphs: released once no slot draws with them (frames in flight may still)
+	ReleaseUnusedGraphPsos(name);
+	return true;
+}
+
+void PostProcess::ReleaseUnusedGraphPsos(const std::wstring& keep)
+{
+	// Older versions of edited graphs: released once no pass draws with them (frames in flight may still)
 	for (auto old = effectPsos_.begin(); old != effectPsos_.end();) {
 		const bool graph = old->first.starts_with(L"graph:");
 		const bool used = std::any_of(std::begin(effects_), std::end(effects_), [&](const ScreenEffect& e) { return e.pso == old->second.Get(); });
-		if (graph && !used && old->first != name) {
+		if (graph && !used && old->first != keep) {
 			if (old->second) dxCommon_->DeferRelease(old->second);
 			old = effectPsos_.erase(old);
 		} else {
 			++old;
 		}
 	}
-	return true;
+}
+
+void PostProcess::SetEffectPassBlend(int pass, float intensity, float wipe)
+{
+	if (pass < 0 || pass >= kEffectPasses) return;
+	effects_[pass].intensity = intensity;
+	effects_[pass].wipe = wipe;
+}
+
+void PostProcess::SetEffectPassOptions(int pass, const ScreenEffectOptions& options)
+{
+	if (pass >= 0 && pass < kEffectPasses) effects_[pass].options = options;
+}
+
+void PostProcess::ClearEffectPass(int pass)
+{
+	if (pass >= 0 && pass < kEffectPasses) effects_[pass] = {};
+}
+
+bool PostProcess::HasEffectPass(int pass) const
+{
+	return pass >= 0 && pass < kEffectPasses && effects_[pass].pso != nullptr;
 }
 
 void PostProcess::ClearScreenEffect(int slot)
 {
-	if (slot >= 0 && slot < kMaxScreenEffects) effects_[slot] = {};
+	if (slot >= 0 && slot < kMaxScreenEffects) effects_[kFirstSlotPass + slot] = {};
 }
 
 void PostProcess::ClearScreenEffects()
 {
-	for (ScreenEffect& effect : effects_) effect = {};
+	for (int slot = 0; slot < kMaxScreenEffects; ++slot) effects_[kFirstSlotPass + slot] = {};
 	std::erase_if(effectPsos_, [](const auto& entry) { return entry.second == nullptr; }); // retry broken files in the next session
 }
 
 bool PostProcess::HasScreenEffect(int slot) const
 {
-	return slot >= 0 && slot < kMaxScreenEffects && effects_[slot].pso != nullptr;
+	return slot >= 0 && slot < kMaxScreenEffects && effects_[kFirstSlotPass + slot].pso != nullptr;
 }
 
 std::string PostProcess::ScreenGraphShaderSource(const std::string& code)
@@ -464,6 +553,9 @@ std::string PostProcess::ScreenGraphShaderSource(const std::string& code)
 	return "#include \"Post.hlsli\"\n"
 		"#include \"GraphCommon.hlsli\"\n"
 		"#include \"ScreenGraph.hlsli\"\n"
+		"Texture2D<float4> gTexture0 : register(t4);\nTexture2D<float4> gTexture1 : register(t5);\n"
+		"Texture2D<float4> gTexture2 : register(t6);\nTexture2D<float4> gTexture3 : register(t7);\n"
+		"#define gSampler gLinearSampler\n" // Texture Sample: clamp = gSampler, repeat = gWrapSampler
 		+ preamble +
 		"float4 main(PostVSOutput input) : SV_TARGET\n{\n"
 		"const float2 uv = input.uv;\n"
@@ -471,5 +563,7 @@ std::string PostProcess::ScreenGraphShaderSource(const std::string& code)
 		"float3 screenColor = sceneColor.rgb;\n"
 		"float screenIntensity = 1.0;\n"
 		+ body +
-		"\nreturn float4(lerp(sceneColor.rgb, screenColor, saturate(screenIntensity)), sceneColor.a);\n}\n";
+		"\nif (gEffectPass + 1 < gEffectPassCount) return float4(screenColor, sceneColor.a);\n" // earlier passes feed the next one
+		"const float3 before = gEffectInput.SampleLevel(gPointSampler, uv, 0).rgb;\n" // the last one mixes over the effect's input
+		"return float4(lerp(before, screenColor, saturate(screenIntensity) * EffectAmount(uv)), sceneColor.a);\n}\n";
 }

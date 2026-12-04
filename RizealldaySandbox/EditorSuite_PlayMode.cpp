@@ -21,6 +21,7 @@ void EditorSuite::StartPlayMode()
 
 	SavePlayModeSnapshot();
 	playModePostSettings_ = postSettings_;
+	playModeSceneScreenEffects_ = sceneScreenEffects_;
 	DestroyAllScriptInstances();
 	sceneState_ = EditorSceneState::Play;
 	timeScale_ = 1.0f;
@@ -148,6 +149,7 @@ void EditorSuite::StopPlayMode()
 	RestorePlayModeSnapshot();
 	RestoreRuntimeSceneOrigin(); // scene path/name/settings if a script switched scenes
 	postSettings_ = playModePostSettings_; // scripts may have changed the look
+	sceneScreenEffects_ = playModeSceneScreenEffects_;
 
 	// 3. Re-create Edit-mode script instances so Inspector can display exposed fields
 	EnsureEditModeScriptInstances();

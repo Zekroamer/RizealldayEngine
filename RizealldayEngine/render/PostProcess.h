@@ -48,8 +48,16 @@ public:
 	static std::string ScreenGraphShaderSource(const std::string& code);
 	static constexpr int kMaxScreenEffects = 5; // the editor keeps the last one for its impact pulse
 	static constexpr int kBloomLevels = 5;
-	static constexpr int kScreenEffectParams = 16;
-	static constexpr uint32_t kRtvCount = 2 + 1 + kBloomLevels + 2; // effect ping-pong, FXAA source, bloom chain, SSAO
+	static constexpr int kScreenEffectParams = 32; // gParams[8]
+	static constexpr uint32_t kRtvCount = 3 + 1 + kBloomLevels + 2; // effect targets, FXAA source, bloom chain, SSAO
+	static constexpr int kScreenEffectTextures = 4; // t4..t7 of a screen effect
+	static constexpr int kMaxEffectRepeats = 8;
+	/// How a screen effect pass runs (screen graphs: from the Screen Output node and the graph's textures)
+	struct ScreenEffectOptions {
+		int passes = 1;                // runs this often; each pass reads the last one's picture as gScene
+		bool afterToneMapping = false; // false: on the HDR scene before bloom; true: on the finished picture
+		D3D12_GPU_DESCRIPTOR_HANDLE textures[kScreenEffectTextures] = {}; // t4..t7 (ptr 0 = none)
+	};
 
 	/// The camera of the next Prepare (ambient occlusion rebuilds positions from depth)
 	void SetCamera(float tanHalfFovX, float tanHalfFovY, float nearZ, float farZ, bool perspective);
@@ -76,8 +84,24 @@ public:
 	/// is compiled once; pipelines of keys no slot uses any more are released (an edited graph gets a new key).
 	bool SetScreenEffectSource(int slot, uint64_t key, const std::string& source, const float params[kScreenEffectParams], std::string* error);
 	void ClearScreenEffect(int slot);
+	/// Clears the slots (scripts, impact pulse); the scene's stack and the preview stay
 	void ClearScreenEffects();
 	bool HasScreenEffect(int slot) const;
+
+	/// Every screen effect pass in drawing order: the scene's own effects, the slots above, the editor's preview last
+	static constexpr int kMaxStackEffects = 16;
+	static constexpr int kFirstSlotPass = kMaxStackEffects;
+	static constexpr int kPreviewPass = kFirstSlotPass + kMaxScreenEffects;
+	static constexpr int kEffectPasses = kPreviewPass + 1;
+	bool SetEffectPass(int pass, const std::wstring& shaderFile, const float params[kScreenEffectParams], std::string* error);
+	bool SetEffectPassSource(int pass, uint64_t key, const std::string& source, const float params[kScreenEffectParams], std::string* error);
+	/// How much of the pass shows (0..1), and a before / after wipe: it shows from screen x `wipe` (0..1, 0 = everywhere).
+	/// Setting the pass again keeps these; clearing it resets them.
+	void SetEffectPassBlend(int pass, float intensity, float wipe);
+	/// Passes, stage and textures of a pass set from source (a shader file has none: SetEffectPass resets them)
+	void SetEffectPassOptions(int pass, const ScreenEffectOptions& options);
+	void ClearEffectPass(int pass);
+	bool HasEffectPass(int pass) const;
 
 private:
 	struct Target {
@@ -98,13 +122,26 @@ private:
 		uint32_t flags;
 		float time;
 		float texelSize[2];
-		float pad[2];
+		float effectIntensity; // screen effects only
+		float effectWipe;
+		uint32_t effectPass;
+		uint32_t effectPassCount;
+		float effectPad[2];
 		float params[kScreenEffectParams];
 	};
 	struct ScreenEffect {
 		ID3D12PipelineState* pso = nullptr;
 		float params[kScreenEffectParams] = {};
+		float intensity = 1.0f;
+		float wipe = 0.0f;
+		ScreenEffectOptions options;
 	};
+	void ReleaseUnusedGraphPsos(const std::wstring& keep);
+	/// Runs the effects of one stage over `source`; returns the result
+	D3D12_GPU_DESCRIPTOR_HANDLE RunEffects(ID3D12GraphicsCommandList* cmdList, const Constants& constants, D3D12_GPU_DESCRIPTOR_HANDLE source,
+		D3D12_GPU_DESCRIPTOR_HANDLE depth, bool afterToneMapping);
+	/// An effect target that is neither `a` nor `b` (three targets: a pass may read the last one and the effect's input)
+	Target& FreeEffectTarget(D3D12_GPU_DESCRIPTOR_HANDLE a, D3D12_GPU_DESCRIPTOR_HANDLE b);
 
 	void CreateRootSignature();
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreatePso(IDxcBlob* ps, DXGI_FORMAT format, bool withDepthFormat, bool additive);
@@ -112,19 +149,21 @@ private:
 	void ReleaseTarget(Target& target);
 	void BeginPass(ID3D12GraphicsCommandList* cmdList, Target& target, bool clear);
 	void EndPass(ID3D12GraphicsCommandList* cmdList, Target& target);
+	/// `extra`: t4..t8 of a screen effect (null or ptr 0 = `source`)
 	void DrawFullscreen(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState* pso, const Constants& constants,
-		D3D12_GPU_DESCRIPTOR_HANDLE source, D3D12_GPU_DESCRIPTOR_HANDLE bloom, D3D12_GPU_DESCRIPTOR_HANDLE depth);
+		D3D12_GPU_DESCRIPTOR_HANDLE source, D3D12_GPU_DESCRIPTOR_HANDLE bloom, D3D12_GPU_DESCRIPTOR_HANDLE depth,
+		const D3D12_GPU_DESCRIPTOR_HANDLE* extra = nullptr);
 
 	DirectXCommon* dxCommon_ = nullptr;
 	DXCManager* dxc_ = nullptr;
 	uint32_t rtvBase_ = 0;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature_;
 	Microsoft::WRL::ComPtr<IDxcBlob> vertexShader_;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> compositeFinal_, compositeTemp_, fxaaFinal_, bloomDown_, bloomUp_, ssaoPass_, ssaoBlur_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> compositeFinal_, compositeTemp_, compositeToEffect_, fxaaFinal_, bloomDown_, bloomUp_, ssaoPass_, ssaoBlur_;
 	std::map<std::wstring, Microsoft::WRL::ComPtr<ID3D12PipelineState>> effectPsos_;
-	ScreenEffect effects_[kMaxScreenEffects];
+	ScreenEffect effects_[kEffectPasses];
 
-	Target effectTargets_[2];
+	Target effectTargets_[3];
 	Target fxaaSource_;
 	Target bloom_[kBloomLevels];
 	Target ssao_[2];
@@ -139,4 +178,5 @@ private:
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeBloom_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeDepth_{};
 	bool useFxaa_ = false;
+	bool compositeCopy_ = false; // effects after tone mapping already composited: Composite copies (or runs FXAA)
 };

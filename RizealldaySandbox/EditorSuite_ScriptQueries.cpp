@@ -629,8 +629,10 @@ void EditorSuite::SetupEngineAPIExtensions()
 		}
 		std::error_code ec;
 		const std::filesystem::path file = std::filesystem::exists(shaderFile, ec) ? std::filesystem::path(shaderFile) : std::filesystem::path(self->ResolveAssetPath(shaderFile));
+		float params[PostProcess::kScreenEffectParams] = {};
+		if (params16) std::copy(params16, params16 + 16, params);
 		std::string error;
-		const bool ok = self->SetScreenEffectInViews(slot, file.wstring(), params16, &error);
+		const bool ok = self->SetScreenEffectInViews(slot, file.wstring(), params, &error);
 		if (!error.empty()) self->LogMessage(std::format("[ScreenEffect] {}: {}", shaderFile, error), 2);
 		return ok;
 	};
@@ -1262,6 +1264,21 @@ PostProcessSettings EditorSuite::EffectivePostSettings() const
 	return s;
 }
 
+namespace {
+	/// Passes, stage and textures of a compiled screen graph (an empty texture slot reads white)
+	PostProcess::ScreenEffectOptions ScreenGraphOptions(const EffectMaterialEntry& entry)
+	{
+		PostProcess::ScreenEffectOptions options;
+		options.passes = entry.screenPasses;
+		options.afterToneMapping = entry.screenAfterToneMapping;
+		TextureManager* textures = TextureManager::GetInstance();
+		for (size_t i = 0; i < entry.textureHandles.size() && i < PostProcess::kScreenEffectTextures; ++i) {
+			options.textures[i] = textures->GetGPUHandle(entry.textureHandles[i] != 0 ? entry.textureHandles[i] : textures->GetDefaultWhiteTexture());
+		}
+		return options;
+	}
+}
+
 bool EditorSuite::ApplyScreenGraphSlot(int slot, std::string* error)
 {
 	ScreenGraphSlot& s = screenGraphSlots_[slot];
@@ -1277,36 +1294,139 @@ bool EditorSuite::ApplyScreenGraphSlot(int slot, std::string* error)
 		return false;
 	}
 	s.key = entry->key;
+	const PostProcess::ScreenEffectOptions options = ScreenGraphOptions(*entry);
 	const bool ok = postProcess_.SetScreenEffectSource(slot, entry->key, entry->body, s.params, error);
+	if (ok) postProcess_.SetEffectPassOptions(PostProcess::kFirstSlotPass + slot, options);
 #ifdef USE_IMGUI
-	if (ok) scenePostProcess_.SetScreenEffectSource(slot, entry->key, entry->body, s.params, nullptr);
+	if (ok && scenePostProcess_.SetScreenEffectSource(slot, entry->key, entry->body, s.params, nullptr)) {
+		scenePostProcess_.SetEffectPassOptions(PostProcess::kFirstSlotPass + slot, options);
+	}
 #endif
 	return ok;
 }
 
-int EditorSuite::ScreenGraphSlotOf(const std::string& asset) const
+namespace {
+	/// A screen graph's parameters at their defaults: parameter i -> gParams[i]
+	void CopyScreenGraphDefaults(const EffectMaterialEntry* entry, float params[PostProcess::kScreenEffectParams])
+	{
+		if (!entry) return;
+		for (size_t i = 0; i < entry->parameters.size() && i < PostProcess::kScreenEffectParams / 4; ++i) {
+			const Vector4& v = entry->parameters[i].value;
+			params[i * 4 + 0] = v.x;
+			params[i * 4 + 1] = v.y;
+			params[i * 4 + 2] = v.z;
+			params[i * 4 + 3] = v.w;
+		}
+	}
+}
+
+bool EditorSuite::ApplyScreenEffectPass(int pass, const std::string& file, const float params[PostProcess::kScreenEffectParams], float intensity, float wipe)
 {
-	for (int slot = 0; slot < kImpactEffectSlot; ++slot) {
-		if (!asset.empty() && screenGraphSlots_[slot].asset == asset) return slot;
+	bool ok = false;
+	if (file.ends_with(".vfxscreen.json")) {
+		const EffectMaterialEntry* entry = GetScreenGraph(file); // rechecks the file twice a second, logs its problems
+		ok = entry && entry->ok && postProcess_.SetEffectPassSource(pass, entry->key, entry->body, params, nullptr);
+		if (ok) postProcess_.SetEffectPassOptions(pass, ScreenGraphOptions(*entry));
+#ifdef USE_IMGUI
+		if (ok && scenePostProcess_.SetEffectPassSource(pass, entry->key, entry->body, params, nullptr)) scenePostProcess_.SetEffectPassOptions(pass, ScreenGraphOptions(*entry));
+#endif
+	} else if (!file.empty()) {
+		const std::wstring shader = std::filesystem::path("shaders/" + file).wstring();
+		std::string error; // only the first try reports it: a broken file is not compiled again
+		ok = postProcess_.SetEffectPass(pass, shader, params, &error);
+		if (!error.empty()) LogMessage("[ScreenEffect] " + file + ": " + error, 2);
+#ifdef USE_IMGUI
+		if (ok) scenePostProcess_.SetEffectPass(pass, shader, params, nullptr);
+#endif
+	}
+	if (!ok) {
+		postProcess_.ClearEffectPass(pass);
+#ifdef USE_IMGUI
+		scenePostProcess_.ClearEffectPass(pass);
+#endif
+		return false;
+	}
+	postProcess_.SetEffectPassBlend(pass, intensity, wipe);
+#ifdef USE_IMGUI
+	scenePostProcess_.SetEffectPassBlend(pass, intensity, wipe);
+#endif
+	return true;
+}
+
+std::string EditorSuite::ScreenPreviewAsset() const
+{
+#ifdef USE_IMGUI
+	if (screenPreviewOn_ && EffectStudioOpen() && !materialEditorPath_.empty() && materialEditor_.graph.kind == GraphKind::Screen) return materialEditorPath_;
+#endif
+	return {};
+}
+
+void EditorSuite::ApplySceneScreenEffects()
+{
+	const std::string preview = ScreenPreviewAsset();
+	for (int pass = 0; pass < PostProcess::kMaxStackEffects; ++pass) {
+		const SceneScreenEffect* e = pass < static_cast<int>(sceneScreenEffects_.size()) ? &sceneScreenEffects_[pass] : nullptr;
+		// The previewed graph is left out of the stack: the preview's Before side is the scene without it
+		const bool show = e && e->enabled && e->file != preview;
+		ApplyScreenEffectPass(pass, show ? e->file : std::string(), show ? e->params : nullptr, show ? e->intensity : 0.0f, 0.0f);
+	}
+	if (preview.empty()) {
+		ApplyScreenEffectPass(PostProcess::kPreviewPass, {}, nullptr, 0.0f, 0.0f);
+		return;
+	}
+	// A graph that is in the scene previews with the scene's values, another one with its defaults
+	float params[PostProcess::kScreenEffectParams] = {};
+	float intensity = 1.0f;
+	if (const int index = SceneScreenEffectIndex(preview); index >= 0) {
+		std::copy(std::begin(sceneScreenEffects_[index].params), std::end(sceneScreenEffects_[index].params), params);
+		intensity = sceneScreenEffects_[index].intensity;
+	} else {
+		CopyScreenGraphDefaults(GetScreenGraph(preview), params);
+	}
+	ApplyScreenEffectPass(PostProcess::kPreviewPass, preview, params, intensity, screenPreviewSplit_);
+}
+
+int EditorSuite::SceneScreenEffectIndex(const std::string& file) const
+{
+	for (size_t i = 0; i < sceneScreenEffects_.size(); ++i) {
+		if (!file.empty() && sceneScreenEffects_[i].file == file) return static_cast<int>(i);
 	}
 	return -1;
 }
 
-int EditorSuite::ShowScreenGraph(const std::string& asset)
+int EditorSuite::AddScreenEffectToScene(const std::string& file)
 {
-	if (const int shown = ScreenGraphSlotOf(asset); shown >= 0) return shown;
-	int slot = 0;
-	for (int i = 0; i < kImpactEffectSlot; ++i) {
-		if (screenGraphSlots_[i].asset.empty() && !postProcess_.HasScreenEffect(i)) {
-			slot = i;
-			break;
-		}
+	if (file.empty() || sceneScreenEffects_.size() >= PostProcess::kMaxStackEffects) return -1;
+	SceneScreenEffect effect;
+	effect.file = file;
+	if (file.ends_with(".vfxscreen.json")) {
+		CopyScreenGraphDefaults(GetScreenGraph(file), effect.params);
+	} else {
+		effect.params[0] = effect.params[1] = 0.5f; // the screen centre: where the engine's blur and shockwave start
+		effect.params[2] = 0.3f;
 	}
-	screenGraphSlots_[slot] = {};
-	screenGraphSlots_[slot].asset = asset;
-	std::string error;
-	if (!ApplyScreenGraphSlot(slot, &error)) LogMessage("[ScreenEffect] " + asset + ": " + error, 1); // shows once the graph is fixed
-	return slot;
+	sceneScreenEffects_.push_back(std::move(effect));
+	isSceneDirty_ = true;
+	PushUndoSnapshot();
+	return static_cast<int>(sceneScreenEffects_.size()) - 1;
+}
+
+void EditorSuite::RemoveScreenEffectFromScene(int index)
+{
+	if (index < 0 || index >= static_cast<int>(sceneScreenEffects_.size())) return;
+	sceneScreenEffects_.erase(sceneScreenEffects_.begin() + index);
+	isSceneDirty_ = true;
+	PushUndoSnapshot();
+}
+
+void EditorSuite::MoveScreenEffectInScene(int index, int delta)
+{
+	const int to = index + delta;
+	const int count = static_cast<int>(sceneScreenEffects_.size());
+	if (index < 0 || index >= count || to < 0 || to >= count) return;
+	std::swap(sceneScreenEffects_[index], sceneScreenEffects_[to]);
+	isSceneDirty_ = true;
+	PushUndoSnapshot();
 }
 
 void EditorSuite::RefreshScreenGraphSlots()

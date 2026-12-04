@@ -78,60 +78,125 @@ void EditorSuite::DrawPostProcessSettingsUI()
 		PushUndoSnapshot();
 	}
 
-	// Screen Effect studio: try a full-screen shader and the impact pulse without writing a script
+	// Screen Effects: the scene's own full-screen effects, drawn top to bottom over the picture (saved in the scene)
 	ImGui::Spacing();
 	ImGui::TextColored(ImVec4(0.3f, 0.7f, 1.0f, 1.0f), "%s", Tr("Screen Effects"));
 	ImGui::Separator();
-	// Shader files of the engine and the project's screen graphs (Assets/..., made in the Effect Studio)
-	const auto listEffects = [this] {
-		std::vector<std::string> files = ListScreenEffectShaders("shaders");
+	ImGui::PushTextWrapPos(0.0f);
+	ImGui::TextDisabled("%s", Tr("Drawn top to bottom over the scene, in the Game view and in the exported game (Scene view: turn on Post FX). Saved with the scene."));
+	ImGui::PopTextWrapPos();
+	int moveIndex = -1, moveDelta = 0, removeIndex = -1;
+	bool stackChanged = false;
+	const std::string previewed = ScreenPreviewAsset();
+	const int effectCount = static_cast<int>(sceneScreenEffects_.size());
+	for (int i = 0; i < effectCount; ++i) {
+		SceneScreenEffect& e = sceneScreenEffects_[i];
+		const bool graph = e.file.ends_with(".vfxscreen.json");
+		const EffectMaterialEntry* entry = graph ? GetScreenGraph(e.file) : nullptr;
+		ImGui::PushID(i);
+		ImGui::Separator();
+		const float rowRight = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+		stackChanged |= ImGui::Checkbox("##On", &e.enabled);
+		ImGui::SetItemTooltip("%s", Tr("Turns this effect on or off"));
+		ImGui::SameLine();
+		ImGui::TextUnformatted(ScreenEffectDisplayName(e.file).c_str());
+		if (ImGui::IsItemHovered()) {
+			const std::string hint = graph ? std::string() : ScreenEffectShaderHint("shaders/" + e.file);
+			ImGui::SetTooltip("%s", hint.empty() ? e.file.c_str() : hint.c_str());
+		}
+		// A graph or shader that does not compile shows nothing: say why
+		if (e.enabled && e.file != previewed && !postProcess_.HasEffectPass(i)) {
+			ImGui::SameLine();
+			ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.35f, 1.0f), "%s", ICON_MD_ERROR);
+			const std::string why = entry && !entry->errors.empty() ? entry->errors.front().message : std::string(Tr("It does not compile: see the Console"));
+			ImGui::SetItemTooltip("%s", why.c_str());
+		}
+		const float button = ImGui::GetFrameHeight();
+		const float spacing = ImGui::GetStyle().ItemSpacing.x;
+		const int buttons = graph ? 4 : 3;
+		ImGui::SameLine(rowRight - buttons * button - (buttons - 1) * spacing);
+		if (graph) {
+			if (ImGui::Button(ICON_MD_EDIT "##Edit", ImVec2(button, 0.0f))) OpenMaterialGraph(e.file);
+			ImGui::SetItemTooltip("%s", Tr("Edit in the Effect Studio"));
+			ImGui::SameLine();
+		}
+		ImGui::BeginDisabled(i == 0);
+		if (ImGui::Button(ICON_MD_ARROW_UPWARD "##Up", ImVec2(button, 0.0f))) {
+			moveIndex = i;
+			moveDelta = -1;
+		}
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("%s", Tr("Move up: drawn earlier"));
+		ImGui::SameLine();
+		ImGui::BeginDisabled(i + 1 == effectCount);
+		if (ImGui::Button(ICON_MD_ARROW_DOWNWARD "##Down", ImVec2(button, 0.0f))) {
+			moveIndex = i;
+			moveDelta = 1;
+		}
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("%s", Tr("Move down: drawn later, over the ones above"));
+		ImGui::SameLine();
+		if (ImGui::Button(ICON_MD_CLOSE "##Remove", ImVec2(button, 0.0f))) removeIndex = i;
+		ImGui::SetItemTooltip("%s", Tr("Remove from the scene"));
+
+		ImGui::BeginDisabled(!e.enabled);
+		stackChanged |= ImGui::SliderFloat(TrId("Intensity"), &e.intensity, 0.0f, 1.0f);
+		ImGui::SetItemTooltip("%s", Tr("How much of the effect shows: 0 = the scene unchanged, 1 = the full effect"));
+		if (graph && entry) {
+			// The graph's own parameters by name: parameter i is gParams[i]
+			for (size_t p = 0; p < entry->parameters.size() && p < PostProcess::kScreenEffectParams / 4; ++p) {
+				float* slot = &e.params[p * 4];
+				Vector4 value{ slot[0], slot[1], slot[2], slot[3] };
+				if (EditorSuiteDetail::DrawGraphParameterValue(std::format("{}##Param{}", entry->parameters[p].name, p).c_str(), entry->parameters[p].type, value)) {
+					slot[0] = value.x;
+					slot[1] = value.y;
+					slot[2] = value.z;
+					slot[3] = value.w;
+					stackChanged = true;
+				}
+			}
+		} else if (!graph) {
+			stackChanged |= ImGui::DragFloat4(TrId("gParams[0]"), &e.params[0], 0.01f);
+			stackChanged |= ImGui::DragFloat4(TrId("gParams[1]"), &e.params[4], 0.01f);
+		}
+		ImGui::EndDisabled();
+		ImGui::PopID();
+	}
+	if (moveIndex >= 0) MoveScreenEffectInScene(moveIndex, moveDelta);
+	if (removeIndex >= 0) RemoveScreenEffectFromScene(removeIndex);
+	if (stackChanged) {
+		isSceneDirty_ = true;
+		PushUndoSnapshot();
+	}
+	if (sceneScreenEffects_.empty()) ImGui::TextDisabled("%s", Tr("No screen effects in this scene yet."));
+
+	// The project's screen graphs (made in the Effect Studio), then the engine's ScreenEffect shaders
+	const bool full = sceneScreenEffects_.size() >= PostProcess::kMaxStackEffects;
+	ImGui::BeginDisabled(full);
+	if (ImGui::BeginCombo(TrId("Add Screen Effect"), Tr("Choose an effect..."))) {
+		std::vector<std::string> files;
 		if (!currentProjectRoot_.empty()) {
 			for (const std::string& guid : AssetDb().AllGuids()) {
 				std::string path = AssetDb().PathForGuid(guid);
 				if (path.ends_with(".vfxscreen.json")) files.push_back(std::move(path));
 			}
+			std::sort(files.begin(), files.end());
 		}
-		return files;
-	};
-	if (screenEffectStudioFiles_.empty()) screenEffectStudioFiles_ = listEffects();
-	if (screenEffectStudioFiles_.empty()) {
-		ImGui::TextDisabled("%s", Tr("No ScreenEffect.*.PS.hlsl shaders in the shaders folder"));
-	} else {
-		screenEffectStudioShader_ = std::clamp(screenEffectStudioShader_, 0, static_cast<int>(screenEffectStudioFiles_.size()) - 1);
-		const std::string& current = screenEffectStudioFiles_[screenEffectStudioShader_];
-		if (ImGui::BeginCombo(TrId("Shader"), current.c_str())) {
-			screenEffectStudioFiles_ = listEffects(); // new files show up when the list opens
-			for (int i = 0; i < static_cast<int>(screenEffectStudioFiles_.size()); ++i) {
-				if (ImGui::Selectable(screenEffectStudioFiles_[i].c_str(), i == screenEffectStudioShader_)) {
-					screenEffectStudioShader_ = i;
-					screenEffectStudioHint_.clear();
-				}
-			}
-			ImGui::EndCombo();
+		for (std::string& shader : ListScreenEffectShaders("shaders")) files.push_back(std::move(shader));
+		for (const std::string& file : files) {
+			if (ImGui::Selectable(std::format("{}##{}", ScreenEffectDisplayName(file), file).c_str())) AddScreenEffectToScene(file);
+			ImGui::SetItemTooltip("%s", file.c_str());
 		}
-		const std::string& chosen = screenEffectStudioFiles_[(std::min)(screenEffectStudioShader_, static_cast<int>(screenEffectStudioFiles_.size()) - 1)];
-		const bool graph = chosen.ends_with(".vfxscreen.json");
-		const std::string file = graph ? ResolveAssetPath(chosen) : "shaders/" + chosen;
-		if (screenEffectStudioHint_.empty()) screenEffectStudioHint_ = graph ? std::string(Tr("A screen graph: open it in the Effect Studio to edit it. Edits show at once.")) : ScreenEffectShaderHint(file);
-		if (!screenEffectStudioHint_.empty()) {
-			ImGui::PushTextWrapPos(0.0f);
-			ImGui::TextDisabled("%s", screenEffectStudioHint_.c_str());
-			ImGui::PopTextWrapPos();
-		}
-		ImGui::DragFloat4(TrId("gParams[0]"), &screenEffectStudioParams_[0], 0.01f);
-		ImGui::DragFloat4(TrId("gParams[1]"), &screenEffectStudioParams_[4], 0.01f);
-		ImGui::SliderInt(TrId("Slot"), &screenEffectStudioSlot_, 0, kImpactEffectSlot - 1);
-		ImGui::SetItemTooltip("%s", Tr("Scripts use the same slots: Play clears them"));
-		if (ImGui::Button(TrId("Apply"))) {
-			float params[PostProcess::kScreenEffectParams] = {};
-			std::copy(std::begin(screenEffectStudioParams_), std::end(screenEffectStudioParams_), params);
-			std::string error;
-			const std::filesystem::path path(file);
-			if (!SetScreenEffectInViews(screenEffectStudioSlot_, path.wstring(), params, &error)) LogMessage("[ScreenEffect] " + file + ": " + error, 2);
-		}
-		ImGui::SameLine();
-		if (ImGui::Button(TrId("Clear Screen Effects"))) ClearAllScreenEffects();
+		if (files.empty()) ImGui::TextDisabled("%s", Tr("No screen effects yet: make one in the Effect Studio (New > Screen Graph)."));
+		ImGui::EndCombo();
 	}
+	ImGui::EndDisabled();
+	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+		ImGui::SetTooltip("%s", full ? Tr("A scene has up to 16 screen effects.") : Tr("Adds a screen graph of the project or a ScreenEffect shader of the engine at the end of the list"));
+	}
+	ImGui::PushTextWrapPos(0.0f);
+	ImGui::TextDisabled("%s", Tr("Scripts' SetScreenEffect draws after these. Play clears the scripts' effects, not the scene's."));
+	ImGui::PopTextWrapPos();
 
 	ImGui::Spacing();
 	ImGui::TextDisabled("%s", Tr("Impact Pulse"));

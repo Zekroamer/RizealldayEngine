@@ -31,16 +31,10 @@ namespace {
 		return "Assets/Effects/" + file;
 	}
 
-#ifdef USE_IMGUI
-	/// The one widget for a Graph parameter's value: a number, a vector or an HDR colour, by the parameter's type
-	bool DrawGraphParameterValue(const char* label, PinType type, Vector4& v)
-	{
-		if (type == PinType::Float) return ImGui::DragFloat(label, &v.x, 0.01f);
-		if (type == PinType::Float3) return ImGui::DragFloat3(label, &v.x, 0.01f);
-		return ImGui::ColorEdit4(label, &v.x, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
-	}
-#endif
 }
+#ifdef USE_IMGUI
+using EditorSuiteDetail::DrawGraphParameterValue;
+#endif
 
 std::string EditorSuite::CreateGraphFile(GraphKind kind, const std::string& name, const std::string& templateName)
 {
@@ -491,12 +485,9 @@ void EditorSuite::DrawGraphCanvasPane()
 					const std::string path = CreateGraphFile(d.kind, materialNewName_[0] != '\0' ? std::string(materialNewName_) : std::string(t), t);
 					const bool fits = d.kind == GraphKind::Mesh ? (selectedObj && selectedObj->hasMesh)
 						: d.kind == GraphKind::Particle ? selectedParticles != nullptr
-						: d.kind == GraphKind::Screen ? false // a screen effect belongs to no object: it is shown on the screen instead
+						: d.kind == GraphKind::Screen ? false // a screen effect belongs to no object: it previews in the views, Add to Scene keeps it
 						: selectedMaterial != nullptr;
-					if (!path.empty() && OpenMaterialGraph(path)) {
-						if (d.kind == GraphKind::Screen) ShowScreenGraph(path);
-						else if (fits) AssignMaterialToSelection(path);
-					}
+					if (!path.empty() && OpenMaterialGraph(path) && fits) AssignMaterialToSelection(path);
 				}
 			}
 		}
@@ -585,12 +576,15 @@ void EditorSuite::DrawGraphCanvasPane()
 	ImGui::SetItemTooltip("%s", Tr("Replaces this graph with a template (Undo brings it back)"));
 	ImGui::SameLine();
 	if (graphDomain.kind == GraphKind::Screen) {
-		const int shownSlot = ScreenGraphSlotOf(materialEditorPath_);
-		if (ImGui::Button(shownSlot >= 0 ? TrId("Stop Showing") : TrId("Show on Screen"))) {
-			if (shownSlot >= 0) ClearScreenEffectInViews(shownSlot);
-			else ShowScreenGraph(materialEditorPath_);
+		const int inScene = SceneScreenEffectIndex(materialEditorPath_);
+		if (ImGui::Button(inScene >= 0 ? TrId("Remove from Scene") : TrId("Add to Scene"))) {
+			if (inScene >= 0) RemoveScreenEffectFromScene(inScene);
+			else AddScreenEffectToScene(materialEditorPath_);
 		}
-		ImGui::SetItemTooltip("%s", Tr("Shows this screen effect in the Game view (and in the Scene view while Post FX is on). Play clears it: in the game, a script shows it with SetScreenEffect."));
+		ImGui::SetItemTooltip("%s", Tr("Adds this screen effect to the open scene (Environment > Screen Effects): it is saved with the scene and shows in the game."));
+		ImGui::SameLine();
+		ImGui::Checkbox(TrId("Preview in Viewport"), &screenPreviewOn_);
+		ImGui::SetItemTooltip("%s", Tr("While this graph is open, the Game view (and the Scene view with Post FX on) shows it right of the Before / After line."));
 	} else {
 		const char* selectedTarget = particleGraph ? (selectedParticles ? selectedParticles->graph : nullptr) : selectedMaterial;
 		ImGui::BeginDisabled(!selectedTarget || materialEditorPath_ == selectedTarget);
@@ -1059,6 +1053,37 @@ void EditorSuite::DrawGraphCanvasPane()
 #endif
 }
 
+void EditorSuite::DrawScreenGraphPreview()
+{
+#ifdef USE_IMGUI
+	// The Game view with the open graph right of the Before / After line (ApplySceneScreenEffects puts it there)
+	if (!screenPreviewOn_) {
+		ImGui::TextWrapped("%s", Tr("Turn on Preview in Viewport to see this graph over the game."));
+		return;
+	}
+	gameViewShown_ = true; // the Game view renders even while its own tab is hidden
+	const float aspect = gameViewAspect_ > 0.0f ? gameViewAspect_ : 16.0f / 9.0f;
+	const ImVec2 avail = ImGui::GetContentRegionAvail();
+	ImVec2 size(avail.x, avail.x / aspect);
+	const float maxHeight = (std::max)(avail.y - ImGui::GetTextLineHeightWithSpacing(), 60.0f);
+	if (size.y > maxHeight) size = ImVec2(maxHeight * aspect, maxHeight);
+	const ImVec2 corner = ImGui::GetCursorScreenPos();
+	ImGui::Image(ImTextureRef((ImTextureID)gameViewRT_.GetSrvGPUHandle().ptr), size);
+	ImGui::SetCursorScreenPos(corner);
+	ImGui::InvisibleButton("##ScreenPreviewSplit", size);
+	if (ImGui::IsItemActive()) screenPreviewSplit_ = std::clamp((ImGui::GetIO().MousePos.x - corner.x) / size.x, 0.0f, 1.0f);
+	ImGui::SetItemTooltip("%s", Tr("Drag to move the line: Before (the scene) on the left, After (with this graph) on the right."));
+	ImDrawList* draw = ImGui::GetWindowDrawList();
+	const float lineX = corner.x + size.x * screenPreviewSplit_;
+	draw->AddLine(ImVec2(lineX, corner.y), ImVec2(lineX, corner.y + size.y), IM_COL32(255, 255, 255, 220), 2.0f);
+	const float pad = 4.0f;
+	draw->AddText(ImVec2(corner.x + pad, corner.y + pad), IM_COL32(255, 255, 255, 230), Tr("Before"));
+	const char* after = Tr("After");
+	draw->AddText(ImVec2(corner.x + size.x - ImGui::CalcTextSize(after).x - pad, corner.y + pad), IM_COL32(255, 255, 255, 230), after);
+	ImGui::TextDisabled("%s", Tr("Game view. Parameters: the scene's values when the graph is in the scene, else the defaults."));
+#endif
+}
+
 void EditorSuite::DrawGraphPreviewPane()
 {
 #ifdef USE_IMGUI
@@ -1079,7 +1104,7 @@ void EditorSuite::DrawGraphPreviewPane()
 		ImGui::SetItemTooltip("%s", Tr("What the preview shows the graph on. Selected Object = the model of the object selected in the scene."));
 	}
 	if (graphDomain.kind == GraphKind::Screen) {
-		ImGui::TextWrapped("%s", Tr("Screen graphs have no preview here yet. The Problems list shows whether the shader compiles."));
+		DrawScreenGraphPreview();
 	} else if (MaterialPreviewActive()) {
 		const char* what = graphDomain.kind == GraphKind::Mesh ? Tr("Preview: this mesh graph, lit by a light from the camera's side")
 			: particleGraph ? Tr("Preview: this particle graph with its parameters at their defaults") : Tr("Preview: this material on a few particles (white, fading out)");

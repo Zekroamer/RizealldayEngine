@@ -295,14 +295,29 @@ const EffectMaterialEntry* EditorSuite::GetScreenGraph(const std::string& assetP
 		entry.errors = { { 0, "This file is not a screen graph." } };
 		return &entry;
 	}
+	entry.parameters = graph.parameters; // parameter i = gParams[i]
 	const GeneratedGraphCode code = GenerateGraphCode(graph, NodeLibrary::Effects(), kDomainScreen);
 	entry.errors = code.errors;
 	if (code.ok && entry.errors.empty()) {
 		const std::string source = PostProcess::ScreenGraphShaderSource(GraphShaderPreamble(graph, entry) + code.body);
 		std::string why;
 		if (dxc_.TryCompileShaderSource(source, L"ScreenGraph.PS.hlsl", L"ps_6_0", &why)) {
+			const auto value = [&](const char* name, float fallback) {
+				for (const GraphNode& n : graph.nodes) {
+					if (n.type != "Screen Output") continue;
+					const auto it = n.values.find(name);
+					return it != n.values.end() ? it->second.x : fallback;
+				}
+				return fallback;
+			};
+			entry.screenPasses = std::clamp(static_cast<int>(std::lround(value("Passes", 1.0f))), 1, PostProcess::kMaxEffectRepeats);
+			entry.screenAfterToneMapping = value("Stage", 0.0f) >= 0.5f;
+			entry.textureHandles = LoadGraphTextures(code.textures, "Screen Effect", assetPath);
+			// Passes, stage and textures are not in the shader text: they still make a new version (slots apply it again)
+			std::string version = source + std::format("\n// passes {} stage {}", entry.screenPasses, entry.screenAfterToneMapping ? 1 : 0);
+			for (const std::string& texture : code.textures) version += "\n// " + texture;
 			entry.ok = true;
-			entry.key = std::hash<std::string>{}(source) | 1u;
+			entry.key = std::hash<std::string>{}(version) | 1u;
 			entry.body = source;
 		} else {
 			entry.errors = CompileErrors("The screen graph does not compile: ", why);

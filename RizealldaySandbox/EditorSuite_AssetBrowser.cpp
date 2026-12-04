@@ -160,6 +160,12 @@ int EditorSuite::RepointAssetReferences(const std::string& from, const std::stri
 		skybox_.SetCubemapPath(moved);
 		++changed;
 	}
+	for (SceneScreenEffect& effect : sceneScreenEffects_) {
+		if (repoint(effect.file, moved)) {
+			effect.file = moved;
+			++changed;
+		}
+	}
 	// File-path state of the editor itself (not part of the scene content)
 	if (repoint(currentScenePath_, moved)) {
 		const std::string oldScenePath = currentScenePath_;
@@ -305,10 +311,10 @@ void EditorSuite::DrawProjectAndConsolePanel()
 							openAssetDeletePopup_ = true;
 						}
 						if (!isDirectory && assetPath.ends_with(".vfxscreen.json")) {
-							const int shownSlot = ScreenGraphSlotOf(assetPath);
-							if (ImGui::MenuItem(shownSlot >= 0 ? TrId("Stop Showing") : TrId("Show on Screen"))) {
-								if (shownSlot >= 0) ClearScreenEffectInViews(shownSlot);
-								else ShowScreenGraph(assetPath);
+							const int inScene = SceneScreenEffectIndex(assetPath);
+							if (ImGui::MenuItem(inScene >= 0 ? TrId("Remove from Scene") : TrId("Add to Scene"))) {
+								if (inScene >= 0) RemoveScreenEffectFromScene(inScene);
+								else AddScreenEffectToScene(assetPath);
 							}
 						}
 						if (const std::string file = p.filename().string(); !isDirectory && file.ends_with(".prefab.json") && ImGui::MenuItem(TrId("Open in Prefab Mode"))) {

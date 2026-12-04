@@ -269,7 +269,6 @@ namespace {
 		const auto registerNode = [&lib](NodeDef def) {
 			if (def.domains & (kDomainMesh | kDomainScreen)) MeshDefaults(def);
 			if ((def.domains & kDomainMesh) && def.type != "Texture Sample") def.domains |= kDomainMeshVertex;
-			if (def.type == "Texture Sample") def.domains &= ~kDomainScreen; // screen graphs have no texture slots yet
 			lib.Register(std::move(def));
 		};
 		// ---- What the pixel knows ----
@@ -308,7 +307,7 @@ namespace {
 		// ---- Textures and UV ----
 		{
 			NodeDef def = MaterialNode("Texture Sample", "Texture", "Reads a texture. No texture chosen = the GPU Particles' own Texture (on a mesh: the object's texture).");
-			def.params = { { "Texture", ParamKind::Texture, {}, 0.0f, 0.0f, {}, "The picture to read. Empty = the emitter's own texture (on a mesh: the object's texture)." },
+			def.params = { { "Texture", ParamKind::Texture, {}, 0.0f, 0.0f, {}, "The picture to read. Empty = the emitter's own texture (on a mesh: the object's texture, on the screen: white)." },
 				{ "Wrap", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Clamp", "Repeat" }, "Repeat when the UV scrolls (Panner) or tiles." } };
 			def.inputs = { Auto("UV", PinType::Float2, "uv", "Particle UV") };
 			def.outputs = { Out("RGB", PinType::Float3), Out("A", PinType::Float), Out("RGBA", PinType::Float4) };
@@ -763,11 +762,20 @@ namespace {
 			};
 			lib.Register(def);
 		}
+		{
+			NodeDef def = node("Pass Index", "Screen", "Which pass runs now (0, 1, ...) and how many the Screen Output runs: blur across in even passes and down in odd ones, or grow an effect step by step.");
+			def.outputs = { Out("Index", PinType::Float), Out("Count", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "(float)gEffectPass;\n" + c.Declare(1) + "(float)gEffectPassCount;"; };
+			lib.Register(def);
+		}
 		// ---- Output ----
 		NodeDef def = node("Screen Output", "Output", "What the screen shows: Color mixed over the scene by Intensity (0 = the scene unchanged, 1 = only Color).");
 		def.isOutput = true;
 		def.inputs = { Auto("Color", PinType::Float3, "sceneColor.rgb", "Scene Color", "The new picture. Values above 1 glow through the bloom."),
 			In("Intensity", PinType::Float, F(1.0f), "How much of Color replaces the scene (fade an effect in and out with it).") };
+		def.params = { { "Stage", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Before Tone Mapping", "After Tone Mapping" },
+				"Before: on the bright HDR scene (values above 1 glow through the bloom). After: on the finished picture, for colour grading, pixel art and scanlines." },
+			{ "Passes", ParamKind::Float, { 1.0f, 0.0f, 0.0f, 0.0f }, 1.0f, 8.0f, {}, "How often the graph runs (1..8). Each pass reads the last one's picture through Scene Color; Intensity mixes only the last one." } };
 		def.emit = [](const NodeEmitContext& c) { return "screenColor = " + c.in[0] + ";\nscreenIntensity = " + c.in[1] + ";"; };
 		lib.Register(def);
 	}

@@ -20,8 +20,12 @@ cbuffer PostConstants : register(b0)
     uint gFlags; // 1 = enabled, 2 = tone mapping, 4 = bloom, 8 = ambient occlusion, 16 = fog (composite only)
     float gTime; // game time in seconds
     float2 gTexelSize;
-    float2 gPad;
-    float4 gParams[4]; // SetScreenEffect parameters
+    float gEffectIntensity; // screen effects: how much of the effect shows (0..1)
+    float gEffectWipe;      // screen effects: before / after wipe, the effect shows from this screen x (0 = everywhere)
+    uint gEffectPass;       // screen effects run N times (a graph's Passes): this pass, 0..N-1
+    uint gEffectPassCount;
+    float2 gEffectPad;
+    float4 gParams[8]; // SetScreenEffect parameters (scripts set the first 4)
 };
 
 Texture2D<float4> gScene : register(t0); // HDR scene (effects) / source of this pass
@@ -30,3 +34,11 @@ Texture2D<float> gDepth : register(t2); // 0 near .. 1 far
 Texture2D<float> gOcclusion : register(t3); // ambient occlusion (composite only)
 SamplerState gLinearSampler : register(s0);
 SamplerState gPointSampler : register(s1);
+SamplerState gWrapSampler : register(s2);  // linear, repeat
+Texture2D<float4> gEffectInput : register(t8); // screen effects: the picture before the effect's first pass
+
+// How much of a screen effect shows at this pixel: lerp(scene, effect, EffectAmount(uv)) at the end of an effect
+float EffectAmount(float2 uv)
+{
+    return uv.x < gEffectWipe ? 0.0f : saturate(gEffectIntensity);
+}

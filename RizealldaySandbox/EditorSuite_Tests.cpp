@@ -209,8 +209,11 @@ struct EditorSuiteTestAccess {
 	static bool SceneViewRendered(const EditorSuite& s) { return s.sceneViewRenderedThisFrame_; }
 	static const EffectMaterialEntry* ScreenGraph(EditorSuite& s, const std::string& path) { return s.GetScreenGraph(path); }
 	static void RefreshScreenGraphs(EditorSuite& s) { s.RefreshScreenGraphSlots(); }
-	static int ScreenGraphSlotOf(EditorSuite& s, const std::string& asset) { return s.ScreenGraphSlotOf(asset); }
-	static int ShowScreenGraph(EditorSuite& s, const std::string& asset) { return s.ShowScreenGraph(asset); }
+	static std::vector<SceneScreenEffect>& SceneScreenEffects(EditorSuite& s) { return s.sceneScreenEffects_; }
+	static int AddScreenEffectToScene(EditorSuite& s, const std::string& file) { return s.AddScreenEffectToScene(file); }
+	static void MoveScreenEffectInScene(EditorSuite& s, int index, int delta) { s.MoveScreenEffectInScene(index, delta); }
+	static void ApplySceneScreenEffects(EditorSuite& s) { s.ApplySceneScreenEffects(); }
+	static PostProcess& GamePost(EditorSuite& s) { return s.postProcess_; }
 	static bool SetScreenEffect(EditorSuite& s, int slot, const std::wstring& file, const float* params, std::string* error) { return s.SetScreenEffectInViews(slot, file, params, error); }
 	static void ClearScreenEffect(EditorSuite& s, int slot) { s.ClearScreenEffectInViews(slot); }
 	static void ClearScreenEffects(EditorSuite& s) { s.ClearAllScreenEffects(); }
@@ -6992,32 +6995,193 @@ TEST_CASE(ScreenGraph, GraphsRunInScreenEffectSlotsAndFollowEdits)
 	A::ProjectRoot(s) = savedRoot;
 }
 
-TEST_CASE(ScreenGraph, ShowOnScreenTakesAFreeSlotOnce)
+namespace {
+	/// A screen graph that paints the whole screen one colour
+	NodeGraph SolidScreenGraphModel(const Vector4& color)
+	{
+		const NodeLibrary& lib = NodeLibrary::Effects();
+		NodeGraph g = MakeScreenTemplate("Blank");
+		g.nodes.erase(std::remove_if(g.nodes.begin(), g.nodes.end(), [](const GraphNode& n) { return n.type == "Scene Color"; }), g.nodes.end());
+		g.links.clear();
+		const uint32_t c = g.AddNode("Color", -200.0f, 0.0f, lib);
+		g.FindMutable(c)->values["Color"] = color;
+		g.Connect(c, "RGB", g.nodes.front().id, "Color", lib, nullptr);
+		return g;
+	}
+	std::string SolidScreenGraph(const Vector4& color) { return SolidScreenGraphModel(color).ToJson(); }
+	/// The Screen Output node of a screen graph
+	GraphNode& ScreenOutputNode(NodeGraph& g)
+	{
+		for (GraphNode& n : g.nodes) {
+			if (n.type == "Screen Output") return n;
+		}
+		return g.nodes.front();
+	}
+}
+
+TEST_CASE(ScreenGraph, SceneStackDrawsInOrderAndIsSavedWithTheScene)
 {
 	namespace fs = std::filesystem;
-	const fs::path root = A::TempRoot() / "ScreenGraphShow";
+	BuildBaselineScene(s);
+	UIRenderer::GetInstance()->Clear();
+	A::ApplySceneScreenEffects(s); // a new scene has none: passes of earlier tests go
+	A::State(s) = EditorSceneState::Play;
+	const std::vector<float> plain = CaptureGameViewSignature(s);
+	const fs::path root = A::TempRoot() / "ScreenGraphStack";
 	std::error_code ec;
 	fs::create_directories(root / "Assets" / "Effects", ec);
 	const fs::path savedRoot = A::ProjectRoot(s);
 	A::ProjectRoot(s) = root;
-	A::ClearScreenEffects(s);
-	std::ofstream(root / "Assets" / "Effects" / "Glitch.vfxscreen.json") << MakeScreenTemplate("Chromatic Glitch").ToJson();
-	const std::string glitch = "Assets/Effects/Glitch.vfxscreen.json";
+	std::ofstream(root / "Assets" / "Effects" / "Green.vfxscreen.json") << SolidScreenGraph({ 0.0f, 1.0f, 0.0f, 1.0f });
+	std::ofstream(root / "Assets" / "Effects" / "Red.vfxscreen.json") << SolidScreenGraph({ 1.0f, 0.0f, 0.0f, 1.0f });
+	const std::string green = "Assets/Effects/Green.vfxscreen.json", red = "Assets/Effects/Red.vfxscreen.json";
+	std::vector<SceneScreenEffect>& stack = A::SceneScreenEffects(s);
 
-	// Slot 0 is taken by a shader file: the graph goes to the next free slot, and a second Show keeps it there
-	float params[PostProcess::kScreenEffectParams] = {};
-	REQUIRE(A::SetScreenEffect(s, 0, L"shaders/ScreenEffect.RadialBlur.PS.hlsl", params, nullptr));
-	CHECK(A::ScreenGraphSlotOf(s, glitch) == -1);
-	CHECK(A::ShowScreenGraph(s, glitch) == 1);
-	CHECK(s.PostEffects().HasScreenEffect(1));
-	CHECK(A::ShowScreenGraph(s, glitch) == 1);
-	CHECK(A::ScreenGraphSlotOf(s, glitch) == 1);
-	// Stop Showing frees it; the shader file stays
-	A::ClearScreenEffect(s, 1);
-	CHECK(A::ScreenGraphSlotOf(s, glitch) == -1);
-	CHECK(!s.PostEffects().HasScreenEffect(1));
-	CHECK(s.PostEffects().HasScreenEffect(0));
+	// Drawn in list order: the last one covers the others
+	CHECK(A::AddScreenEffectToScene(s, green) == 0);
+	CHECK(A::AddScreenEffectToScene(s, red) == 1);
+	A::ApplySceneScreenEffects(s);
+	std::vector<float> result = CaptureGameViewSignature(s);
+	CHECK_MSG(SignatureCell(result, 8, 4, 0) > 250.0f && SignatureCell(result, 8, 4, 1) < 3.0f, std::format("red on top: {:.1f} {:.1f}", SignatureCell(result, 8, 4, 0), SignatureCell(result, 8, 4, 1)));
+	A::MoveScreenEffectInScene(s, 1, -1); // red, green
+	A::ApplySceneScreenEffects(s);
+	CHECK(SignatureCell(CaptureGameViewSignature(s), 8, 4, 1) > 250.0f);
+	// Off: the other shows; Intensity 0: the scene unchanged
+	stack[1].enabled = false;
+	A::ApplySceneScreenEffects(s);
+	CHECK(SignatureCell(CaptureGameViewSignature(s), 8, 4, 0) > 250.0f);
+	stack[0].intensity = 0.0f;
+	A::ApplySceneScreenEffects(s);
+	CHECK_NEAR(LargestSignatureDifference(plain, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+	// Play clears the scripts' slots, not the scene's effects
+	stack[0].intensity = 1.0f;
+	A::ApplySceneScreenEffects(s);
 	A::ClearScreenEffects(s);
+	CHECK(s.PostEffects().HasEffectPass(0));
+
+	// Saved with the scene: order, on/off, intensity and parameters
+	A::State(s) = EditorSceneState::Edit;
+	stack[0].intensity = 0.25f;
+	stack[0].params[4] = 2.0f;
+	REQUIRE(s.DeserializeSceneFromString(s.SerializeSceneToString()));
+	REQUIRE(stack.size() == 2);
+	CHECK(stack[0].file == red);
+	CHECK(stack[1].file == green);
+	CHECK(stack[0].enabled);
+	CHECK(!stack[1].enabled);
+	CHECK_NEAR(stack[0].intensity, 0.25f, 1e-6f);
+	CHECK_NEAR(stack[0].params[4], 2.0f, 1e-6f);
+	// Undo takes an added effect away again
+	s.ResetUndoHistory();
+	CHECK(A::AddScreenEffectToScene(s, "ScreenEffect.RadialBlur.PS.hlsl") == 2);
+	s.Undo();
+	CHECK(stack.size() == 2);
+
+	stack.clear();
+	A::ApplySceneScreenEffects(s);
+	CHECK(!s.PostEffects().HasEffectPass(0));
+	A::ProjectRoot(s) = savedRoot;
+}
+
+TEST_CASE(ScreenGraph, StagesPassesAndTexturesRun)
+{
+	namespace fs = std::filesystem;
+	BuildBaselineScene(s);
+	UIRenderer::GetInstance()->Clear();
+	A::ApplySceneScreenEffects(s);
+	A::State(s) = EditorSceneState::Play;
+	PostProcessSettings& post = A::PostSettings(s);
+	const PostProcessSettings savedPost = post;
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = true;
+	post.bloom = false;
+	post.fxaa = false;
+	post.exposure = 0.05f; // tone mapping darkens everything that is drawn before it
+	const fs::path root = A::TempRoot() / "ScreenGraphStages";
+	std::error_code ec;
+	fs::create_directories(root / "Assets" / "Effects", ec);
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	std::vector<SceneScreenEffect>& stack = A::SceneScreenEffects(s);
+	const auto show = [&](const std::string& name, const NodeGraph& g) {
+		std::ofstream(root / "Assets" / "Effects" / (name + ".vfxscreen.json")) << g.ToJson();
+		stack.clear();
+		CHECK(A::AddScreenEffectToScene(s, "Assets/Effects/" + name + ".vfxscreen.json") == 0);
+		A::ApplySceneScreenEffects(s);
+		if (const EffectMaterialEntry* e = A::ScreenGraph(s, "Assets/Effects/" + name + ".vfxscreen.json"); e && !e->ok) {
+			for (const GraphError& error : e->errors) CHECK_MSG(false, name + ": " + error.message);
+		}
+		CHECK_MSG(s.PostEffects().HasEffectPass(0), name);
+		return CaptureGameViewSignature(s);
+	};
+
+	// Stage: before tone mapping the green is darkened by the exposure, after it the picture is finished
+	NodeGraph green = SolidScreenGraphModel({ 0.0f, 1.0f, 0.0f, 1.0f });
+	std::vector<float> result = show("Before", green);
+	CHECK_MSG(SignatureCell(result, 8, 4, 1) < 150.0f, std::format("before tone mapping {:.1f}", SignatureCell(result, 8, 4, 1)));
+	ScreenOutputNode(green).values["Stage"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	result = show("After", green);
+	CHECK_MSG(SignatureCell(result, 8, 4, 1) > 250.0f && SignatureCell(result, 8, 4, 0) < 5.0f, std::format("after tone mapping {:.1f}", SignatureCell(result, 8, 4, 1)));
+	post.fxaa = true; // FXAA runs over the effects' result
+	CHECK(SignatureCell(CaptureGameViewSignature(s), 8, 4, 1) > 250.0f);
+	post.fxaa = false;
+
+	// Passes: each pass reads the last one (0, then +0.25, +0.25 = 0.5 linear, 188 in sRGB)
+	NodeGraph steps = MakeScreenTemplate("Blank");
+	steps.links.clear();
+	const uint32_t code = steps.AddNode("Custom Code", -200.0f, 0.0f, lib);
+	steps.FindMutable(code)->texts["Code"] = "Out = gEffectPass == 0 ? float4(0, 0, 0, 1) : float4(sceneColor.rgb + 0.25, 1);";
+	REQUIRE(steps.Connect(code, "Out", ScreenOutputNode(steps).id, "Color", lib, nullptr));
+	ScreenOutputNode(steps).values["Stage"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	ScreenOutputNode(steps).values["Passes"] = { 3.0f, 0.0f, 0.0f, 0.0f };
+	result = show("Steps", steps);
+	for (int c = 0; c < 3; ++c) CHECK_MSG(std::abs(SignatureCell(result, 8, 4, c) - 188.0f) < 8.0f, std::format("three passes {:.1f}", SignatureCell(result, 8, 4, c)));
+
+	// Textures: a Texture Sample without a texture reads white
+	NodeGraph white = MakeScreenTemplate("Blank");
+	white.links.clear();
+	const uint32_t sample = white.AddNode("Texture Sample", -200.0f, 0.0f, lib);
+	REQUIRE(white.Connect(sample, "RGB", ScreenOutputNode(white).id, "Color", lib, nullptr));
+	ScreenOutputNode(white).values["Stage"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	result = show("White", white);
+	for (int c = 0; c < 3; ++c) CHECK(SignatureCell(result, 8, 4, c) > 250.0f);
+
+	stack.clear();
+	A::ApplySceneScreenEffects(s);
+	post = savedPost;
+	A::State(s) = EditorSceneState::Edit;
+	A::ProjectRoot(s) = savedRoot;
+}
+
+TEST_CASE(ScreenGraph, PreviewShowsRightOfTheBeforeAfterLine)
+{
+	namespace fs = std::filesystem;
+	BuildBaselineScene(s);
+	UIRenderer::GetInstance()->Clear();
+	A::ApplySceneScreenEffects(s);
+	A::State(s) = EditorSceneState::Play;
+	const std::vector<float> plain = CaptureGameViewSignature(s);
+	const fs::path root = A::TempRoot() / "ScreenGraphPreview";
+	std::error_code ec;
+	fs::create_directories(root / "Assets" / "Effects", ec);
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	std::ofstream(root / "Assets" / "Effects" / "Green.vfxscreen.json") << SolidScreenGraph({ 0.0f, 1.0f, 0.0f, 1.0f });
+	const EffectMaterialEntry* entry = A::ScreenGraph(s, "Assets/Effects/Green.vfxscreen.json");
+	REQUIRE(entry && entry->ok);
+
+	// The preview pass with the line in the middle: left = the scene, right = the effect
+	PostProcess& post = A::GamePost(s);
+	REQUIRE(post.SetEffectPassSource(PostProcess::kPreviewPass, entry->key, entry->body, nullptr, nullptr));
+	post.SetEffectPassBlend(PostProcess::kPreviewPass, 1.0f, 0.5f);
+	const std::vector<float> split = CaptureGameViewSignature(s);
+	for (int c = 0; c < 3; ++c) CHECK_NEAR(SignatureCell(split, 2, 4, c), SignatureCell(plain, 2, 4, c), 1.0f);
+	CHECK_MSG(SignatureCell(split, 13, 4, 1) > 250.0f, std::format("after side green {:.1f}", SignatureCell(split, 13, 4, 1)));
+	post.ClearEffectPass(PostProcess::kPreviewPass);
+	CHECK_NEAR(LargestSignatureDifference(plain, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+	A::State(s) = EditorSceneState::Edit;
 	A::ProjectRoot(s) = savedRoot;
 }
 
@@ -11008,8 +11172,8 @@ TEST_CASE(ScreenGraph, EveryNodeAndTemplateCompiles)
 		++checked;
 	}
 	CHECK(checked >= 30);
-	// Particle-only and texture nodes are not offered: the screen shader has none of their inputs
-	for (const char* missing : { "Particle Age", "Texture Sample", "Mesh UV", "UV" }) {
+	// Particle and mesh nodes are not offered: the screen shader has none of their inputs (Texture Sample is: t4..t7)
+	for (const char* missing : { "Particle Age", "Mesh UV", "UV" }) {
 		const NodeDef* def = lib.Find(missing);
 		CHECK_MSG(def && !(def->domains & kDomainScreen), missing);
 	}

@@ -8,5 +8,6 @@ float4 main(PostVSOutput input) : SV_TARGET
     for (int i = 0; i < 12; ++i) {
         color += gScene.SampleLevel(gLinearSampler, input.uv + toCenter * gParams[0].z * (i / 12.0f), 0).rgb;
     }
-    return float4(color / 12.0f, 1.0f);
+    const float3 scene = gScene.SampleLevel(gLinearSampler, input.uv, 0).rgb;
+    return float4(lerp(scene, color / 12.0f, EffectAmount(input.uv)), 1.0f);
 }
