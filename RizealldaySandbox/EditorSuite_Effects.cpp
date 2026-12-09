@@ -50,6 +50,7 @@ void EditorSuite::RegisterEffectComponents()
 		};
 		curve("Scale", c.scale, sizeof(c.scale), 1, false);
 		if (obj.components.Has(kDecalComponent)) curve("Opacity", c.opacity, sizeof(c.opacity), 1, false);
+		else if (obj.components.Has(kScreenEffectComponent)) curve("Intensity", c.opacity, sizeof(c.opacity), 1, false); // the same curve: x the Screen Effect's Intensity
 		// A Graph parameter of the object's own graph
 		std::vector<GraphParameter> parameters;
 		if (const auto* m = obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); m && m->graph[0] != '\0') {
@@ -57,6 +58,9 @@ void EditorSuite::RegisterEffectComponents()
 		}
 		if (const auto* p = obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent); p && p->graph[0] != '\0') {
 			if (const EffectMaterialEntry* e = suite.GetParticleGraph(p->graph); e && e->ok) parameters.insert(parameters.end(), e->parameters.begin(), e->parameters.end());
+		}
+		if (const auto* s = obj.components.Get<ScreenEffectComponent>(kScreenEffectComponent); s && std::string_view(s->effect).ends_with(".vfxscreen.json")) {
+			if (const EffectMaterialEntry* e = suite.GetScreenGraph(s->effect); e && e->ok) parameters.insert(parameters.end(), e->parameters.begin(), e->parameters.end());
 		}
 		if (!parameters.empty()) {
 			if (ImGui::BeginCombo(TrId("Graph Parameter"), c.parameter[0] != '\0' ? c.parameter : Tr("(none)"))) {
@@ -252,10 +256,11 @@ std::vector<EffectLayer> CollectEffectLayers(EditorSuite& suite, uint32_t rootId
 		layer.trail = obj->components.Get<TrailComponent>(kTrailComponent);
 		layer.mesh = obj->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
 		layer.curves = obj->components.Get<EffectCurvesComponent>(kEffectCurvesComponent);
+		layer.screen = obj->components.Get<ScreenEffectComponent>(kScreenEffectComponent);
 		const bool decal = obj->components.Has(kDecalComponent);
 		layer.shown = obj->id != rootId && (decal || (obj->hasMesh && (layer.mesh || layer.curves)));
 		const auto* own = obj->components.Get<EffectTimingComponent>(kEffectTimingComponent);
-		if (!own && !layer.particles && !layer.trail && !layer.shown && !layer.curves) continue;
+		if (!own && !layer.particles && !layer.trail && !layer.shown && !layer.curves && !layer.screen) continue;
 		layer.timing = own ? own : rootTiming;
 		layer.window.startDelay = (std::max)(layer.timing->startDelay, 0.0f);
 		layer.window.duration = (std::max)(layer.timing->duration, 0.0f);
@@ -288,6 +293,7 @@ void EditorSuite::AdvanceEffectRoot(GameObject& root, float deltaTime, bool inPl
 		const int gate = (phase == EffectPhase::Emitting && !silenced) ? kEffectGateOn : kEffectGateOff;
 		if (layer.particles) layer.particles->effectGate = gate;
 		if (layer.trail) layer.trail->effectGate = gate;
+		if (layer.screen) layer.screen->effectGate = gate;
 		if (layer.shown) {
 			if (gate == kEffectGateOn) effectHiddenLayers_.erase(layer.id);
 			else effectHiddenLayers_.insert(layer.id);
@@ -360,6 +366,7 @@ void EditorSuite::ResetEffects()
 		}
 		if (auto* p = obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent)) p->effectGate = kEffectGateNone;
 		if (auto* trail = obj.components.Get<TrailComponent>(kTrailComponent)) trail->effectGate = kEffectGateNone;
+		if (auto* screen = obj.components.Get<ScreenEffectComponent>(kScreenEffectComponent)) screen->effectGate = kEffectGateNone;
 	}
 	// Layers look as saved again: shown, unscaled, their graph parameters back to the object's values
 	effectHiddenLayers_.clear();

@@ -3,7 +3,8 @@
 #include <algorithm>
 #include <functional>
 
-std::vector<GraphSlot> LayerGraphSlots(const GpuParticlesComponent* particles, const TrailComponent* trail, const MeshMaterialComponent* mesh)
+std::vector<GraphSlot> LayerGraphSlots(const GpuParticlesComponent* particles, const TrailComponent* trail, const MeshMaterialComponent* mesh,
+	const ScreenEffectComponent* screen)
 {
 	std::vector<GraphSlot> slots;
 	if (particles) {
@@ -12,6 +13,10 @@ std::vector<GraphSlot> LayerGraphSlots(const GpuParticlesComponent* particles, c
 	}
 	if (trail) slots.push_back({ GraphKind::Material, kTrailComponent, "material", "Trail Material", trail->material });
 	if (mesh) slots.push_back({ GraphKind::Mesh, kMeshMaterialComponent, "graph", "Mesh Graph", mesh->graph });
+	if (screen) {
+		const std::string effect = screen->effect;
+		slots.push_back({ GraphKind::Screen, kScreenEffectComponent, "effect", "Screen Graph", effect.ends_with(".vfxscreen.json") ? effect : std::string() });
+	}
 	return slots;
 }
 

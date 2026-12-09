@@ -209,6 +209,9 @@ std::string EditorSuite::EffectGraphProblem()
 		}
 		if (const auto* t = obj.components.Get<TrailComponent>(kTrailComponent); problem.empty() && t) problem = check(t->material, GraphKind::Material);
 		if (const auto* m = obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); problem.empty() && m) problem = check(m->graph, GraphKind::Mesh);
+		if (const auto* c = obj.components.Get<ScreenEffectComponent>(kScreenEffectComponent); problem.empty() && c && std::string_view(c->effect).ends_with(".vfxscreen.json")) {
+			problem = check(c->effect, GraphKind::Screen);
+		}
 		if (!problem.empty()) return problem;
 	}
 	return {};
@@ -216,7 +219,7 @@ std::string EditorSuite::EffectGraphProblem()
 
 bool EditorSuite::SetEffectParameter(uint32_t objectId, const std::string& name, const Vector4& value)
 {
-	// The GPU Particles graph and the Mesh Material graph of the object, whichever has a parameter of this name
+	// The GPU Particles graph, the Mesh Material graph and the Screen Effect of the object, whichever has a parameter of this name
 	const GameObject* obj = FindGameObjectById(objectId);
 	if (!obj) return false;
 	const auto has = [&](const EffectMaterialEntry* graph) {
@@ -234,6 +237,16 @@ bool EditorSuite::SetEffectParameter(uint32_t objectId, const std::string& name,
 	if (const auto* m = obj->components.Get<MeshMaterialComponent>(kMeshMaterialComponent); m && m->graph[0] != '\0' && has(GetMeshMaterial(m->graph))) {
 		effectParameterOverrides_[objectId][kMeshMaterialComponent][name] = value;
 		set = true;
+	}
+	if (const auto* c = obj->components.Get<ScreenEffectComponent>(kScreenEffectComponent); c && c->effect[0] != '\0') {
+		const std::string_view file = c->effect;
+		bool known = false; // a graph's parameter, or gParams[i] of a shader file
+		if (file.ends_with(".vfxscreen.json")) known = has(GetScreenGraph(c->effect));
+		for (size_t i = 0; !file.ends_with(".vfxscreen.json") && i < kMaxGraphParameters; ++i) known = known || name == ScreenShaderParameterName(i);
+		if (known) {
+			effectParameterOverrides_[objectId][kScreenEffectComponent][name] = value;
+			set = true;
+		}
 	}
 	return set;
 }

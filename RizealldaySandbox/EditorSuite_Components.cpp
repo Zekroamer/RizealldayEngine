@@ -61,6 +61,7 @@ void EditorSuite::RegisterBuiltinComponents()
 	RegisterAnimatorComponent();
 	RegisterPhysicsComponents();
 	RegisterMaterialComponent();
+	RegisterScreenEffectComponent();
 	RegisterVfxComponents();
 	RegisterEffectComponents();
 	RegisterTimelineComponent();

@@ -217,6 +217,13 @@ struct EditorSuiteTestAccess {
 	static bool SetScreenEffect(EditorSuite& s, int slot, const std::wstring& file, const float* params, std::string* error) { return s.SetScreenEffectInViews(slot, file, params, error); }
 	static void ClearScreenEffect(EditorSuite& s, int slot) { s.ClearScreenEffectInViews(slot); }
 	static void ClearScreenEffects(EditorSuite& s) { s.ClearAllScreenEffects(); }
+	static const std::vector<uint32_t>& ScreenComponentsDrawn(const EditorSuite& s) { return s.screenEffectComponentsDrawn_; }
+	static float ScreenEffectAmount(EditorSuite& s, uint32_t id)
+	{
+		const GameObject* obj = s.FindGameObjectById(id, false);
+		const auto* c = obj ? obj->components.Get<ScreenEffectComponent>(kScreenEffectComponent) : nullptr;
+		return c ? s.ScreenEffectAmount(*obj, *c) : -1.0f;
+	}
 	static RenderTexture& PreviewSceneRT(EditorSuite& s) { return s.previewSceneRT_; }
 	static void ForceGraphRecheck(EditorSuite& s) { for (auto& caches : s.graphCaches_) for (auto& [path, entry] : caches) entry.lastCheck = -1.0; }
 	static float& SceneViewAspect(EditorSuite& s) { return s.sceneViewAspect_; }
@@ -7155,6 +7162,221 @@ TEST_CASE(ScreenGraph, StagesPassesAndTexturesRun)
 	A::ProjectRoot(s) = savedRoot;
 }
 
+TEST_CASE(ScreenEffect, FalloffAndDrawOrder)
+{
+	CHECK_NEAR(ScreenEffectFalloff(50.0f, 0.0f, 0.0f), 1.0f, 1e-6f); // radius 0: everywhere
+	CHECK_NEAR(ScreenEffectFalloff(0.5f, 1.0f, 4.0f), 1.0f, 1e-6f);
+	CHECK_NEAR(ScreenEffectFalloff(2.5f, 1.0f, 4.0f), 0.5f, 1e-6f);
+	CHECK_NEAR(ScreenEffectFalloff(4.0f, 1.0f, 4.0f), 0.0f, 1e-6f);
+	CHECK_NEAR(ScreenEffectFalloff(9.0f, 1.0f, 4.0f), 0.0f, 1e-6f);
+	CHECK_NEAR(ScreenEffectFalloff(3.0f, 10.0f, 4.0f), 1.0f, 1e-6f); // an inner radius past the falloff counts as the falloff
+	CHECK_NEAR(ScreenEffectFalloff(std::nanf(""), 1.0f, 4.0f), 0.0f, 1e-6f);
+	// Lower Priority first (drawn over by later ones), the older object first; over the limit the lowest go
+	CHECK(ScreenEffectDrawOrder({ { 3, 0 }, { 1, 5 }, { 2, 0 } }, 8) == std::vector<uint32_t>({ 2, 3, 1 }));
+	CHECK(ScreenEffectDrawOrder({ { 3, 0 }, { 1, 5 }, { 2, 0 } }, 2) == std::vector<uint32_t>({ 3, 1 }));
+	CHECK(ScreenEffectDrawOrder({}, 8).empty());
+	// A shader file's values go by gParams[i]; an override wins
+	std::map<std::string, Vector4> own = { { "gParams[1]", { 1.0f, 2.0f, 3.0f, 4.0f } } };
+	std::map<std::string, Vector4> overrides = { { "gParams[1]", { 5.0f, 0.0f, 0.0f, 0.0f } } };
+	CHECK_NEAR(ResolveScreenEffectParameters(nullptr, own, nullptr)[1].y, 2.0f, 1e-6f);
+	CHECK_NEAR(ResolveScreenEffectParameters(nullptr, own, &overrides)[1].x, 5.0f, 1e-6f);
+	CHECK_NEAR(ResolveScreenEffectParameters(nullptr, own, nullptr)[0].x, 0.0f, 1e-6f);
+}
+
+TEST_CASE(ScreenGraph, ComponentsDrawByPriorityFadeAndFollowTheirEffect)
+{
+	namespace fs = std::filesystem;
+	BuildBaselineScene(s);
+	UIRenderer::GetInstance()->Clear();
+	A::ApplySceneScreenEffects(s);
+	A::State(s) = EditorSceneState::Play;
+	const fs::path root = A::TempRoot() / "ScreenEffectComponents";
+	std::error_code ec;
+	fs::create_directories(root / "Assets" / "Effects", ec);
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	std::ofstream(root / "Assets" / "Effects" / "Green.vfxscreen.json") << SolidScreenGraph({ 0.0f, 1.0f, 0.0f, 1.0f });
+	// Red with a "Tint" parameter (Color = the parameter)
+	NodeGraph tinted = MakeScreenTemplate("Blank");
+	tinted.links.clear();
+	tinted.parameters.push_back({ "Tint", PinType::Float4, { 1.0f, 0.0f, 0.0f, 1.0f } });
+	const uint32_t tint = tinted.AddNode("Parameter", -200.0f, 0.0f, lib);
+	tinted.FindMutable(tint)->texts["Name"] = "Tint";
+	REQUIRE(tinted.Connect(tint, "Value", ScreenOutputNode(tinted).id, "Color", lib, nullptr));
+	std::ofstream(root / "Assets" / "Effects" / "Tinted.vfxscreen.json") << tinted.ToJson();
+	const std::string green = "Assets/Effects/Green.vfxscreen.json", red = "Assets/Effects/Tinted.vfxscreen.json";
+	const auto addEffect = [&](const char* name, const std::string& file, int priority) {
+		GameObject& obj = s.CreateGameObject(name, GameObjectType::Empty);
+		const uint32_t id = obj.id;
+		CHECK(s.AddComponentByName(obj, kScreenEffectComponent));
+		if (auto* c = s.FindGameObjectById(id, false)->components.Get<ScreenEffectComponent>(kScreenEffectComponent)) {
+			strncpy_s(c->effect, file.c_str(), _TRUNCATE);
+			c->priority = priority;
+		}
+		return id;
+	};
+	const auto component = [&](uint32_t id) { return s.FindGameObjectById(id, false)->components.Get<ScreenEffectComponent>(kScreenEffectComponent); };
+	const uint32_t greenId = addEffect("GreenFx", green, 0);
+	const uint32_t redId = addEffect("RedFx", red, 1);
+	s.UpdateWorldMatrices();
+
+	// Priority: the higher one draws later, over the other
+	A::ApplySceneScreenEffects(s);
+	CHECK(A::ScreenComponentsDrawn(s) == std::vector<uint32_t>({ greenId, redId }));
+	std::vector<float> result = CaptureGameViewSignature(s);
+	CHECK_MSG(SignatureCell(result, 8, 4, 0) > 250.0f && SignatureCell(result, 8, 4, 1) < 3.0f, std::format("red on top {:.1f} {:.1f}", SignatureCell(result, 8, 4, 0), SignatureCell(result, 8, 4, 1)));
+	component(redId)->priority = -1;
+	A::ApplySceneScreenEffects(s);
+	CHECK(SignatureCell(CaptureGameViewSignature(s), 8, 4, 1) > 250.0f);
+	// The scene's own list draws before every component
+	REQUIRE(A::AddScreenEffectToScene(s, red) == 0);
+	component(redId)->intensity = 0.0f;
+	A::ApplySceneScreenEffects(s);
+	CHECK(SignatureCell(CaptureGameViewSignature(s), 8, 4, 1) > 250.0f);
+	A::SceneScreenEffects(s).clear();
+	// Parameters by name: the object's value, then SetEffectParameter (scripts, Effect Curves, Timeline)
+	component(redId)->intensity = 1.0f;
+	component(redId)->priority = 1;
+	strncpy_s(component(redId)->parameters, "Tint=0 0 1 1", _TRUNCATE);
+	A::ApplySceneScreenEffects(s);
+	result = CaptureGameViewSignature(s);
+	CHECK(SignatureCell(result, 8, 4, 2) > 250.0f && SignatureCell(result, 8, 4, 0) < 3.0f);
+	CHECK(s.SetEffectParameter(redId, "Tint", { 1.0f, 1.0f, 0.0f, 1.0f }));
+	CHECK(!s.SetEffectParameter(redId, "Nope", { 1.0f, 1.0f, 0.0f, 1.0f }));
+	A::ApplySceneScreenEffects(s);
+	result = CaptureGameViewSignature(s);
+	CHECK(SignatureCell(result, 8, 4, 0) > 250.0f && SignatureCell(result, 8, 4, 1) > 250.0f && SignatureCell(result, 8, 4, 2) < 3.0f);
+	// Timeline "Screen Intensity" replaces the component's own
+	Timeline timeline;
+	timeline.FindOrAddTrack("RedFx", TimelineProperty::ScreenIntensity, redId).SetKey({ 0.0f, { 0.0f, 0.0f, 0.0f }, true });
+	A::ApplyTimelineAt(s, timeline, 0.0f);
+	A::ApplySceneScreenEffects(s);
+	CHECK(A::ScreenComponentsDrawn(s) == std::vector<uint32_t>({ greenId }));
+	Timeline reloaded;
+	REQUIRE(Timeline::FromJson(timeline.ToJson(), reloaded));
+	REQUIRE(reloaded.tracks.size() == 1);
+	CHECK(reloaded.tracks[0].property == TimelineProperty::ScreenIntensity);
+	s.ResetScriptRuntimeState(); // Stop: the Timeline's value goes
+
+	// Falloff: full strength inside the inner radius, half way at the middle, nothing past the falloff radius
+	A::AimGameCamera(s, { 0.0f, 0.0f, -10.0f }, { 0.0f, 0.0f, 0.0f });
+	s.FindGameObjectById(greenId, false)->translation = { 0.0f, 0.0f, 0.0f };
+	s.UpdateWorldMatrices();
+	component(greenId)->innerRadius = 4.0f;
+	component(greenId)->falloffRadius = 16.0f;
+	CHECK_NEAR(A::ScreenEffectAmount(s, greenId), 0.5f, 1e-3f);
+	component(greenId)->falloffRadius = 8.0f;
+	CHECK_NEAR(A::ScreenEffectAmount(s, greenId), 0.0f, 1e-6f);
+	A::ApplySceneScreenEffects(s);
+	CHECK(A::ScreenComponentsDrawn(s) == std::vector<uint32_t>({ redId }));
+	component(greenId)->falloffRadius = 0.0f;
+
+	// Saved with the scene like every data component
+	component(greenId)->priority = 7;
+	component(greenId)->innerRadius = 2.5f;
+	A::State(s) = EditorSceneState::Edit;
+	REQUIRE(s.DeserializeSceneFromString(s.SerializeSceneToString()));
+	REQUIRE(component(greenId) != nullptr);
+	CHECK(std::string(component(greenId)->effect) == green);
+	CHECK(component(greenId)->priority == 7);
+	CHECK_NEAR(component(greenId)->innerRadius, 2.5f, 1e-6f);
+	CHECK(std::string(component(redId)->parameters) == "Tint=0 0 1 1");
+
+	// A node of an effect: hidden in Edit until the effect is previewed, then shown while its layer plays
+	GameObject& fx = s.CreateGameObject("ScreenFx", GameObjectType::Empty);
+	const uint32_t fxId = fx.id;
+	REQUIRE(s.AddComponentByName(fx, kEffectTimingComponent));
+	const uint32_t layerId = s.AddEffectLayer(fxId, EditorSuite::EffectLayerKind::Screen);
+	REQUIRE(layerId != 0);
+	REQUIRE(component(layerId) != nullptr);
+	CHECK(s.FindGameObjectById(layerId, false)->components.Has(kEffectCurvesComponent));
+	strncpy_s(component(layerId)->effect, green.c_str(), _TRUNCATE);
+	s.ResetEffects();
+	CHECK_NEAR(A::ScreenEffectAmount(s, layerId), 0.0f, 1e-6f);
+	s.StartEffectPreview(fxId);
+	s.UpdateEffectPreview(0.1f);
+	CHECK_NEAR(A::ScreenEffectAmount(s, layerId), 1.0f, 1e-6f);
+	// Its Effect Curves "Intensity" multiplies it
+	strncpy_s(s.FindGameObjectById(layerId, false)->components.Get<EffectCurvesComponent>(kEffectCurvesComponent)->opacity, "0:0.25;1:0.25", _TRUNCATE);
+	s.UpdateEffectPreview(0.1f);
+	CHECK_NEAR(A::ScreenEffectAmount(s, layerId), 0.25f, 1e-3f);
+	s.UpdateEffectPreview(2.0f); // past the layer's 1 s: off
+	CHECK_NEAR(A::ScreenEffectAmount(s, layerId), 0.0f, 1e-6f);
+	s.ResetEffects();
+
+	A::ProjectRoot(s) = savedRoot;
+	s.NewScene(); // the objects go, and their passes with them
+	A::ApplySceneScreenEffects(s);
+	CHECK(!s.PostEffects().HasEffectPass(PostProcess::kFirstComponentPass));
+}
+
+TEST_CASE(ScreenGraph, ScriptSlotsTakeGraphsParametersAndIntensity)
+{
+	namespace fs = std::filesystem;
+	BuildBaselineScene(s);
+	UIRenderer::GetInstance()->Clear();
+	A::ApplySceneScreenEffects(s);
+	A::State(s) = EditorSceneState::Play;
+	const std::vector<float> plain = CaptureGameViewSignature(s);
+	const fs::path root = A::TempRoot() / "ScreenEffectScripts";
+	std::error_code ec;
+	fs::create_directories(root / "Assets" / "Effects", ec);
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	NodeGraph tinted = MakeScreenTemplate("Blank");
+	tinted.links.clear();
+	tinted.parameters.push_back({ "Tint", PinType::Float4, { 1.0f, 1.0f, 1.0f, 1.0f } });
+	const uint32_t tint = tinted.AddNode("Parameter", -200.0f, 0.0f, lib);
+	tinted.FindMutable(tint)->texts["Name"] = "Tint";
+	REQUIRE(tinted.Connect(tint, "Value", ScreenOutputNode(tinted).id, "Color", lib, nullptr));
+	std::ofstream(root / "Assets" / "Effects" / "SlotTint.vfxscreen.json") << tinted.ToJson();
+	A::ForceGraphRecheck(s);
+	const char* const file = "Assets/Effects/SlotTint.vfxscreen.json";
+	EngineAPI& api = A::Api(s);
+	REQUIRE(api.setScreenEffectParameter != nullptr);
+	REQUIRE(api.setScreenEffectIntensity != nullptr);
+
+	// A graph in a slot starts from its defaults (white)
+	REQUIRE(api.setScreenEffect(&s, 0, file, nullptr));
+	std::vector<float> result = CaptureGameViewSignature(s);
+	for (int c = 0; c < 3; ++c) CHECK(SignatureCell(result, 8, 4, c) > 250.0f);
+	// A parameter by name
+	CHECK(api.setScreenEffectParameter(&s, 0, "Tint", 1.0f, 0.0f, 0.0f, 1.0f));
+	CHECK(!api.setScreenEffectParameter(&s, 0, "Nope", 1.0f, 0.0f, 0.0f, 1.0f));
+	result = CaptureGameViewSignature(s);
+	CHECK(SignatureCell(result, 8, 4, 0) > 250.0f && SignatureCell(result, 8, 4, 1) < 3.0f);
+	// Setting the same graph again with nullptr keeps the values; params16 fills gParams[0..3]
+	REQUIRE(api.setScreenEffect(&s, 0, file, nullptr));
+	CHECK(SignatureCell(CaptureGameViewSignature(s), 8, 4, 1) < 3.0f);
+	const float blue[16] = { 0.0f, 0.0f, 1.0f, 1.0f };
+	REQUIRE(api.setScreenEffect(&s, 0, file, blue));
+	result = CaptureGameViewSignature(s);
+	CHECK(SignatureCell(result, 8, 4, 2) > 250.0f && SignatureCell(result, 8, 4, 0) < 3.0f);
+	// Intensity: 0 = the scene unchanged, kept when the graph is set again
+	CHECK(api.setScreenEffectIntensity(&s, 0, 0.0f));
+	CHECK_NEAR(LargestSignatureDifference(plain, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+	REQUIRE(api.setScreenEffect(&s, 0, file, nullptr));
+	CHECK_NEAR(LargestSignatureDifference(plain, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+	CHECK(api.setScreenEffectIntensity(&s, 0, 1.0f));
+	CHECK(SignatureCell(CaptureGameViewSignature(s), 8, 4, 2) > 250.0f);
+	// A shader file's values go by gParams[i]; the impact pulse's slot and empty slots are refused
+	const float centre[16] = { 0.5f, 0.5f, 0.3f };
+	REQUIRE(api.setScreenEffect(&s, 1, "shaders/ScreenEffect.RadialBlur.PS.hlsl", centre));
+	CHECK(api.setScreenEffectParameter(&s, 1, "gParams[0]", 0.5f, 0.5f, 0.0f, 0.0f));
+	CHECK(!api.setScreenEffectParameter(&s, 1, "Tint", 1.0f, 1.0f, 1.0f, 1.0f));
+	CHECK(!api.setScreenEffectIntensity(&s, kImpactEffectSlot, 1.0f));
+	CHECK(!api.setScreenEffectIntensity(&s, 2, 1.0f));
+	api.setScreenEffect(&s, 0, nullptr, nullptr);
+	api.setScreenEffect(&s, 1, nullptr, nullptr);
+	CHECK(!api.setScreenEffectIntensity(&s, 0, 1.0f));
+	CHECK_NEAR(LargestSignatureDifference(plain, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+
+	A::State(s) = EditorSceneState::Edit;
+	A::ProjectRoot(s) = savedRoot;
+}
+
 TEST_CASE(ScreenGraph, PreviewShowsRightOfTheBeforeAfterLine)
 {
 	namespace fs = std::filesystem;
@@ -10543,6 +10765,15 @@ TEST_CASE(Studio, LayerGraphSlotsListEveryGraphALayerCanCarry)
 	CHECK(trailSlots[0].kind == GraphKind::Material);
 	CHECK(std::string(trailSlots[0].component) == kTrailComponent);
 	CHECK(LayerGraphSlots(nullptr, nullptr, nullptr).empty());
+	// A Screen Effect's graph; a shader file there is not a graph
+	ScreenEffectComponent screen;
+	strncpy_s(screen.effect, "Assets/Effects/Flash.vfxscreen.json", _TRUNCATE);
+	const std::vector<GraphSlot> screenSlots = LayerGraphSlots(nullptr, nullptr, nullptr, &screen);
+	REQUIRE(screenSlots.size() == 1u);
+	CHECK(screenSlots[0].kind == GraphKind::Screen);
+	CHECK(screenSlots[0].path == "Assets/Effects/Flash.vfxscreen.json");
+	strncpy_s(screen.effect, "ScreenEffect.RadialBlur.PS.hlsl", _TRUNCATE);
+	CHECK(LayerGraphSlots(nullptr, nullptr, nullptr, &screen)[0].path.empty());
 }
 
 TEST_CASE(Studio, GraphUsesCountByGuidAndThenByPath)
@@ -11159,6 +11390,10 @@ TEST_CASE(ScreenGraph, EveryNodeAndTemplateCompiles)
 		g.kind = GraphKind::Screen;
 		const uint32_t node = g.AddNode(def.type, 0.0f, 0.0f, lib);
 		const uint32_t out = g.AddNode("Screen Output", 200.0f, 0.0f, lib);
+		if (def.type == "Parameter") { // reads gParams[0]
+			g.parameters.push_back({ "Strength", PinType::Float, { 1.0f, 0.0f, 0.0f, 0.0f } });
+			g.FindMutable(node)->texts["Name"] = "Strength";
+		}
 		std::string why;
 		bool linked = false;
 		for (const PinDef& pin : def.outputs) {

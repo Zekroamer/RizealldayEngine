@@ -88,9 +88,12 @@ public:
 	void ClearScreenEffects();
 	bool HasScreenEffect(int slot) const;
 
-	/// Every screen effect pass in drawing order: the scene's own effects, the slots above, the editor's preview last
+	/// Every screen effect pass in drawing order: the scene's own effects, the objects' Screen Effect components (by Priority),
+	/// the slots above, the editor's preview last
 	static constexpr int kMaxStackEffects = 16;
-	static constexpr int kFirstSlotPass = kMaxStackEffects;
+	static constexpr int kMaxComponentEffects = 8;
+	static constexpr int kFirstComponentPass = kMaxStackEffects;
+	static constexpr int kFirstSlotPass = kFirstComponentPass + kMaxComponentEffects;
 	static constexpr int kPreviewPass = kFirstSlotPass + kMaxScreenEffects;
 	static constexpr int kEffectPasses = kPreviewPass + 1;
 	bool SetEffectPass(int pass, const std::wstring& shaderFile, const float params[kScreenEffectParams], std::string* error);
@@ -98,6 +101,8 @@ public:
 	/// How much of the pass shows (0..1), and a before / after wipe: it shows from screen x `wipe` (0..1, 0 = everywhere).
 	/// Setting the pass again keeps these; clearing it resets them.
 	void SetEffectPassBlend(int pass, float intensity, float wipe);
+	/// One gParams[index] (index 0..7) of a pass that is set; the others stay
+	void SetEffectPassParameter(int pass, int index, const float value[4]);
 	/// Passes, stage and textures of a pass set from source (a shader file has none: SetEffectPass resets them)
 	void SetEffectPassOptions(int pass, const ScreenEffectOptions& options);
 	void ClearEffectPass(int pass);

@@ -174,15 +174,7 @@ void EditorSuite::DrawPostProcessSettingsUI()
 	const bool full = sceneScreenEffects_.size() >= PostProcess::kMaxStackEffects;
 	ImGui::BeginDisabled(full);
 	if (ImGui::BeginCombo(TrId("Add Screen Effect"), Tr("Choose an effect..."))) {
-		std::vector<std::string> files;
-		if (!currentProjectRoot_.empty()) {
-			for (const std::string& guid : AssetDb().AllGuids()) {
-				std::string path = AssetDb().PathForGuid(guid);
-				if (path.ends_with(".vfxscreen.json")) files.push_back(std::move(path));
-			}
-			std::sort(files.begin(), files.end());
-		}
-		for (std::string& shader : ListScreenEffectShaders("shaders")) files.push_back(std::move(shader));
+		const std::vector<std::string> files = ScreenEffectChoices();
 		for (const std::string& file : files) {
 			if (ImGui::Selectable(std::format("{}##{}", ScreenEffectDisplayName(file), file).c_str())) AddScreenEffectToScene(file);
 			ImGui::SetItemTooltip("%s", file.c_str());
@@ -195,7 +187,7 @@ void EditorSuite::DrawPostProcessSettingsUI()
 		ImGui::SetTooltip("%s", full ? Tr("A scene has up to 16 screen effects.") : Tr("Adds a screen graph of the project or a ScreenEffect shader of the engine at the end of the list"));
 	}
 	ImGui::PushTextWrapPos(0.0f);
-	ImGui::TextDisabled("%s", Tr("Scripts' SetScreenEffect draws after these. Play clears the scripts' effects, not the scene's."));
+	ImGui::TextDisabled("%s", Tr("Objects' Screen Effect components draw after these, then the scripts' SetScreenEffect. Play clears the scripts' effects, not the scene's."));
 	ImGui::PopTextWrapPos();
 
 	ImGui::Spacing();

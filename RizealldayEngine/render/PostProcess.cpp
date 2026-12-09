@@ -516,6 +516,12 @@ void PostProcess::SetEffectPassBlend(int pass, float intensity, float wipe)
 	effects_[pass].wipe = wipe;
 }
 
+void PostProcess::SetEffectPassParameter(int pass, int index, const float value[4])
+{
+	if (pass < 0 || pass >= kEffectPasses || index < 0 || index >= kScreenEffectParams / 4 || !value) return;
+	std::copy(value, value + 4, effects_[pass].params + index * 4);
+}
+
 void PostProcess::SetEffectPassOptions(int pass, const ScreenEffectOptions& options)
 {
 	if (pass >= 0 && pass < kEffectPasses) effects_[pass].options = options;

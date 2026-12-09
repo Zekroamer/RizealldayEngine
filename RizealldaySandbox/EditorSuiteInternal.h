@@ -44,6 +44,7 @@ inline bool DrawGraphParameterValue(const char* label, PinType type, Vector4& v)
 {
 	if (type == PinType::Float) return ImGui::DragFloat(label, &v.x, 0.01f);
 	if (type == PinType::Float3) return ImGui::DragFloat3(label, &v.x, 0.01f);
+	if (type == PinType::Any) return ImGui::DragFloat4(label, &v.x, 0.01f); // four plain numbers (a shader file's gParams)
 	return ImGui::ColorEdit4(label, &v.x, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
 }
 #endif

@@ -117,6 +117,10 @@ void EditorSuite::ApplyTimeline(const Timeline& timeline, float time)
 				m->vatTime = value.x;
 			}
 			break;
+		case TimelineProperty::ScreenIntensity:
+			// Like a graph parameter: over the component's own value, gone when Play stops
+			if (obj->components.Has(kScreenEffectComponent)) screenEffectIntensityOverrides_[obj->id] = std::clamp(value.x, 0.0f, 1.0f);
+			break;
 		}
 		// Scripts read the view; without this they would write the old transform back
 		if (sceneState_ != EditorSceneState::Edit || IsStandaloneMode()) GetOrUpdateScriptViewById(obj->id);
@@ -271,12 +275,36 @@ void EditorSuite::DrawTimelineWindow()
 				ImGui::EndCombo();
 			}
 		}
+		// The target's Screen Effect: its intensity and its screen graph's parameters
+		if (auto* screen = target.components.Get<ScreenEffectComponent>(kScreenEffectComponent); screen && screen->effect[0] != '\0') {
+			if (ImGui::Button(TrId("Key Intensity"))) {
+				const auto now = screenEffectIntensityOverrides_.find(target.id);
+				addKey(TimelineProperty::ScreenIntensity, { now != screenEffectIntensityOverrides_.end() ? now->second : screen->intensity, 0.0f, 0.0f });
+			}
+			ImGui::SetItemTooltip("%s", Tr("Keys the Intensity of this object's Screen Effect at the cursor (0 = the scene unchanged, 1 = the full effect)."));
+			const EffectMaterialEntry* graph = std::string_view(screen->effect).ends_with(".vfxscreen.json") ? GetScreenGraph(screen->effect) : nullptr;
+			if (graph && graph->ok && !graph->parameters.empty()) {
+				ImGui::SameLine();
+				if (ImGui::BeginCombo(TrId("Key Screen Parameter"), Tr("Choose..."))) {
+					const auto now = ResolveScreenEffectParameters(&graph->parameters, screen->parsedParameters.Get(screen->parameters),
+						GraphParameterOverrides(target.id, kScreenEffectComponent));
+					for (size_t i = 0; i < graph->parameters.size() && i < now.size(); ++i) {
+						if (!ImGui::Selectable(graph->parameters[i].name.c_str())) continue;
+						const Vector4& v = now[i];
+						timeline->FindOrAddTrack(target.name, TimelineProperty::GraphParameter, target.id, graph->parameters[i].name).SetKey({ timelineCursor_, { v.x, v.y, v.z }, true });
+						changed = true;
+					}
+					ImGui::EndCombo();
+				}
+				ImGui::SetItemTooltip("%s", Tr("Keys a parameter of this object's screen graph at the cursor."));
+			}
+		}
 		if (timelinePreview_) ImGui::EndDisabled();
 	}
 
 	// One row per track: a key is a diamond. Click to select, drag to move.
 	ImGui::Separator();
-	static const char* const kPropertyNames[] = { "Position", "Rotation", "Scale", "Graph Parameter", "VAT Time" };
+	static const char* const kPropertyNames[] = { "Position", "Rotation", "Scale", "Graph Parameter", "VAT Time", "Screen Intensity" };
 	const float labelWidth = 200.0f;
 	for (int t = 0; t < static_cast<int>(timeline->tracks.size()); ++t) {
 		TimelineTrack& track = timeline->tracks[t];

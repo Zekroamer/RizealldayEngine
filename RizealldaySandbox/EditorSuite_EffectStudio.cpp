@@ -219,7 +219,8 @@ void EditorSuite::DrawEffectStudioWindow()
 	};
 	if (layer) {
 		slots = LayerGraphSlots(layer->components.Get<GpuParticlesComponent>(kGpuParticlesComponent),
-			layer->components.Get<TrailComponent>(kTrailComponent), layer->components.Get<MeshMaterialComponent>(kMeshMaterialComponent));
+			layer->components.Get<TrailComponent>(kTrailComponent), layer->components.Get<MeshMaterialComponent>(kMeshMaterialComponent),
+			layer->components.Get<ScreenEffectComponent>(kScreenEffectComponent));
 		if (layer->id != studioLayerId_) { // another node: its parameters show; a graph that is not one of its own closes
 			studioLayerId_ = layer->id;
 			if (std::none_of(slots.begin(), slots.end(), [&](const GraphSlot& s) { return !s.path.empty() && s.path == materialEditorPath_; })) CloseOpenGraph();
@@ -229,7 +230,7 @@ void EditorSuite::DrawEffectStudioWindow()
 		}
 		// The root without a look of its own has only its timing (left): no parameter tabs, a list of nodes instead
 		showTabs = layer != root;
-		for (const char* c : { kGpuParticlesComponent, kTrailComponent, kMeshMaterialComponent, kDecalComponent, kEffectCurvesComponent }) {
+		for (const char* c : { kGpuParticlesComponent, kTrailComponent, kMeshMaterialComponent, kDecalComponent, kEffectCurvesComponent, kScreenEffectComponent }) {
 			showTabs = showTabs || layer->components.Has(c);
 		}
 		static constexpr const char* kTabTips[] = {
@@ -239,7 +240,7 @@ void EditorSuite::DrawEffectStudioWindow()
 			"How the node and its particles turn",
 			"How big: the node's scale, size over life, stretch",
 			"Colour and brightness over life",
-			"How it is drawn: texture, sprite shape, blending, a model's or a decal's look",
+			"How it is drawn: texture, sprite shape, blending, a model's, a decal's or a screen effect's look",
 			"Material and particle graphs, curves" };
 		static_assert(std::size(kTabTips) == std::size(kEffectParamTabNames));
 		// The middle: the Viewer, and a graph opened under Advanced as a second tab
@@ -283,7 +284,8 @@ void EditorSuite::DrawEffectStudioWindow()
 			std::vector<std::string> users;
 			for (GameObject& obj : gameObjects_) {
 				const std::vector<GraphSlot> objSlots = LayerGraphSlots(obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent),
-					obj.components.Get<TrailComponent>(kTrailComponent), obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent));
+					obj.components.Get<TrailComponent>(kTrailComponent), obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent),
+					obj.components.Get<ScreenEffectComponent>(kScreenEffectComponent));
 				if (std::any_of(objSlots.begin(), objSlots.end(), [&](const GraphSlot& s) { return s.path == materialEditorPath_; })) users.push_back(obj.name);
 			}
 			// In Prefab Mode the objects above ARE the open prefab: skip its file, count the scene waiting behind it

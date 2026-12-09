@@ -7,7 +7,7 @@
 uint32_t EditorSuite::AddEffectLayer(uint32_t parentId, EffectLayerKind kind)
 {
 	if (!FindGameObjectById(parentId, false) || EffectRootOf(parentId) == 0) return 0;
-	const char* const kBaseNames[] = { "Particles", "Trail", "Mesh", "Decal", "Empty", "Model" };
+	const char* const kBaseNames[] = { "Particles", "Trail", "Mesh", "Decal", "Empty", "Model", "Screen Effect" };
 	const std::string base = kBaseNames[static_cast<int>(kind)];
 	std::vector<std::string> siblings;
 	for (uint32_t child : FindGameObjectById(parentId, false)->childrenIds) {
@@ -32,6 +32,10 @@ uint32_t EditorSuite::AddEffectLayer(uint32_t parentId, EffectLayerKind kind)
 		AddComponentByName(*layer, kEffectCurvesComponent);
 		break;
 	case EffectLayerKind::Empty: // a transform only: its children move, turn and scale with it
+		break;
+	case EffectLayerKind::Screen: // a full-screen effect during the node (a flash, a shockwave, a colour shift) that can fade
+		AddComponentByName(*layer, kScreenEffectComponent);
+		AddComponentByName(*layer, kEffectCurvesComponent);
 		break;
 	case EffectLayerKind::Model: // particles that each draw a lit mesh (a cube until a model is chosen)
 		if (AddComponentByName(*layer, kGpuParticlesComponent)) {
@@ -206,6 +210,7 @@ void EditorSuite::DrawEffectLayersPane()
 		if (obj.components.Has(kTrailComponent)) return { "Ribbon", IM_COL32(120, 200, 255, 255) };
 		if (obj.components.Has(kMeshMaterialComponent) || obj.hasMesh) return { "Mesh", IM_COL32(150, 230, 130, 255) };
 		if (obj.components.Has(kDecalComponent)) return { "Decal", IM_COL32(220, 150, 230, 255) };
+		if (obj.components.Has(kScreenEffectComponent)) return { "Screen", IM_COL32(110, 230, 220, 255) };
 		return { "Empty", IM_COL32(150, 150, 160, 255) };
 	};
 	constexpr const char* kNodePayload = "RIZE_FX_NODE";
@@ -224,6 +229,7 @@ void EditorSuite::DrawEffectLayersPane()
 			{ "Model", EffectLayerKind::Model, "Particles that each draw a lit 3D mesh and tumble: rocks, shards, leaves. Pick the mesh under Render." },
 			{ "Mesh", EffectLayerKind::Mesh, "One 3D shape shown only during the node (a tornado funnel, a shockwave ring): pick its model and mesh graph." },
 			{ "Decal", EffectLayerKind::Decal, "A mark projected on the ground during the node (a scorch, a magic circle) that can fade out." },
+			{ "Screen", EffectLayerKind::Screen, "A full-screen effect during the node (a flash, a shockwave, a colour shift): pick a screen graph under Render. Shows in the Game view." },
 			{ "Empty", EffectLayerKind::Empty, "Draws nothing: a point that moves, turns and scales the nodes under it." } };
 		for (const Entry& entry : kEntries) {
 			if (ImGui::MenuItem(TrId(entry.label))) {

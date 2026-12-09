@@ -10,7 +10,8 @@ void EditorSuite::DrawLayerComponentsPane(GameObject* layer, GameObject* root, E
 	// Effect Studio, middle: one parameter tab of the node. Every field stays in its component (the Inspector shows the same values).
 	if (!layer || !root) return;
 	const bool hasEmitter = layer->components.Has(kGpuParticlesComponent) || layer->components.Has(kTrailComponent) ||
-		layer->components.Has(kMeshMaterialComponent) || layer->components.Has(kDecalComponent) || layer->components.Has(kEffectCurvesComponent);
+		layer->components.Has(kMeshMaterialComponent) || layer->components.Has(kDecalComponent) || layer->components.Has(kEffectCurvesComponent) ||
+		layer->components.Has(kScreenEffectComponent);
 	if (!hasEmitter && layer == root) { // the root's timing is on the left: point at the layers that have a look to edit
 		ImGui::TextWrapped("%s", Tr("This is the effect itself: its timing is on the left. Pick a layer to edit how it looks and its graphs:"));
 		for (const EffectLayer& entry : CollectEffectLayers(*this, root->id)) {
@@ -197,6 +198,7 @@ void EditorSuite::DrawLayerComponentsPane(GameObject* layer, GameObject* root, E
 	if (tab == EffectParamTab::Render) {
 		whole(kMeshMaterialComponent);
 		whole(kDecalComponent);
+		whole(kScreenEffectComponent);
 	}
 	if (tab == EffectParamTab::Advanced) whole(kEffectCurvesComponent);
 	if (!pendingDataComponentRemoval_.empty()) { // the header's x / Remove Component, applied after drawing
@@ -213,7 +215,7 @@ void EditorSuite::DrawLayerComponentsPane(GameObject* layer, GameObject* root, E
 	}
 	if (tab == EffectParamTab::Advanced && layer != root && !layer->components.Has(kEffectCurvesComponent)) {
 		if (ImGui::Button(TrId("Add Curves"))) AddComponentByName(*layer, kEffectCurvesComponent);
-		ImGui::SetItemTooltip("%s", Tr("Curves that change this node's scale, a decal's opacity or a graph parameter over the effect's time"));
+		ImGui::SetItemTooltip("%s", Tr("Curves that change this node's scale, a decal's opacity, a screen effect's intensity or a graph parameter over the effect's time"));
 		drewSomething = true;
 	}
 	if (!drewSomething) ImGui::TextDisabled("%s", Tr("Nothing to set here for this node."));
@@ -248,6 +250,11 @@ void EditorSuite::DrawEffectPreviewPane(uint32_t rootId)
 		ImGui::TextDisabled("%s", Tr(PreviewPausedReason(PreviewOwner())));
 	} else if (inEdit && effectPreviewRoot_ != rootId) {
 		ImGui::TextDisabled("%s", Tr("Press Play above to see the effect here."));
+	}
+	// The Viewer draws the effect alone, without the picture's post processing
+	const std::vector<EffectLayer> layers = CollectEffectLayers(*this, rootId);
+	if (std::any_of(layers.begin(), layers.end(), [](const EffectLayer& l) { return l.screen != nullptr; })) {
+		ImGui::TextDisabled("%s", Tr("Screen effects of this effect show in the Game view (Scene view: turn on Post FX)."));
 	}
 #else
 	(void)rootId;

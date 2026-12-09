@@ -456,7 +456,7 @@ namespace {
 			lib.Register(def);
 		}
 		{
-			NodeDef def = ParticleNode("Parameter", "Values", "A value of this effect that each object and scripts can change (SetEffectParameter). Make them in the Parameters list.", kDomainParticle | kDomainMesh | kDomainMeshVertex);
+			NodeDef def = ParticleNode("Parameter", "Values", "A value of this effect that each object and scripts can change (SetEffectParameter, SetScreenEffectParameter). Make them in the Parameters list.", kDomainParticle | kDomainMesh | kDomainMeshVertex | kDomainScreen);
 			def.params = { { "Name", ParamKind::Parameter, {}, 0.0f, 0.0f, {}, "Which parameter of this graph to read." } };
 			def.outputs = { Out("Value", PinType::Float4, "A number fills every channel; a vector or colour gives its channels.") };
 			def.emit = [](const NodeEmitContext& c) {

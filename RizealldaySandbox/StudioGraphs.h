@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "MeshMaterial.h"
+#include "ScreenEffectComponent.h"
 #include "NodeGraph.h"
 #include <string>
 #include <utility>
@@ -17,8 +18,9 @@ struct GraphSlot {
 };
 
 /// The graph slots of a layer, empty ones included: GPU Particles (Particle Graph, Material), Trail (Material),
-/// Mesh Material (Mesh Graph). nullptr = the layer has no such component.
-std::vector<GraphSlot> LayerGraphSlots(const GpuParticlesComponent* particles, const TrailComponent* trail, const MeshMaterialComponent* mesh);
+/// Mesh Material (Mesh Graph), Screen Effect (Screen Graph; a shader file there is not a graph). nullptr = no such component.
+std::vector<GraphSlot> LayerGraphSlots(const GpuParticlesComponent* particles, const TrailComponent* trail, const MeshMaterialComponent* mesh,
+	const ScreenEffectComponent* screen = nullptr);
 
 /// Where a graph is used: objects whose data component fields point at it. A field with a "<field>Guid" next to it
 /// matches by GUID (so moved files still count), else by path.

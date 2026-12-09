@@ -465,6 +465,7 @@ void EditorSuite::ResetScriptRuntimeState()
 	pendingReparents_.clear();
 	pendingParticleBursts_.clear();
 	effectParameterOverrides_.clear();
+	screenEffectIntensityOverrides_.clear();
 	uiHoverId_ = uiPressedId_ = uiSelectedButtonId_ = 0;
 	uiPointerWasDown_ = false;
 	if (musicVoice_ != 0) {
@@ -629,12 +630,18 @@ void EditorSuite::SetupEngineAPIExtensions()
 		}
 		std::error_code ec;
 		const std::filesystem::path file = std::filesystem::exists(shaderFile, ec) ? std::filesystem::path(shaderFile) : std::filesystem::path(self->ResolveAssetPath(shaderFile));
-		float params[PostProcess::kScreenEffectParams] = {};
-		if (params16) std::copy(params16, params16 + 16, params);
-		std::string error;
-		const bool ok = self->SetScreenEffectInViews(slot, file.wstring(), params, &error);
+		std::string error; // scripts give gParams[0..3]; nullptr keeps the values the slot has
+		const bool ok = self->SetScreenEffectInViews(slot, file.wstring(), params16, &error, 16);
 		if (!error.empty()) self->LogMessage(std::format("[ScreenEffect] {}: {}", shaderFile, error), 2);
 		return ok;
+	};
+	engineApi_.setScreenEffectParameter = [](void* ctx, int slot, const char* name, float x, float y, float z, float w) -> bool {
+		auto* self = static_cast<EditorSuite*>(ctx);
+		return self && name && slot >= 0 && slot < kImpactEffectSlot && self->SetScreenEffectSlotParameter(slot, name, { x, y, z, w });
+	};
+	engineApi_.setScreenEffectIntensity = [](void* ctx, int slot, float intensity) -> bool {
+		auto* self = static_cast<EditorSuite*>(ctx);
+		return self && slot >= 0 && slot < kImpactEffectSlot && self->SetScreenEffectSlotIntensity(slot, intensity);
 	};
 
 	// ---- Audio ----
@@ -1297,9 +1304,11 @@ bool EditorSuite::ApplyScreenGraphSlot(int slot, std::string* error)
 	const PostProcess::ScreenEffectOptions options = ScreenGraphOptions(*entry);
 	const bool ok = postProcess_.SetScreenEffectSource(slot, entry->key, entry->body, s.params, error);
 	if (ok) postProcess_.SetEffectPassOptions(PostProcess::kFirstSlotPass + slot, options);
+	if (ok) postProcess_.SetEffectPassBlend(PostProcess::kFirstSlotPass + slot, s.intensity, 0.0f);
 #ifdef USE_IMGUI
 	if (ok && scenePostProcess_.SetScreenEffectSource(slot, entry->key, entry->body, s.params, nullptr)) {
 		scenePostProcess_.SetEffectPassOptions(PostProcess::kFirstSlotPass + slot, options);
+		scenePostProcess_.SetEffectPassBlend(PostProcess::kFirstSlotPass + slot, s.intensity, 0.0f);
 	}
 #endif
 	return ok;
@@ -1331,7 +1340,9 @@ bool EditorSuite::ApplyScreenEffectPass(int pass, const std::string& file, const
 		if (ok && scenePostProcess_.SetEffectPassSource(pass, entry->key, entry->body, params, nullptr)) scenePostProcess_.SetEffectPassOptions(pass, ScreenGraphOptions(*entry));
 #endif
 	} else if (!file.empty()) {
-		const std::wstring shader = std::filesystem::path("shaders/" + file).wstring();
+		// A pixel shader of the project (Assets/...), else one of the engine's in shaders/
+		const std::wstring shader = file.starts_with("Assets/") ? std::filesystem::path(ResolveAssetPath(file)).wstring()
+			: std::filesystem::path("shaders/" + file).wstring();
 		std::string error; // only the first try reports it: a broken file is not compiled again
 		ok = postProcess_.SetEffectPass(pass, shader, params, &error);
 		if (!error.empty()) LogMessage("[ScreenEffect] " + file + ": " + error, 2);
@@ -1370,6 +1381,7 @@ void EditorSuite::ApplySceneScreenEffects()
 		const bool show = e && e->enabled && e->file != preview;
 		ApplyScreenEffectPass(pass, show ? e->file : std::string(), show ? e->params : nullptr, show ? e->intensity : 0.0f, 0.0f);
 	}
+	ApplyComponentScreenEffects(preview);
 	if (preview.empty()) {
 		ApplyScreenEffectPass(PostProcess::kPreviewPass, {}, nullptr, 0.0f, 0.0f);
 		return;
@@ -1441,22 +1453,35 @@ void EditorSuite::RefreshScreenGraphSlots()
 	}
 }
 
-bool EditorSuite::SetScreenEffectInViews(int slot, const std::wstring& shaderFile, const float params[PostProcess::kScreenEffectParams], std::string* error)
+bool EditorSuite::SetScreenEffectInViews(int slot, const std::wstring& shaderFile, const float params[PostProcess::kScreenEffectParams], std::string* error,
+	int paramCount)
 {
 	if (slot < 0 || slot >= PostProcess::kMaxScreenEffects) {
 		if (error) *error = "Screen effect slot out of range";
 		return false;
 	}
+	paramCount = std::clamp(paramCount, 0, PostProcess::kScreenEffectParams);
 	if (shaderFile.ends_with(L".vfxscreen.json")) {
 		ScreenGraphSlot& s = screenGraphSlots_[slot];
 		const std::filesystem::path file(shaderFile);
-		const std::string asset = AssetDb().ToAssetPath(std::filesystem::absolute(file).string());
-		s.asset = asset.empty() ? file.generic_string() : asset;
-		if (params) std::copy(params, params + PostProcess::kScreenEffectParams, s.params);
-		else std::fill(std::begin(s.params), std::end(s.params), 0.0f);
+		const std::string found = AssetDb().ToAssetPath(std::filesystem::absolute(file).string());
+		const std::string asset = found.empty() ? file.generic_string() : found;
+		if (asset != s.asset) { // another graph starts from its defaults; the same one keeps the values it has
+			std::fill(std::begin(s.params), std::end(s.params), 0.0f);
+			CopyScreenGraphDefaults(GetScreenGraph(asset), s.params);
+		}
+		s.asset = asset;
+		if (params) std::copy(params, params + paramCount, s.params);
 		return ApplyScreenGraphSlot(slot, error);
 	}
+	const float intensity = screenGraphSlots_[slot].intensity; // the pass keeps its blend too
 	screenGraphSlots_[slot] = {};
+	screenGraphSlots_[slot].intensity = intensity;
+	float padded[PostProcess::kScreenEffectParams] = {};
+	if (params && paramCount < PostProcess::kScreenEffectParams) {
+		std::copy(params, params + paramCount, padded);
+		params = padded;
+	}
 	const bool ok = postProcess_.SetScreenEffect(slot, shaderFile, params, error);
 #ifdef USE_IMGUI
 	if (ok) scenePostProcess_.SetScreenEffect(slot, shaderFile, params, nullptr);

@@ -413,12 +413,16 @@ struct EngineAPI {
 	bool (*vatStop)(void* ctx, uint32_t id) = nullptr;                     // pauses where it is
 	bool (*vatSeek)(void* ctx, uint32_t id, float seconds) = nullptr;
 	bool (*vatSetSpeed)(void* ctx, uint32_t id, float speed) = nullptr;   // 1 = as baked, negative = backwards
+
+	// Screen effect slots: a graph parameter by name, and how much of the slot shows (API v19)
+	bool (*setScreenEffectParameter)(void* ctx, int slot, const char* name, float x, float y, float z, float w) = nullptr;
+	bool (*setScreenEffectIntensity)(void* ctx, int slot, float intensity) = nullptr;
 };
 
 /// Engine <-> GameScripts.dll compatibility check. Bump kScriptApiVersion when the meaning of the API changes;
 /// layout changes of EngineAPI / ScriptGameObjectView / ScriptBase are caught automatically by the sizes.
 /// The fingerprint is defined at the end of this header (it needs the complete ScriptBase).
-constexpr uint32_t kScriptApiVersion = 18; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback
+constexpr uint32_t kScriptApiVersion = 19; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity
 
 /// Size of the UI canvas used by the UI* helpers (stretched over the game view)
 constexpr float kUICanvasWidth = 1280.0f;
@@ -885,14 +889,33 @@ public:
 	bool SetLookPreset(const char* name) const {
 		return engineApi_ && engineApi_->setLookPreset && name && engineApi_->setLookPreset(engineApi_->hostContext, name);
 	}
-	/// Runs a pixel shader over the HDR scene (slots 0..3, in order) until ClearScreenEffect or Stop. Files: Assets/... of the
-	/// project or the built-in shaders/ScreenEffect.*.PS.hlsl. params16 fills gParams[4] (see shaders/Post.hlsli); nullptr keeps
-	/// the previous values, so calling it every frame to animate is cheap. False if the shader does not compile (see Console).
+	/// Draws a screen effect over the picture (slots 0..3, in order, after the scene's own screen effects) until ClearScreenEffect
+	/// or Stop. File: a screen graph of the project ("Assets/Effects/Flash.vfxscreen.json", made in the Effect Studio), a pixel
+	/// shader of the project, or a built-in one ("shaders/ScreenEffect.Slash.PS.hlsl"). params16 fills gParams[0..3] (see
+	/// shaders/Post.hlsli; a graph's parameter i is gParams[i], the rest keep the graph's defaults); nullptr keeps the previous
+	/// values (a new graph starts from its defaults), so calling it every frame to animate is cheap. False if it does not compile (see Console).
 	bool SetScreenEffect(int slot, const char* shaderFile, const float* params16 = nullptr) const {
 		return engineApi_ && engineApi_->setScreenEffect && shaderFile && engineApi_->setScreenEffect(engineApi_->hostContext, slot, shaderFile, params16);
 	}
 	void ClearScreenEffect(int slot) const {
 		if (engineApi_ && engineApi_->setScreenEffect) engineApi_->setScreenEffect(engineApi_->hostContext, slot, nullptr, nullptr);
+	}
+	/// One parameter of the screen graph in a slot, by its name in the graph's Parameters list (a shader file: "gParams[0]".."gParams[7]").
+	/// Stays until the slot is set to another file or cleared. False when the slot is empty or has no parameter of that name.
+	bool SetScreenEffectParameter(int slot, const char* name, float value) const {
+		return SetScreenEffectParameter(slot, name, Vector4{ value, value, value, value });
+	}
+	bool SetScreenEffectParameter(int slot, const char* name, const Vector3& value) const {
+		return SetScreenEffectParameter(slot, name, Vector4{ value.x, value.y, value.z, 1.0f });
+	}
+	bool SetScreenEffectParameter(int slot, const char* name, const Vector4& value) const {
+		return engineApi_ && engineApi_->setScreenEffectParameter && name &&
+			engineApi_->setScreenEffectParameter(engineApi_->hostContext, slot, name, value.x, value.y, value.z, value.w);
+	}
+	/// How much of a slot's effect shows: 0 = the scene unchanged, 1 = the full effect (fade it in and out). Stays until
+	/// ClearScreenEffect. False when the slot is empty.
+	bool SetScreenEffectIntensity(int slot, float intensity) const {
+		return engineApi_ && engineApi_->setScreenEffectIntensity && engineApi_->setScreenEffectIntensity(engineApi_->hostContext, slot, intensity);
 	}
 
 	// ---- Gamepad ------------------------------------------------------------

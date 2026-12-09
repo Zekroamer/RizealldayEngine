@@ -9,6 +9,7 @@
 #include "PbrMaterial.h"
 #include "VfxComponents.h"
 #include "MeshMaterial.h"
+#include "ScreenEffectComponent.h"
 #include "EffectCurves.h"
 #include "PostLooks.h"
 #include "EffectTiming.h"
@@ -408,6 +409,7 @@ public:
 	static void RegisterAnimatorComponent();
 	static void RegisterPhysicsComponents();
 	static void RegisterMaterialComponent();
+	static void RegisterScreenEffectComponent();
 	static void RegisterVfxComponents();
 	static void RegisterTimelineComponent();
 	static void RegisterTerrainComponent();
@@ -557,7 +559,7 @@ public:
 	using StudioPrefabTexts = std::unordered_map<std::string, StudioPrefabText>;
 	void UpdateStudioPrefabScan();
 	// Effect Editor layer list (selected, undoable). Layers are children of the effect root.
-	enum class EffectLayerKind { Particles, Trail, Mesh, Decal, Empty, Model }; // Node Tree: Sprite, Ribbon, Mesh, Decal, Empty, Model (mesh particles)
+	enum class EffectLayerKind { Particles, Trail, Mesh, Decal, Empty, Model, Screen }; // Node Tree: Sprite, Ribbon, Mesh, Decal, Empty, Model (mesh particles), Screen
 	/// Mesh / Decal layers outside their time window are not drawn (an effect evaluated this session)
 	bool EffectLayerHidden(uint32_t objectId) const { return effectHiddenLayers_.count(objectId) > 0; }
 	/// What Effect Curves multiply the layer's scale / decal opacity by now (1 = unchanged)
@@ -1329,13 +1331,16 @@ private:
 	float ImpactFade() const { return impactLeft_ > 0.0f && impactPulse_.seconds > 0.0f ? impactLeft_ / impactPulse_.seconds : 0.0f; }
 	void UpdateImpactPulse(float realDeltaTime);
 	// Screen effects go to the Game view's PostProcess and to the Scene view preview's
-	bool SetScreenEffectInViews(int slot, const std::wstring& shaderFile, const float params[PostProcess::kScreenEffectParams], std::string* error);
+	/// `paramCount` < all: only the first values are given (scripts give 16); a graph keeps its defaults (or the slot's values) for the rest
+	bool SetScreenEffectInViews(int slot, const std::wstring& shaderFile, const float params[PostProcess::kScreenEffectParams], std::string* error,
+		int paramCount = PostProcess::kScreenEffectParams);
 	void ClearScreenEffectInViews(int slot);
 	// Slots that show a screen graph (.vfxscreen.json): an edit of the file shows at once, a graph that breaks clears the slot
 	struct ScreenGraphSlot {
 		std::string asset;  // "" = the slot shows a shader file (or nothing)
 		uint64_t key = 0;   // the compiled version shown
 		float params[PostProcess::kScreenEffectParams] = {};
+		float intensity = 1.0f; // SetScreenEffectIntensity: kept when the slot is set again
 	};
 	ScreenGraphSlot screenGraphSlots_[PostProcess::kMaxScreenEffects];
 	bool ApplyScreenGraphSlot(int slot, std::string* error);
@@ -1346,7 +1351,7 @@ private:
 	std::vector<SceneScreenEffect> playModeSceneScreenEffects_;
 	/// Pass `pass` of both views shows `file` (a screen graph or a shader file name); false (pass cleared) when it cannot
 	bool ApplyScreenEffectPass(int pass, const std::string& file, const float params[PostProcess::kScreenEffectParams], float intensity, float wipe);
-	/// Every frame: the scene's stack, then the Effect Studio's preview of an open screen graph
+	/// Every frame: the scene's stack, the objects' Screen Effect components, then the Effect Studio's preview of an open screen graph
 	void ApplySceneScreenEffects();
 	/// Index of `file` in the scene's stack, -1 when it is not there
 	int SceneScreenEffectIndex(const std::string& file) const;
@@ -1354,6 +1359,18 @@ private:
 	int AddScreenEffectToScene(const std::string& file);
 	void RemoveScreenEffectFromScene(int index);
 	void MoveScreenEffectInScene(int index, int delta);
+	/// The project's screen graphs, then the engine's ScreenEffect shaders: what the stack and the component offer
+	std::vector<std::string> ScreenEffectChoices();
+	// Screen Effect components (EditorSuite_ScreenEffects.cpp): passes kFirstComponentPass.. by Priority, after the stack
+	void ApplyComponentScreenEffects(const std::string& preview);
+	/// How much of an object's Screen Effect shows now: Intensity (or the Timeline's) x its Effect Curves x its effect's
+	/// timing x the Game camera's distance. 0 = not drawn.
+	float ScreenEffectAmount(const GameObject& obj, const ScreenEffectComponent& c);
+	std::vector<uint32_t> screenEffectComponentsDrawn_; // ids drawn this frame, in drawing order
+	std::unordered_map<uint32_t, float> screenEffectIntensityOverrides_; // Timeline "Screen Intensity" (cleared with the scripts' state)
+	// Scripts (API v19)
+	bool SetScreenEffectSlotParameter(int slot, const std::string& name, const Vector4& value);
+	bool SetScreenEffectSlotIntensity(int slot, float intensity);
 	// Effect Studio: the open screen graph shows in the views, right of the Before / After line
 	bool screenPreviewOn_ = true;
 	float screenPreviewSplit_ = 0.5f;

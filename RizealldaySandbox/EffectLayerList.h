@@ -13,6 +13,7 @@ struct EffectLayer {
 	TrailComponent* trail = nullptr;
 	MeshMaterialComponent* mesh = nullptr;
 	EffectCurvesComponent* curves = nullptr;
+	ScreenEffectComponent* screen = nullptr;
 	bool shown = false; // a mesh or decal the layer's window shows and hides
 };
 

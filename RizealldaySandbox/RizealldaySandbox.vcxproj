@@ -194,6 +194,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClCompile Include="EditorSuite_Mapchip.cpp" />
     <ClCompile Include="EditorSuite_Physics.cpp" />
     <ClCompile Include="EditorSuite_Materials.cpp" />
+    <ClCompile Include="EditorSuite_ScreenEffects.cpp" />
     <ClCompile Include="EditorSuite_Vfx.cpp" />
     <ClCompile Include="EditorSuite_GameUI.cpp" />
     <ClCompile Include="UILayout.cpp" />
@@ -257,7 +258,9 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClCompile Include="EditorSuite_ScriptQueries.cpp" />
     <ClCompile Include="EditorSuite_Environment.cpp" />
     <ClCompile Include="EditorSuite_Hierarchy.cpp" />
-    <ClCompile Include="EditorSuite_Tests.cpp" />
+    <ClCompile Include="EditorSuite_Tests.cpp">
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="EditorSuite_Profiler.cpp" />
     <ClCompile Include="EditorApp.cpp" />
     <ClCompile Include="scene\EditorScene.cpp" />
@@ -293,6 +296,7 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClInclude Include="GraphDomain.h" />
     <ClInclude Include="PreviewPanel.h" />
     <ClInclude Include="MeshMaterial.h" />
+    <ClInclude Include="ScreenEffectComponent.h" />
     <ClInclude Include="VatBounds.h" />
     <ClInclude Include="EffectCurves.h" />
     <ClInclude Include="CurveKeyEditor.h" />

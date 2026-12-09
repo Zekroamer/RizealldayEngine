@@ -7,10 +7,11 @@
 // A sequence for cutscenes and scripted moments: keyframes that move objects, named events for scripts.
 // Pure data and math; the asset is a .timeline.json file.
 
-/// GraphParameter: a Graph parameter of the object's Mesh Material / GPU Particles graph (TimelineTrack::parameter);
+/// GraphParameter: a Graph parameter of the object's Mesh Material / GPU Particles / Screen Effect graph (TimelineTrack::parameter);
 /// a Float uses x, a Float3 x y z, a colour x y z with alpha 1
 /// VatTime: the VAT playback time (seconds, x) of the object's Mesh Material; the Timeline holds it while it plays
-enum class TimelineProperty : int { Position, Rotation, Scale, GraphParameter, VatTime };
+/// ScreenIntensity: the Intensity (0..1, x) of the object's Screen Effect, in place of its own while the Timeline plays
+enum class TimelineProperty : int { Position, Rotation, Scale, GraphParameter, VatTime, ScreenIntensity };
 
 struct TimelineKey {
 	float time = 0.0f;
