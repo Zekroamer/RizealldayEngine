@@ -1459,8 +1459,9 @@ public:
 	/// Pure helpers (tested): the Material Icon a Hierarchy row / a Project panel file shows (EditorIcons.h)
 	static const char* HierarchyIcon(const GameObject& obj);
 	static const char* AssetIcon(const std::string& filename);
-	/// Pure helper (tested): an exported game's window of width x height (frame included), centred in the work area and never bigger
-	static RECT GameWindowRect(int width, int height, const RECT& workArea);
+	/// Pure helper (tested): the window of an exported game whose client is clientWidth x clientHeight, centred in the work area.
+	/// frame = AdjustWindowRect of an empty rect (borders). A client that does not fit shrinks with its aspect ratio kept.
+	static RECT GameWindowRect(int clientWidth, int clientHeight, const RECT& frame, const RECT& workArea);
 	// Pure helper (tested): ray through NDC (x right, y up) intersected with y = planeY
 	static bool ScreenRayToPlaneY(const Matrix4x4& viewProjection, float ndcX, float ndcY, float planeY, Vector3& outPoint);
 private:

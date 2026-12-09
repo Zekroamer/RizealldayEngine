@@ -318,6 +318,42 @@ bool EditorSuite::CreateEffectGraphSample()
 		const uint32_t id = CreateCube(name, at).id;
 		if (meshGraph.empty() || !AssignMeshGraph(id, meshGraph)) return false;
 	}
+	// Screen effects: one for the whole scene (the stack), one area that fades with the camera's distance, one inside an effect
+	{
+		const std::string vignette = CreateGraphFile(GraphKind::Screen, "Soft Vignette", "Damage Vignette");
+		const std::string ripple = CreateGraphFile(GraphKind::Screen, "Water Zone", "Underwater Ripple");
+		const std::string blur = CreateGraphFile(GraphKind::Screen, "Pulse Blur", "Radial Blur");
+		if (vignette.empty() || ripple.empty() || blur.empty()) return false;
+		const int stackIndex = AddScreenEffectToScene(vignette);
+		if (stackIndex < 0) return false;
+		sceneScreenEffects_[stackIndex].intensity = 0.5f;
+
+		const uint32_t zoneId = CreateGameObject("Water Zone", GameObjectType::Empty).id;
+		GameObject* zone = FindGameObjectById(zoneId, false);
+		if (!zone || !AddComponentByName(*zone, kScreenEffectComponent)) return false;
+		zone->translation = { 0.0f, 1.0f, 6.0f };
+		auto* area = zone->components.Get<ScreenEffectComponent>(kScreenEffectComponent);
+		strncpy_s(area->effect, ripple.c_str(), _TRUNCATE);
+		area->innerRadius = 4.0f;
+		area->falloffRadius = 12.0f;
+
+		// Plays in Play mode (or when previewed): a radial blur for 0.6 s, every 1.5 s
+		const uint32_t rootId = CreateGameObject("Screen Pulse Effect", GameObjectType::Empty).id;
+		GameObject* root = FindGameObjectById(rootId, false);
+		if (!root || !AddComponentByName(*root, kEffectTimingComponent)) return false;
+		root->translation = { 0.0f, 1.0f, -3.0f };
+		auto* rootTiming = root->components.Get<EffectTimingComponent>(kEffectTimingComponent);
+		rootTiming->duration = 1.5f;
+		rootTiming->loop = true;
+		rootTiming->despawnWhenDone = false;
+		const uint32_t layerId = AddEffectLayer(rootId, EffectLayerKind::Screen);
+		GameObject* layer = FindGameObjectById(layerId, false);
+		if (!layer || !AddComponentByName(*layer, kEffectTimingComponent)) return false;
+		layer->components.Get<EffectTimingComponent>(kEffectTimingComponent)->duration = 0.6f;
+		auto* pulse = layer->components.Get<ScreenEffectComponent>(kScreenEffectComponent);
+		if (!pulse) return false;
+		strncpy_s(pulse->effect, blur.c_str(), _TRUNCATE);
+	}
 	RebuildHierarchyLinks();
 	UpdateWorldMatrices();
 	currentSceneName_ = "Effects";

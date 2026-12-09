@@ -7,13 +7,15 @@
 namespace {
 	/// Writes ProjectSettings/project.json (names are escaped by the JSON writer).
 	void WriteProjectSettingsFile(const std::filesystem::path& file, const std::string& projectName, const std::string& startupScene,
-		const std::string& gameTitle = {})
+		const std::string& gameTitle = {}, int buildResolution = 0, bool buildFullscreen = false)
 	{
 		SceneJson::Json j = SceneJson::Json::object();
 		j["projectName"] = projectName;
 		j["engineVersion"] = kEngineVersion;
 		j["startupScene"] = startupScene;
 		j["gameTitle"] = gameTitle.empty() ? projectName : gameTitle;
+		j["buildResolution"] = buildResolution;
+		j["buildFullscreen"] = buildFullscreen;
 		EditorSuiteDetail::WriteFileAtomic(file, SceneJson::DumpCompact(j));
 	}
 
@@ -625,6 +627,8 @@ bool EditorSuite::OpenProject(const std::string& folderPath)
 	std::string projectName = projPath.filename().string();
 	std::string startupScene = "Assets/Scenes/SampleScene.scene.json";
 	std::string gameTitle;
+	buildResolutionIndex_ = 0; // Build Settings come from this project, not from the one open before
+	buildFullscreen_ = false;
 
 	std::ifstream pj(projJsonPath);
 	if (pj.is_open()) {
@@ -638,6 +642,9 @@ bool EditorSuite::OpenProject(const std::string& folderPath)
 			SceneJson::Read(*settings, "projectName", projectName);
 			SceneJson::Read(*settings, "startupScene", startupScene);
 			SceneJson::Read(*settings, "gameTitle", gameTitle);
+			SceneJson::Read(*settings, "buildResolution", buildResolutionIndex_);
+			buildResolutionIndex_ = (std::clamp)(buildResolutionIndex_, 0, 2);
+			SceneJson::Read(*settings, "buildFullscreen", buildFullscreen_);
 			std::string projectEngine;
 			SceneJson::Read(*settings, "engineVersion", projectEngine);
 			const int cmp = CompareEngineVersions(projectEngine, kEngineVersion);
@@ -913,7 +920,7 @@ bool EditorSuite::ExportStandaloneGame()
 			in.close();
 			std::string projectName = currentProjectRoot_.filename().string();
 			if (const auto settings = SceneJson::Parse(text.str())) SceneJson::Read(*settings, "projectName", projectName);
-			WriteProjectSettingsFile(projJson, projectName, relStartup, gameTitle);
+			WriteProjectSettingsFile(projJson, projectName, relStartup, gameTitle, buildResolutionIndex_, buildFullscreen_);
 		}
 
 		LogMessage(std::format("[Build] Successfully exported standalone game '{}' to: {}", targetExeName, outDir.string()), 0);

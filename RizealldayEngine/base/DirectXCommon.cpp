@@ -793,6 +793,7 @@ void DirectXCommon::CreateSwapChain(HWND hwnd)
 	swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 	HRESULT hr = dxgiFactory->CreateSwapChainForHwnd(commandQueue.Get(), hwnd, &swapChainDesc, nullptr, nullptr, reinterpret_cast<IDXGISwapChain1**>(swapChain.GetAddressOf()));
 	assert(SUCCEEDED(hr));
+	dxgiFactory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER); // Alt+Enter = the game's borderless fullscreen (WinApp), not DXGI's exclusive mode
 }
 
 void DirectXCommon::DescriptorHeap()

@@ -605,21 +605,19 @@ void EditorSuite::Initialize(
 				SetWindowTextA(hwnd, gameTitle.c_str());
 			}
 			// Initialize runs inside a frame: the resize waits for the next message pump
+			WinApp::GetInstance()->EnableFullscreenKeys(true); // F11 / Alt+Enter: window <-> fullscreen
 			if (hwnd) WinApp::GetInstance()->RunBetweenFrames([hwnd, fullscreen, resolutionWidth, resolutionHeight] {
-				MONITORINFO monitor{ sizeof(MONITORINFO) };
-				GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
-				if (fullscreen) {
-					// Borderless over the whole monitor
-					SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-					const RECT& m = monitor.rcMonitor;
-					SetWindowPos(hwnd, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-				} else if (resolutionWidth > 0 && resolutionHeight > 0) {
+				if (resolutionWidth > 0 && resolutionHeight > 0) {
+					// The window first (fullscreen returns to it): the asked client size, or the largest of its shape that fits
+					MONITORINFO monitor{ sizeof(MONITORINFO) };
+					GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
 					ShowWindow(hwnd, SW_RESTORE);
-					RECT frame{ 0, 0, resolutionWidth, resolutionHeight };
-					AdjustWindowRect(&frame, static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)), FALSE);
-					const RECT r = GameWindowRect(frame.right - frame.left, frame.bottom - frame.top, monitor.rcWork);
+					RECT frame{ 0, 0, 0, 0 };
+					AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)), FALSE, 0, GetDpiForWindow(hwnd));
+					const RECT r = GameWindowRect(resolutionWidth, resolutionHeight, frame, monitor.rcWork);
 					SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_SHOWWINDOW);
 				}
+				if (fullscreen) WinApp::GetInstance()->SetBorderlessFullscreen(true);
 			});
 			// The game folder is its project root: input.json, GUIDs and save data resolve like in the editor
 			currentProjectRoot_ = std::filesystem::absolute(".");
@@ -975,12 +973,18 @@ void EditorSuite::LogMessage(const std::string& msg, int logType)
 	}
 }
 
-RECT EditorSuite::GameWindowRect(int width, int height, const RECT& workArea)
+RECT EditorSuite::GameWindowRect(int clientWidth, int clientHeight, const RECT& frame, const RECT& workArea)
 {
+	clientWidth = (std::max)(clientWidth, 1);
+	clientHeight = (std::max)(clientHeight, 1);
+	const int borderW = frame.right - frame.left;
+	const int borderH = frame.bottom - frame.top;
 	const int areaW = workArea.right - workArea.left;
 	const int areaH = workArea.bottom - workArea.top;
-	width = (std::clamp)(width, 1, (std::max)(areaW, 1)); // a 1440p game on a 1080p screen fits the screen
-	height = (std::clamp)(height, 1, (std::max)(areaH, 1));
+	// Shrinking only one side would change the shape: a 16:9 game must stay 16:9 (else bars in a 16:9 screen recording)
+	const double fit = (std::min)({ 1.0, static_cast<double>(areaW - borderW) / clientWidth, static_cast<double>(areaH - borderH) / clientHeight });
+	const int width = (std::max)(1, static_cast<int>(clientWidth * fit + 0.5)) + borderW;
+	const int height = (std::max)(1, static_cast<int>(clientHeight * fit + 0.5)) + borderH;
 	const int left = workArea.left + (areaW - width) / 2;
 	const int top = workArea.top + (areaH - height) / 2;
 	return RECT{ left, top, left + width, top + height };

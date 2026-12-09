@@ -613,6 +613,7 @@
 	"Start -> End Scale": "Skala Awal -> Akhir",
 	"Start Color": "Warna Awal",
 	"Start in Fullscreen": "Mulai Layar Penuh",
+	"Fullscreen covers the whole screen (no black bars). Players can switch between window and fullscreen at any time with F11 or Alt+Enter.": "Layar penuh menutupi seluruh layar (tanpa pita hitam). Pemain bisa beralih antara jendela dan layar penuh kapan saja dengan F11 atau Alt+Enter.",
 	"Startup Scene": "Scene Awal",
 	"Static": "Statis",
 	"Status: Active (Running in Play Mode)": "Status: Aktif (Berjalan di Mode Play)",

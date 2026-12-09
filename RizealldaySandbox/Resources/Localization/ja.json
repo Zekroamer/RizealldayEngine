@@ -597,6 +597,7 @@
 	"Start -> End Scale": "開始 -> 終了のスケール",
 	"Start Color": "開始色",
 	"Start in Fullscreen": "フルスクリーンで起動",
+	"Fullscreen covers the whole screen (no black bars). Players can switch between window and fullscreen at any time with F11 or Alt+Enter.": "フルスクリーンは画面全体に表示します（黒い帯なし）。プレイヤーはF11またはAlt+Enterでいつでもウィンドウとフルスクリーンを切り替えられます。",
 	"Startup Scene": "起動シーン",
 	"Static": "静的",
 	"Status: Active (Running in Play Mode)": "状態: 有効（プレイ中に実行）",

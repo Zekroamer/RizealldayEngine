@@ -224,6 +224,7 @@ void EditorSuite::DrawBuildSettingsModal()
 		const char* resolutions[] = { "1920 x 1080 (FHD)", "1280 x 720 (HD)", "2560 x 1440 (2K QHD)" };
 		ImGui::Combo(TrId("Window Resolution"), &buildResolutionIndex_, resolutions, 3);
 		ImGui::Checkbox(TrId("Start in Fullscreen"), &buildFullscreen_);
+		ImGui::SetItemTooltip("%s", Tr("Fullscreen covers the whole screen (no black bars). Players can switch between window and fullscreen at any time with F11 or Alt+Enter."));
 
 		{
 			const std::string chosen = SceneAssetPath(buildStartupSceneBuf_);

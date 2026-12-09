@@ -235,6 +235,8 @@ struct EditorSuiteTestAccess {
 	static const char* BuildOutputDir(const EditorSuite& s) { return s.buildOutputDirBuf_; }
 	static void SetBuildOutputDir(EditorSuite& s, const std::string& dir) { strncpy_s(s.buildOutputDirBuf_, dir.c_str(), sizeof(s.buildOutputDirBuf_) - 1); }
 	static const char* BuildGameTitle(const EditorSuite& s) { return s.buildGameTitleBuf_; }
+	static bool& BuildFullscreen(EditorSuite& s) { return s.buildFullscreen_; }
+	static int& BuildResolution(EditorSuite& s) { return s.buildResolutionIndex_; }
 	static std::filesystem::path& ExportRuntimeOverride(EditorSuite& s) { return s.exportRuntimeDirOverride_; }
 	static void ShaderWatch(EditorSuite& s, const std::filesystem::path& dir, const std::filesystem::path& deploy)
 	{
@@ -2396,7 +2398,22 @@ TEST_CASE(Export, StandaloneFolderIsMinimalAndUsesRuntime)
 
 	const fs::path out = base / "Out";
 	A::SetBuildOutputDir(s, out.string());
+	A::BuildFullscreen(s) = true;
+	A::BuildResolution(s) = 1; // 1280 x 720
 	REQUIRE(s.ExportStandaloneGame());
+	{
+		const std::string cfg = readAll(out / "game_build.cfg");
+		CHECK_MSG(cfg.find("fullscreen = true") != std::string::npos && cfg.find("resolutionWidth = 1280") != std::string::npos, cfg);
+		// Kept with the project, so the next export starts from them
+		const auto project = SceneJson::Parse(readAll(root / "ProjectSettings" / "project.json"));
+		REQUIRE(project.has_value());
+		bool fullscreen = false;
+		int resolution = 0;
+		CHECK(SceneJson::Read(*project, "buildFullscreen", fullscreen) && fullscreen);
+		CHECK(SceneJson::Read(*project, "buildResolution", resolution) && resolution == 1);
+	}
+	A::BuildFullscreen(s) = false;
+	A::BuildResolution(s) = 0;
 	CHECK_MSG(fs::exists(out / fs::path(shaderFile)), "the shader file must be exported: " + shaderFile);
 
 	// The Release runtime, not the running editor
@@ -5692,14 +5709,22 @@ TEST_CASE(SceneIO, SwitchingScenesAsksBeforeUnsavedChangesAreLost)
 TEST_CASE(Export, GameWindowIsCentredAndFitsTheScreen)
 {
 	const RECT work{ 0, 40, 1920, 1080 }; // a taskbar at the top
-	const RECT r = EditorSuite::GameWindowRect(1296, 759, work);
+	const RECT frame{ -8, -31, 8, 8 };     // borders + title bar: 16 x 39 more than the client
+	const RECT r = EditorSuite::GameWindowRect(1280, 720, frame, work);
 	CHECK(r.right - r.left == 1296);
 	CHECK(r.bottom - r.top == 759);
 	CHECK(r.left == (1920 - 1296) / 2);
 	CHECK(r.top == 40 + (1040 - 759) / 2);
-	const RECT big = EditorSuite::GameWindowRect(2576, 1479, work); // 2560x1440 + frame on a 1080p screen
-	CHECK(big.left == 0 && big.right == 1920);
+	// 1080p on a 1080p screen does not fit with a title bar: the client shrinks but stays 16:9 (no black bars in a 16:9 recording)
+	const RECT fhd = EditorSuite::GameWindowRect(1920, 1080, frame, work);
+	const int clientW = fhd.right - fhd.left - 16, clientH = fhd.bottom - fhd.top - 39;
+	CHECK_MSG(clientH == 1040 - 39, std::to_string(clientH));
+	CHECK_MSG(std::abs(static_cast<float>(clientW) / clientH - 16.0f / 9.0f) < 0.002f, std::to_string(clientW) + "x" + std::to_string(clientH));
+	CHECK(fhd.top == 40 && fhd.bottom == 1080);
+	CHECK(fhd.left >= 0 && fhd.right <= 1920);
+	const RECT big = EditorSuite::GameWindowRect(2560, 1440, frame, work); // 1440p on a 1080p screen
 	CHECK(big.top == 40 && big.bottom == 1080);
+	CHECK(std::abs(static_cast<float>(big.right - big.left - 16) / (big.bottom - big.top - 39) - 16.0f / 9.0f) < 0.002f);
 }
 
 TEST_CASE(Scripting, EditsThroughOtherObjectsViewsAreKept)
@@ -7375,6 +7400,52 @@ TEST_CASE(ScreenGraph, ScriptSlotsTakeGraphsParametersAndIntensity)
 
 	A::State(s) = EditorSceneState::Edit;
 	A::ProjectRoot(s) = savedRoot;
+}
+
+TEST_CASE(Samples, EffectsSampleShowsEveryKindOfScreenEffect)
+{
+	namespace fs = std::filesystem;
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = A::TempRoot() / "EffectsSampleProject";
+	std::error_code ec;
+	fs::remove_all(A::ProjectRoot(s), ec);
+	REQUIRE(s.CreateEffectGraphSample());
+	const std::string scene = A::ScenePath(s);
+	REQUIRE(s.LoadScene(scene)); // everything below comes from the saved file
+	s.UpdateWorldMatrices();
+	CHECK_MSG(s.EffectGraphProblem().empty(), s.EffectGraphProblem());
+
+	// The scene's stack
+	REQUIRE(A::SceneScreenEffects(s).size() == 1);
+	CHECK(A::SceneScreenEffects(s)[0].file.ends_with(".vfxscreen.json"));
+	CHECK_NEAR(A::SceneScreenEffects(s)[0].intensity, 0.5f, 1e-6f);
+
+	// The area: full strength within 4 m of the camera, gone beyond 12 m
+	const GameObject* zone = s.FindGameObjectByName("Water Zone", false);
+	const GameObject* pulseRoot = s.FindGameObjectByName("Screen Pulse Effect", false);
+	REQUIRE(zone != nullptr);
+	REQUIRE(pulseRoot != nullptr);
+	REQUIRE(pulseRoot->childrenIds.size() == 1);
+	const uint32_t zoneId = zone->id, rootId = pulseRoot->id, layerId = pulseRoot->childrenIds.front();
+	A::AimGameCamera(s, { 0.0f, 1.0f, 5.0f }, {});
+	CHECK_NEAR(A::ScreenEffectAmount(s, zoneId), 1.0f, 1e-4f);
+	A::AimGameCamera(s, { 0.0f, 1.0f, 26.0f }, {});
+	CHECK_NEAR(A::ScreenEffectAmount(s, zoneId), 0.0f, 1e-6f);
+
+	// The effect's Screen node: hidden in Edit, then on for 0.6 s of every 1.5 s while the effect plays
+	CHECK_NEAR(A::ScreenEffectAmount(s, layerId), 0.0f, 1e-6f);
+	s.StartEffectPreview(rootId);
+	s.UpdateEffectPreview(0.1f);
+	CHECK(A::ScreenEffectAmount(s, layerId) > 0.0f);
+	s.UpdateEffectPreview(0.8f);
+	CHECK_NEAR(A::ScreenEffectAmount(s, layerId), 0.0f, 1e-6f);
+	s.UpdateEffectPreview(0.8f); // 1.7 s: the loop started over
+	CHECK(A::ScreenEffectAmount(s, layerId) > 0.0f);
+	s.ResetEffects();
+
+	A::ProjectRoot(s) = savedRoot;
+	s.NewScene();
+	A::ApplySceneScreenEffects(s);
 }
 
 TEST_CASE(ScreenGraph, PreviewShowsRightOfTheBeforeAfterLine)

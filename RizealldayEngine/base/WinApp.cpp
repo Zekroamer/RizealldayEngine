@@ -39,6 +39,21 @@ LRESULT CALLBACK WinApp::WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 		}
 		return 0;
 
+	case WM_KEYDOWN:
+	case WM_SYSKEYDOWN:
+		if (WinApp* app = WinApp::GetInstance(); app && app->fullscreenKeys_ && (lparam & (1 << 30)) == 0) { // not a key repeat
+			const bool altEnter = msg == WM_SYSKEYDOWN && wparam == VK_RETURN && (lparam & (1 << 29)) != 0;
+			if (altEnter || wparam == VK_F11) {
+				app->SetBorderlessFullscreen(!app->fullscreen_);
+				return 0;
+			}
+		}
+		break;
+
+	case WM_SYSCHAR:
+		if (wparam == VK_RETURN) return 0; // Alt+Enter: no error beep
+		break;
+
 	case WM_CLOSE:
 		// Let the application veto the close (e.g. to ask about unsaved changes first)
 		if (WinApp* app = WinApp::GetInstance(); app && app->closeRequestHandler_ && !app->closeRequestHandler_()) {
@@ -109,6 +124,25 @@ void WinApp::CreateGameWindow(const char* title, int width, int height)
 	// Show window in maximized state for full editor workspace
 	ShowWindow(hwnd_, SW_MAXIMIZE);
 	UpdateWindow(hwnd_);
+}
+
+void WinApp::SetBorderlessFullscreen(bool on)
+{
+	if (!hwnd_ || on == fullscreen_) return;
+	if (on) {
+		windowedStyle_ = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+		GetWindowPlacement(hwnd_, &windowedPlacement_); // keeps "maximized" for the way back
+		MONITORINFO monitor{ sizeof(MONITORINFO) };
+		GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor);
+		const RECT& m = monitor.rcMonitor; // the whole screen, taskbar included
+		SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+		SetWindowPos(hwnd_, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+	} else {
+		SetWindowLongPtrW(hwnd_, GWL_STYLE, windowedStyle_);
+		SetWindowPlacement(hwnd_, &windowedPlacement_);
+		SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+	}
+	fullscreen_ = on;
 }
 
 void WinApp::TerminateGameWindow()

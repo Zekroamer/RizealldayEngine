@@ -37,6 +37,13 @@ public:
 	/// (WM_SIZE) while no command list uses its back buffers
 	void RunBetweenFrames(std::function<void()> fn) { betweenFrames_.push_back(std::move(fn)); }
 
+	/// Borderless window over the whole monitor (on), or back to the window it was before (off). Call between frames
+	/// (RunBetweenFrames or a window message): the swap chain resizes through WM_SIZE.
+	void SetBorderlessFullscreen(bool on);
+	bool IsBorderlessFullscreen() const { return fullscreen_; }
+	/// F11 and Alt+Enter switch SetBorderlessFullscreen (exported games; the editor leaves it off)
+	void EnableFullscreenKeys(bool enable) { fullscreenKeys_ = enable; }
+
 	HWND GetHWND() const { return hwnd_; }
 	HINSTANCE GetHInstance() const { return wc_.hInstance; }
 	int GetClientWidth() const;
@@ -53,4 +60,8 @@ private:
 	std::function<bool()> closeRequestHandler_;
 	std::vector<std::function<void()>> betweenFrames_;
 	std::function<void(const std::vector<std::string>&)> fileDropHandler_;
+	bool fullscreen_ = false;
+	bool fullscreenKeys_ = false;
+	LONG_PTR windowedStyle_ = 0;
+	WINDOWPLACEMENT windowedPlacement_{ sizeof(WINDOWPLACEMENT) };
 };
