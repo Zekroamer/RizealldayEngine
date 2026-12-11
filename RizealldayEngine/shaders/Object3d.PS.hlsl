@@ -436,7 +436,7 @@ MeshSurface MeshGraphSurface(VertexShaderOutput input);
 #endif
 
 #ifndef RIZE_MESH_GRAPH_NO_MAIN // a mesh graph's shadow / outline shader brings its own main
-PixelShaderOutput main(VertexShaderOutput input)
+PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFace)
 {
     // UV transformation: Tiling, Rotation, Offset
     float32_t2 uv = input.texcoord;
@@ -537,7 +537,36 @@ PixelShaderOutput main(VertexShaderOutput input)
 
         const float32_t3 keyL = normalize(gMaterial.stylizedKeyDirAndFlags.xyz + float32_t3(0.0f, 1e-6f, 0.0f));
         const float32_t3 keyColor = gMaterial.stylizedKeyColorAndPart.xyz;
+        const int32_t stylizedPart = (int32_t)round(gMaterial.stylizedKeyColorAndPart.w);
         float32_t ndotl = dot(N, keyL);
+
+        // Ticket 07: Face SDF shadow (replaces N.L with art-directed SDF threshold when part == Face and SDF texture is set)
+        if (stylizedPart == 1 && gMaterial.stylizedRampFlags.z > 0.5f)
+        {
+            const float32_t3 hrRaw = gMaterial.stylizedHeadRight.xyz;
+            const float32_t3 hfRaw = gMaterial.stylizedHeadForward.xyz;
+            if (dot(hrRaw, hrRaw) > 1e-6f && dot(hfRaw, hfRaw) > 1e-6f)
+            {
+                const float32_t3 hr = isFrontFace ? hrRaw : -hrRaw;
+                const float32_t3 hf = isFrontFace ? hfRaw : -hfRaw;
+                const float32_t3 headUpRaw = cross(hf, hr);
+                if (dot(headUpRaw, headUpRaw) > 1e-6f)
+                {
+                    const float32_t3 headUp = normalize(headUpRaw);
+                    const float32_t3 lHorizRaw = keyL - headUp * dot(keyL, headUp);
+                    const float32_t lHorizLenSq = dot(lHorizRaw, lHorizRaw);
+                    const float32_t3 lHoriz = lHorizLenSq > 1e-8f ? lHorizRaw * rsqrt(lHorizLenSq) : float32_t3(0.0f, 0.0f, 0.0f);
+                    const float32_t side = dot(lHoriz, hr);
+                    const float32_t front = dot(lHoriz, hf);
+                    const float32_t2 sdfUv = float32_t2(side < 0.0f ? (1.0f - uv.x) : uv.x, uv.y);
+                    const float32_t sdfSample = gStylizedPartTex.SampleLevel(gClampSampler, sdfUv, 0.0f).r;
+                    const float32_t threshold = saturate(0.5f + gMaterial.stylizedHeadRight.w - front * 0.5f);
+                    const float32_t sdfSoft = max(gMaterial.stylizedHeadForward.w, 1e-4f);
+                    const float32_t lit = smoothstep(threshold - sdfSoft, threshold + sdfSoft, sdfSample);
+                    ndotl = lit * 2.0f - 1.0f;
+                }
+            }
+        }
 
         // Shadow pushes N.L toward the shadow side before the ramp (never multiplies the colour to black)
         if (gMaterial.stylizedKeyDirAndFlags.w > 0.5f && gMaterial.receiveShadows != 0 && dirLight.active != 0)

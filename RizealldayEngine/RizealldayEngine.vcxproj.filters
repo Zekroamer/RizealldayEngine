@@ -269,6 +269,9 @@
     <ClInclude Include="math\GerstnerWave.h">
       <Filter>math</Filter>
     </ClInclude>
+    <ClInclude Include="math\StylizedMath.h">
+      <Filter>math</Filter>
+    </ClInclude>
     <ClInclude Include="math\Vector3.h">
       <Filter>math</Filter>
     </ClInclude>

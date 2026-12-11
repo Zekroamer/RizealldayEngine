@@ -40,6 +40,7 @@
 #include "EffectParamTabs.h"
 #include "Terrain.h"
 #include "math/GerstnerWave.h"
+#include "math/StylizedMath.h"
 #include "base/DXCManager.h"
 #include <random>
 #include <set>
@@ -11623,6 +11624,237 @@ TEST_CASE(Component, StylizedMaterialSaveLoadUndoAndPrefabOverride)
 	REQUIRE(s.RemoveComponentByName(*instForRemove, kStylizedMaterialComponent));
 	CHECK(!s.FindGameObjectById(instId, false)->components.Has(kStylizedMaterialComponent));
 	CHECK(s.FindGameObjectById(instId, false)->lightingType == 4);
+}
+
+TEST_CASE(Math, StylizedFaceSdfBasisAndThreshold)
+{
+	// Orthonormal basis computation + flipForward + degenerate rejection
+	Vector3 hr{}, hf{};
+	const Matrix4x4 id = Mathematics::MakeIdentity4x4();
+	REQUIRE(StylizedMath::ComputeHeadBasis(id, { 1.0f, 0.0f, 0.3f }, { 0.0f, 0.0f, 1.0f }, false, hr, hf));
+	CHECK(std::abs(Dot(hr, hf)) < 1e-5f);
+	CHECK(std::abs(hf.z - 1.0f) < 1e-5f && std::abs(hr.x - 1.0f) < 1e-5f);
+
+	REQUIRE(StylizedMath::ComputeHeadBasis(id, { 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, true, hr, hf));
+	CHECK(std::abs(hf.z + 1.0f) < 1e-5f);
+
+	// Degenerate collinear axes return false and zero basis
+	CHECK(!StylizedMath::ComputeHeadBasis(id, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, false, hr, hf));
+	CHECK(!StylizedMath::EvaluateFaceSdfParams({ 0.0f, 0.0f, 1.0f }, hr, hf, true, 0.0f).valid);
+
+	// Standard basis: right = +X, forward = +Z
+	REQUIRE(StylizedMath::ComputeHeadBasis(id, { 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, false, hr, hf));
+
+	// Light straight in front -> threshold 0 (whole face lit)
+	const auto frontEval = StylizedMath::EvaluateFaceSdfParams({ 0.0f, 0.0f, 1.0f }, hr, hf, true, 0.0f);
+	REQUIRE(frontEval.valid);
+	CHECK(std::abs(frontEval.threshold - 0.0f) < 1e-5f);
+	CHECK(StylizedMath::EvaluateFaceSdfLit(0.1f, frontEval.threshold, 0.02f) > 0.99f);
+
+	// Light straight behind -> threshold 1 (whole face dark)
+	const auto backEval = StylizedMath::EvaluateFaceSdfParams({ 0.0f, 0.0f, -1.0f }, hr, hf, true, 0.0f);
+	REQUIRE(backEval.valid);
+	CHECK(std::abs(backEval.threshold - 1.0f) < 1e-5f);
+	CHECK(StylizedMath::EvaluateFaceSdfLit(0.9f, backEval.threshold, 0.02f) < 0.01f);
+
+	// Light from right (+X) vs left (-X) -> mirrored U
+	const auto rightEval = StylizedMath::EvaluateFaceSdfParams({ 1.0f, 0.0f, 0.0f }, hr, hf, true, 0.0f);
+	const auto leftEval = StylizedMath::EvaluateFaceSdfParams({ -1.0f, 0.0f, 0.0f }, hr, hf, true, 0.0f);
+	REQUIRE(rightEval.valid && leftEval.valid);
+	CHECK(!rightEval.mirrorU);
+	CHECK(leftEval.mirrorU);
+	CHECK(std::abs(rightEval.threshold - 0.5f) < 1e-5f);
+	CHECK(std::abs(leftEval.threshold - 0.5f) < 1e-5f);
+
+	// Back face mirrors the basis
+	const auto backFaceEval = StylizedMath::EvaluateFaceSdfParams({ 1.0f, 0.0f, 0.0f }, hr, hf, false, 0.0f);
+	REQUIRE(backFaceEval.valid);
+	CHECK(backFaceEval.mirrorU);
+}
+
+TEST_CASE(Render, StylizedFaceSdfFollowsLightAndRotation)
+{
+	namespace fs = std::filesystem;
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "StylizedFaceSdfProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		float ambient;
+		DirectionalLightData dirLight;
+		~Cleanup() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
+			A::MaterialTextures(s).clear();
+			A::ProjectRoot(s) = root;
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot, savedAmbient, savedDirLight };
+	A::ProjectRoot(s) = projRoot;
+
+	// Write a 64x4 left-to-right linear greyscale SDF BMP: u = 0 -> 0 (dark), u = 1 -> 255 (bright)
+	const std::string sdfRel = "Assets/Effects/face_sdf_grad.bmp";
+	{
+		const uint32_t rw = 64, rh = 4;
+		const uint32_t dataBytes = rw * rh * 3;
+		const uint32_t fileBytes = 54 + dataBytes;
+		std::vector<uint8_t> bmp(fileBytes, 0);
+		bmp[0] = 'B'; bmp[1] = 'M';
+		std::memcpy(&bmp[2], &fileBytes, 4);
+		uint32_t off = 54; std::memcpy(&bmp[10], &off, 4);
+		uint32_t dib = 40; std::memcpy(&bmp[14], &dib, 4);
+		std::memcpy(&bmp[18], &rw, 4);
+		std::memcpy(&bmp[22], &rh, 4);
+		uint16_t planes = 1; std::memcpy(&bmp[26], &planes, 2);
+		uint16_t bpp = 24; std::memcpy(&bmp[28], &bpp, 2);
+		std::memcpy(&bmp[34], &dataBytes, 4);
+		for (uint32_t y = 0; y < rh; ++y) {
+			for (uint32_t x = 0; x < rw; ++x) {
+				const uint8_t v = static_cast<uint8_t>((x * 255u) / (rw - 1u));
+				const size_t i = 54 + (static_cast<size_t>(y) * rw + x) * 3;
+				bmp[i + 0] = v; bmp[i + 1] = v; bmp[i + 2] = v;
+			}
+		}
+		std::ofstream f(projRoot / sdfRel, std::ios::binary | std::ios::trunc);
+		f.write(reinterpret_cast<const char*>(bmp.data()), static_cast<std::streamsize>(bmp.size()));
+	}
+	A::MaterialTextures(s).clear();
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	s.PostSettings().environmentIntensity = 0.0f;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.name == "Ground Plane") obj.isActive = false;
+	}
+	uint32_t dirLightId = 0;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.hasLight && obj.lightType == GameObject::LightType::Directional) { dirLightId = obj.id; break; }
+	}
+	REQUIRE(dirLightId != 0);
+	if (A::Lights(s)) A::Lights(s)->SetAmbientIntensity(0.0f);
+
+	// Quad front faces -Z, local +X is right (u=1), local -X is left (u=0)
+	GameObject& quad = s.CreateQuad("FaceQuad", { 0.0f, 0.0f, 0.0f });
+	const uint32_t quadId = quad.id;
+	quad.scale = { 4.0f, 4.0f, 1.0f };
+	quad.materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+	quad.isLit = true;
+	REQUIRE(s.AddComponentByName(quad, kStylizedMaterialComponent));
+	{
+		auto* st = s.FindGameObjectById(quadId, false)->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+		REQUIRE(st != nullptr);
+		st->part = static_cast<int>(StylizedPart::Face);
+		st->keyLightMode = static_cast<int>(StylizedKeyLightMode::SceneSun);
+		st->shadowTint = { 0.10f, 0.10f, 0.25f };
+		st->midTint = { 0.50f, 0.50f, 0.50f };
+		st->litTint = { 0.95f, 0.95f, 0.95f };
+		st->shadowToMid = 0.0f;
+		st->midToLit = 0.4f;
+		st->receiveShadow = false;
+		st->terminatorStrength = 0.0f;
+		st->rimStrength = 0.0f;
+		st->ambientStrength = 0.0f;
+		strncpy_s(st->sdfTexture, sdfRel.c_str(), _TRUNCATE);
+		st->faceRight = { 1.0f, 0.0f, 0.0f };
+		st->faceForward = { 0.0f, 0.0f, 1.0f };
+		st->flipForward = true; // quad front faces -Z
+		st->sdfBias = 0.0f;
+		st->sdfSoftness = 0.03f;
+	}
+
+	auto setLightYaw = [&](float yawRad) {
+		GameObject* dl = s.FindGameObjectById(dirLightId, false);
+		REQUIRE(dl != nullptr);
+		dl->rotation = { 0.0f, yawRad, 0.0f };
+		dl->rotationQuat = Quaternion::FromEuler(dl->rotation);
+		dl->lightColor = { 1.0f, 1.0f, 1.0f };
+		dl->lightIntensity = 1.0f;
+		dl->lightCastShadow = false;
+	};
+	auto captureLeftRightLuma = [&](float& outLeft, float& outRight) {
+		s.Update(0.0f, RizeEngine::GetInput());
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool ok = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		CHECK(ok);
+		if (!ok) return;
+		const uint32_t w = A::GameViewRT(s).GetWidth();
+		const uint32_t h = A::GameViewRT(s).GetHeight();
+		const uint8_t* ptr = nullptr;
+		if (SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr))))) {
+			auto lumaAt = [&](uint32_t x, uint32_t y) {
+				const size_t i = static_cast<size_t>(y) * rowPitch + static_cast<size_t>(x) * 4;
+				return (static_cast<float>(ptr[i]) + static_cast<float>(ptr[i + 1]) + static_cast<float>(ptr[i + 2])) / 3.0f;
+			};
+			outLeft = lumaAt(w / 2 - w / 8, h / 2);
+			outRight = lumaAt(w / 2 + w / 8, h / 2);
+			readback->Unmap(0, nullptr);
+		}
+	};
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -4.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+
+	// 1. Light from +X (dir = -X, yaw = -pi/2) -> right half lit, left half shadowed
+	setLightYaw(-1.5707963f);
+	float l1 = 0.0f, r1 = 0.0f;
+	captureLeftRightLuma(l1, r1);
+	CHECK(r1 > 200.0f);
+	CHECK(l1 < 130.0f);
+
+	// 2. Light from -X (dir = +X, yaw = +pi/2) -> left half lit, right half shadowed
+	setLightYaw(1.5707963f);
+	float l2 = 0.0f, r2 = 0.0f;
+	captureLeftRightLuma(l2, r2);
+	CHECK(l2 > 200.0f);
+	CHECK(r2 < 130.0f);
+
+	// 3. Rotate object 180 deg around Y (now front faces +Z, local right = -X) and view from +Z with light from local right (-X):
+	//    on screen, local right is still on the right, so right half stays lit and left half stays shadowed!
+	{
+		GameObject* q = s.FindGameObjectById(quadId, false);
+		REQUIRE(q != nullptr);
+		q->rotation = { 0.0f, 3.14159265f, 0.0f };
+		q->rotationQuat = Quaternion::FromEuler(q->rotation);
+	}
+	cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, 4.0f };
+	cam->rotation = { 0.0f, 3.14159265f, 0.0f };
+	cam->rotationQuat = Quaternion::FromEuler(cam->rotation);
+	setLightYaw(1.5707963f); // light toward -X (quad's local right after 180 deg Y rotation)
+	float l3 = 0.0f, r3 = 0.0f;
+	captureLeftRightLuma(l3, r3);
+	CHECK(r3 > 200.0f);
+	CHECK(l3 < 130.0f);
+
+	// 4. Without an SDF texture, Face behaves like Body (flat quad perpendicular to side light has uniform N.L = 0 across both halves)
+	{
+		auto* st = s.FindGameObjectById(quadId, false)->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+		REQUIRE(st != nullptr);
+		st->sdfTexture[0] = '\0';
+	}
+	float l4 = 0.0f, r4 = 0.0f;
+	captureLeftRightLuma(l4, r4);
+	CHECK(std::abs(l4 - r4) < 5.0f);
 }
 
 

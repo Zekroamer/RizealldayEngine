@@ -1,5 +1,6 @@
 ﻿#include "EditorSuiteInternal.h"
 #include "SceneJson.h"
+#include "math/StylizedMath.h"
 
 using SceneJson::Json;
 
@@ -488,10 +489,27 @@ bool EditorSuite::ApplyStylizedMaterial(GameObject& obj, Material& material, Mat
 	};
 
 	maps.stylizedRamp = LoadMaterialTexture(st->rampTexture, false);
+	bool hasPartTex = false;
+	if (st->part == static_cast<int>(StylizedPart::Face)) {
+		maps.stylizedPart = LoadMaterialTexture(st->sdfTexture, true);
+		hasPartTex = (maps.stylizedPart != 0);
+		Matrix4x4 basisMatrix = obj.worldMatrix;
+		if (st->headBone[0] != '\0' && obj.editObject3d) {
+			const Model* model = obj.editObject3d->GetModel();
+			Matrix4x4 boneLocal{};
+			if (model && model->HasBones() && obj.editObject3d->GetAnimationPlayer().GetBoneMatrix(*model, st->headBone, boneLocal)) {
+				basisMatrix = Mathematics::Multiply(boneLocal, obj.worldMatrix);
+			}
+		}
+		Vector3 headRight{}, headForward{};
+		StylizedMath::ComputeHeadBasis(basisMatrix, st->faceRight, st->faceForward, st->flipForward, headRight, headForward);
+		material.stylizedHeadRight = { headRight.x, headRight.y, headRight.z, st->sdfBias };
+		material.stylizedHeadForward = { headForward.x, headForward.y, headForward.z, (std::max)(st->sdfSoftness, 1e-4f) };
+	}
 	material.stylizedRampFlags = {
 		maps.stylizedRamp != 0 ? 1.0f : 0.0f,
 		std::clamp(st->rampRow, 0.0f, 1.0f),
-		0.0f,
+		hasPartTex ? 1.0f : 0.0f,
 		0.0f
 	};
 	return true;
