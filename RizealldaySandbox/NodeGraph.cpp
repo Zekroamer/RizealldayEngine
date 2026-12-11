@@ -631,6 +631,7 @@ GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& 
 			ctx.outTypes.push_back(def->outputs[i].type == PinType::Any ? ctx.anyType : def->outputs[i].type);
 		}
 		if (!inputsOk) continue;
+		if (def->readsScene) code.readsScene = true;
 		code.body += std::format("// {} {}\n", node->id, node->type);
 		code.body += def->emit ? def->emit(ctx) : std::string();
 		if (!problem.empty()) error(node->id, problem);
@@ -642,6 +643,15 @@ GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& 
 	}
 	code.ok = code.errors.empty();
 	return code;
+}
+
+bool GraphHasSceneReadNode(const NodeGraph& graph, const NodeLibrary& library)
+{
+	for (const GraphNode& n : graph.nodes) {
+		const NodeDef* def = library.Find(n.type);
+		if (def && def->readsScene) return true;
+	}
+	return false;
 }
 
 // ---------------------------------------------------------------------------

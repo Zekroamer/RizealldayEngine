@@ -391,6 +391,7 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 			entry.masked = blend == MeshBlend::Masked;
 			entry.blend = blend;
 			entry.castsShadow = castsShadow;
+			entry.readsScene = code.stages[0].readsScene;
 			const auto bounds = moves ? outputNode->values.find("Offset Bounds") : outputNode->values.end();
 			entry.offsetBounds = !moves ? 0.0f : (bounds != outputNode->values.end() ? (std::max)(bounds->second.x, 0.0f) : 1.0f);
 			entry.vatDuration = 0.0f;

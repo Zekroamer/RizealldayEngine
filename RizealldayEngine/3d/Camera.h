@@ -13,7 +13,9 @@ struct CameraForGPU {
 	float time = 0.0f; // seconds for Mesh-domain Material Graphs (Game time in Play, Wall clock in Edit)
 	Matrix4x4 view = {};
 	uint32_t debugViewMode = 0; // SceneGbuffer::ViewMode (0 = Lit, 1 = Albedo, 6 = Unlit)
-	float pad[3] = {};
+	float nearClip = 0.1f;
+	float farClip = 1000.0f;
+	float isOrtho = 0.0f; // 1.0 = orthographic projection, 0.0 = perspective
 };
 
 class Camera {

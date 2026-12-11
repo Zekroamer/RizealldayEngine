@@ -77,7 +77,9 @@ struct CameraForGPU
     float32_t time; // Mesh-domain Material Graphs: Game time in Play, Wall clock in Edit
     float32_t4x4 view;
     uint debugViewMode; // 0 = Lit, 1 = Albedo, 6 = Unlit (other modes shown in PostProcess)
-    float32_t3 cameraPad;
+    float32_t nearClip;
+    float32_t farClip;
+    float32_t isOrtho;
 };
 
 ConstantBuffer<CameraForGPU> gCamera : register(b2);
@@ -131,6 +133,18 @@ float32_t4 PackSceneNormal(float32_t3 worldN, float32_t roughness, uint flags)
     vn = len > 1e-6f ? vn / len : float32_t3(0.0f, 0.0f, 1.0f);
     const float32_t2 oct = EncodeOctahedral(vn);
     return float32_t4(oct.x, oct.y, saturate(roughness), float(flags | kMaterialFlagSurfaceValid) / 255.0f);
+}
+
+// Converts raw NDC depth [0, 1] into linear view-space distance (world units from the camera).
+float32_t MeshLinearizeDepth(float32_t rawDepth)
+{
+    const float32_t nearZ = max(gCamera.nearClip, 1e-4f);
+    const float32_t farZ = max(gCamera.farClip, nearZ + 1e-4f);
+    if (gCamera.isOrtho > 0.5f)
+    {
+        return lerp(nearZ, farZ, rawDepth);
+    }
+    return nearZ * farZ / max(farZ - rawDepth * (farZ - nearZ), 1e-6f);
 }
 
 float32_t CalculateShadow(float32_t3 worldPos, float32_t3 normal, float32_t3 lightDir, float32_t viewDepth)

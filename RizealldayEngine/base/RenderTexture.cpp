@@ -14,11 +14,15 @@ RenderTexture::~RenderTexture()
 		if (depthResource_) dxCommon_->DeferRelease(depthResource_);
 		if (normalResource_) dxCommon_->DeferRelease(normalResource_);
 		if (ambientResource_) dxCommon_->DeferRelease(ambientResource_);
+		if (opaqueColorCopy_) dxCommon_->DeferRelease(opaqueColorCopy_);
+		if (opaqueDepthCopy_) dxCommon_->DeferRelease(opaqueDepthCopy_);
 	}
 	colorResource_.Reset();
 	depthResource_.Reset();
 	normalResource_.Reset();
 	ambientResource_.Reset();
+	opaqueColorCopy_.Reset();
+	opaqueDepthCopy_.Reset();
 }
 
 void RenderTexture::SetClearColor(const float color[4])
@@ -88,6 +92,14 @@ void RenderTexture::Initialize(
 	if (depthResource_) {
 		dxCommon_->DeferRelease(depthResource_);
 		depthResource_.Reset();
+	}
+	if (opaqueColorCopy_) {
+		dxCommon_->DeferRelease(opaqueColorCopy_);
+		opaqueColorCopy_.Reset();
+	}
+	if (opaqueDepthCopy_) {
+		dxCommon_->DeferRelease(opaqueDepthCopy_);
+		opaqueDepthCopy_.Reset();
 	}
 
 	// 1. Create Color Render Target Texture Resource
@@ -331,6 +343,65 @@ void RenderTexture::EndOpaqueMrt(ID3D12GraphicsCommandList* cmdList)
 		cmdList->ResourceBarrier(2, barriers);
 		gbufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	}
+}
+
+bool RenderTexture::CopyOpaqueScene(ID3D12GraphicsCommandList* cmdList)
+{
+	if (!isInitialized_ || !dxCommon_ || dxCommon_->IsDeviceLost() || !cmdList || !colorResource_ || !depthResource_ || !depthReadable_) {
+		return false;
+	}
+	ID3D12Device* device = dxCommon_->GetDevice();
+	if (!device) return false;
+
+	D3D12_HEAP_PROPERTIES heapProps{};
+	heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
+	if (!opaqueColorCopy_) {
+		D3D12_RESOURCE_DESC desc = colorResource_->GetDesc();
+		desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+		HRESULT hr = device->CreateCommittedResource(
+			&heapProps, D3D12_HEAP_FLAG_NONE, &desc,
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&opaqueColorCopy_));
+		if (dxCommon_->CheckDeviceLost(hr, "RenderTexture::OpaqueColorCopy") || !opaqueColorCopy_) return false;
+	}
+	if (!opaqueDepthCopy_) {
+		D3D12_RESOURCE_DESC desc = depthResource_->GetDesc();
+		desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+		HRESULT hr = device->CreateCommittedResource(
+			&heapProps, D3D12_HEAP_FLAG_NONE, &desc,
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&opaqueDepthCopy_));
+		if (dxCommon_->CheckDeviceLost(hr, "RenderTexture::OpaqueDepthCopy") || !opaqueDepthCopy_) return false;
+	}
+
+	const D3D12_RESOURCE_STATES prevColorState = currentState_;
+	const D3D12_RESOURCE_STATES prevDepthState = depthInReadState_ ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_DEPTH_WRITE;
+
+	D3D12_RESOURCE_BARRIER pre[4] = {};
+	pre[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	pre[0].Transition = { colorResource_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, prevColorState, D3D12_RESOURCE_STATE_COPY_SOURCE };
+	pre[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	pre[1].Transition = { opaqueColorCopy_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST };
+	pre[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	pre[2].Transition = { depthResource_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, prevDepthState, D3D12_RESOURCE_STATE_COPY_SOURCE };
+	pre[3].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	pre[3].Transition = { opaqueDepthCopy_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST };
+	cmdList->ResourceBarrier(4, pre);
+
+	cmdList->CopyResource(opaqueColorCopy_.Get(), colorResource_.Get());
+	cmdList->CopyResource(opaqueDepthCopy_.Get(), depthResource_.Get());
+
+	D3D12_RESOURCE_BARRIER post[4] = {};
+	post[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	post[0].Transition = { colorResource_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_SOURCE, prevColorState };
+	post[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	post[1].Transition = { opaqueColorCopy_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+	post[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	post[2].Transition = { depthResource_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_SOURCE, prevDepthState };
+	post[3].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	post[3].Transition = { opaqueDepthCopy_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+	cmdList->ResourceBarrier(4, post);
+
+	++opaqueCopyCount_;
+	return true;
 }
 
 void RenderTexture::BeginDepthRead(ID3D12GraphicsCommandList* cmdList)

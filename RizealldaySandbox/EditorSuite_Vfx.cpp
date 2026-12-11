@@ -531,13 +531,15 @@ void EditorSuite::DrawDecals(ID3D12GraphicsCommandList* cmdList, const Camera& c
 	// Not in the depth the decals read: drawn over the marks like anything else in front of the floor
 	for (Object3d* held : decalExcluded_) held->Draw(cmdList);
 	decalExcluded_.clear();
-	// Opaque pass (including decal-excluded characters/rigidbodies) is done: unbind normal/ambient MRT
-	// and publish them in the view textures table before translucent mesh graphs and post-processing.
+	// Opaque pass (including decal-excluded characters/rigidbodies) is done: unbind normal/ambient MRT,
+	// copy opaque color/depth ONLY when a visible translucent mesh graph reads the scene, and publish view textures.
 	target.EndOpaqueMrt(cmdList);
 	if (GraphicPipeline* pipeline = RizeEngine::GetGraphicPipeline()) {
 		pipeline->SetMrtActive(false);
 	}
-	Object3d::StaticSetViewTextures(BindViewTextures(viewIndex, target));
+	const bool needOpaqueCopy = std::any_of(translucent_.begin(), translucent_.end(), [](const TranslucentDraw& d) { return d.readsScene; });
+	const bool copied = needOpaqueCopy && target.CopyOpaqueScene(cmdList);
+	Object3d::StaticSetViewTextures(BindViewTextures(viewIndex, target, copied));
 	// See-through mesh graphs last, before particles: Alpha Blend far to near, then Additive (order does not matter)
 	std::stable_sort(translucent_.begin(), translucent_.end(), [](const TranslucentDraw& a, const TranslucentDraw& b) {
 		if (a.sorted != b.sorted) return a.sorted;

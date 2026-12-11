@@ -1791,5 +1791,14 @@
 	"Albedo": "Albedo",
 	"Normals": "Normal",
 	"Ambient": "Ambien",
-	"Scene View Mode (Edit only, not saved)": "Mode Tampilan Scene (hanya Edit, tidak disimpan)"
+	"Scene View Mode (Edit only, not saved)": "Mode Tampilan Scene (hanya Edit, tidak disimpan)",
+	"Only works with Blend = Alpha Blend / Additive": "Hanya bekerja dengan Blend = Alpha Blend / Additive",
+	"Linear Scene Depth": "Kedalaman Scene Linear",
+	"Pixel Depth": "Kedalaman Piksel",
+	"Depth Fade": "Depth Fade",
+	"World units over which the fade reaches 1.": "Jarak dalam satuan dunia hingga fade mencapai 1.",
+	"The rendered scene at UV (HDR before tone mapping). For refraction on translucent meshes, offset Screen UV by normal.xy * strength and fall back to unoffset Screen UV if Linear Scene Depth < Pixel Depth to avoid foreground bleeding.": "Scene yang sudah dirender pada UV (HDR sebelum tone mapping). Untuk refraksi pada mesh transparan, geser Screen UV dengan normal.xy * kekuatan lalu kembali ke Screen UV asli jika Linear Scene Depth < Pixel Depth agar objek depan tidak bocor.",
+	"Linear distance from the camera to the opaque scene behind UV, in world units. Only works with Blend = Alpha Blend / Additive.": "Jarak linear dari kamera ke scene solid di belakang UV dalam satuan dunia. Hanya bekerja dengan Blend = Alpha Blend / Additive.",
+	"Linear distance from the camera to this pixel on the mesh, in world units.": "Jarak linear dari kamera ke piksel ini pada mesh dalam satuan dunia.",
+	"0 where the surface touches opaque geometry, rising smoothly to 1 at Distance world units behind it: shore foam, soft shields, holograms. Only works with Blend = Alpha Blend / Additive.": "0 saat permukaan menyentuh geometri solid, naik mulus ke 1 pada jarak Distance satuan dunia di belakangnya (busa pantai, perisai, hologram). Hanya bekerja dengan Blend = Alpha Blend / Additive."
 }

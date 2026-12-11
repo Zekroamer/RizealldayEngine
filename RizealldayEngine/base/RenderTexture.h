@@ -46,6 +46,12 @@ public:
 	void BeginOpaqueMrt(ID3D12GraphicsCommandList* cmdList);
 	/// Unbinds normal/ambient MRT targets (back to color + depth) and transitions them to shader-read state.
 	void EndOpaqueMrt(ID3D12GraphicsCommandList* cmdList);
+	/// Copies current HDR color and depth into lazy opaque-copy textures so translucent Mesh graphs can sample them.
+	/// Call after opaque geometry + decals and before translucent draws. Only allocates on first use.
+	bool CopyOpaqueScene(ID3D12GraphicsCommandList* cmdList);
+	ID3D12Resource* GetOpaqueColorCopyResource() const { return opaqueColorCopy_.Get(); }
+	ID3D12Resource* GetOpaqueDepthCopyResource() const { return opaqueDepthCopy_.Get(); }
+	uint64_t GetOpaqueCopyCount() const { return opaqueCopyCount_; }
 
 	/// Records a copy of the color target into a new readback buffer (call after EndRender, map it after the frame's fence).
 	/// The buffer holds tightly addressed rows of outRowPitch bytes.
@@ -98,4 +104,9 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12Resource> ambientResource_ = nullptr;
 	D3D12_CPU_DESCRIPTOR_HANDLE normalRtvHandle_{};
 	D3D12_CPU_DESCRIPTOR_HANDLE ambientRtvHandle_{};
+
+	// Lazy copies of HDR color + depth taken only when a visible translucent mesh graph reads the scene
+	Microsoft::WRL::ComPtr<ID3D12Resource> opaqueColorCopy_ = nullptr;
+	Microsoft::WRL::ComPtr<ID3D12Resource> opaqueDepthCopy_ = nullptr;
+	uint64_t opaqueCopyCount_ = 0;
 };

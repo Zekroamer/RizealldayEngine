@@ -10083,6 +10083,203 @@ TEST_CASE(Render, SceneViewDebugModesShowDistinctImages)
 	CHECK(LargestSignatureDifference(albedoSig, unlitSig) > 2.0f);
 }
 
+TEST_CASE(Render, DepthFadeMeasuresDistanceBehindTranslucentMesh)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "DepthFadeTestProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	struct RestoreRoot {
+		EditorSuite& s;
+		fs::path root, dir;
+		~RestoreRoot() {
+			A::ProjectRoot(s) = root;
+			A::ForgetMeshMaterials(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} restore{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+
+	// Translucent unlit mesh graph: Base Color = Depth Fade(1.0 m), Opacity = 1.0
+	NodeGraph g;
+	g.kind = GraphKind::Mesh;
+	const uint32_t out = g.AddNode("Mesh Output", 300.0f, 0.0f, lib);
+	const uint32_t df = g.AddNode("Depth Fade", 100.0f, 0.0f, lib);
+	g.FindMutable(df)->values["Distance"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(out)->values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };   // Unlit
+	g.FindMutable(out)->values["Blend Mode"] = { 2.0f, 0.0f, 0.0f, 0.0f }; // Alpha Blend
+	g.FindMutable(out)->values["Shadow"] = { 1.0f, 0.0f, 0.0f, 0.0f };     // None
+	std::string why;
+	REQUIRE(g.Connect(df, "Fade", out, "Base Color", lib, &why));
+	CHECK(GraphHasSceneReadNode(g, lib));
+	const GeneratedGraphCode code = GenerateGraphCode(g, lib, kDomainMesh);
+	REQUIRE(code.ok);
+	CHECK(code.readsScene);
+
+	const std::string assetRel = "Assets/Effects/depth_fade_test.vfxmesh.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetMeshMaterials(s);
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	// Opaque back wall at z = +0.5 (front face of thin cube at z = +0.5)
+	GameObject& wall = s.CreateCube("BackWall", { 0.0f, 0.0f, 1.0f });
+	wall.scale = { 12.0f, 8.0f, 1.0f }; // front face at z = +0.5
+	wall.isLit = false;
+	wall.materialColor = { 0.1f, 0.1f, 0.1f, 1.0f };
+
+	// Opaque touching box on the right half: front face at z = +0.01 (just behind z = 0)
+	GameObject& box = s.CreateCube("TouchBox", { 1.5f, 0.0f, 0.51f });
+	box.scale = { 2.0f, 4.0f, 1.0f }; // front face at z = +0.01
+	box.isLit = false;
+	box.materialColor = { 0.1f, 0.1f, 0.1f, 1.0f };
+
+	// Translucent Depth Fade quad at z = 0.0 covering both left (0.5 m to wall) and right (0.01 m to box)
+	GameObject& sheet = s.CreateQuad("FadeSheet", { 0.0f, 0.0f, 0.0f });
+	sheet.scale = { 8.0f, 5.0f, 1.0f };
+	REQUIRE(s.AssignMeshGraph(sheet.id, assetRel));
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -5.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	const uint64_t copiesBefore = A::GameSceneRT(s).GetOpaqueCopyCount();
+	Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+	uint32_t rowPitch = 0;
+	RizeEngine::EndFrame();
+	RizeEngine::BeginFrame();
+	ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+	s.RenderViewports(cmdList);
+	const bool recorded = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+	RizeEngine::EndFrame();
+	A::Dx(s)->SignalAndWaitFence();
+	RizeEngine::BeginFrame();
+	REQUIRE(recorded);
+	CHECK(A::GameSceneRT(s).GetOpaqueCopyCount() == copiesBefore + 1);
+
+	const uint8_t* pixels = nullptr;
+	REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&pixels)))));
+	const uint32_t w = A::GameViewRT(s).GetWidth();
+	const uint32_t h = A::GameViewRT(s).GetHeight();
+	const uint32_t midY = h / 2;
+	const uint32_t leftX = w / 4;      // over BackWall (0.5 m behind -> linear ~0.5)
+	const uint32_t rightX = w * 3 / 4; // over TouchBox (0.01 m behind -> linear ~0.01)
+	auto srgbToLinear = [](uint8_t c) {
+		const float sVal = c / 255.0f;
+		return sVal <= 0.04045f ? sVal / 12.92f : std::pow((sVal + 0.055f) / 1.055f, 2.4f);
+	};
+	const float fadeOverFloor = srgbToLinear(pixels[midY * rowPitch + leftX * 4 + 0]);
+	const float fadeAtContact = srgbToLinear(pixels[midY * rowPitch + rightX * 4 + 0]);
+	readback->Unmap(0, nullptr);
+
+	CHECK(fadeOverFloor > 0.40f && fadeOverFloor < 0.60f);
+	CHECK(fadeAtContact < 0.05f);
+}
+
+TEST_CASE(Render, SceneColorReproducesBackgroundAndSkipsCopyWhenUnused)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "SceneColorTestProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	struct RestoreRoot {
+		EditorSuite& s;
+		fs::path root, dir;
+		~RestoreRoot() {
+			A::ProjectRoot(s) = root;
+			A::ForgetMeshMaterials(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} restore{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+
+	// Build a scene with colorful opaque cubes and NO scene-reading graph
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	GameObject& red = s.CreateCube("RedCube", { -1.5f, 0.0f, 1.0f });
+	red.isLit = false; red.materialColor = { 0.85f, 0.15f, 0.15f, 1.0f };
+	GameObject& green = s.CreateCube("GreenCube", { 0.0f, 0.0f, 1.0f });
+	green.isLit = false; green.materialColor = { 0.15f, 0.80f, 0.25f, 1.0f };
+	GameObject& blue = s.CreateCube("BlueCube", { 1.5f, 0.0f, 1.0f });
+	blue.isLit = false; blue.materialColor = { 0.20f, 0.35f, 0.90f, 1.0f };
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -5.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	// 1. Capture reference without any scene-reading translucent graph: opaque copy must NOT run
+	const uint64_t copiesBefore = A::GameSceneRT(s).GetOpaqueCopyCount();
+	const std::vector<float> refSig = CaptureGameViewSignature(s);
+	REQUIRE(!refSig.empty());
+	CHECK(A::GameSceneRT(s).GetOpaqueCopyCount() == copiesBefore);
+
+	// 2. Opaque graph reading Scene Color compiles cleanly and still does NOT trigger opaque copy
+	{
+		NodeGraph opaqueG;
+		opaqueG.kind = GraphKind::Mesh;
+		const uint32_t out = opaqueG.AddNode("Mesh Output", 300.0f, 0.0f, lib);
+		const uint32_t sc = opaqueG.AddNode("Scene Color", 100.0f, 0.0f, lib);
+		opaqueG.FindMutable(out)->values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+		opaqueG.FindMutable(out)->values["Blend Mode"] = { 0.0f, 0.0f, 0.0f, 0.0f }; // Opaque
+		std::string why;
+		REQUIRE(opaqueG.Connect(sc, "RGB", out, "Base Color", lib, &why));
+		const std::string opaquePath = "Assets/Effects/opaque_scene_read.vfxmesh.json";
+		{
+			std::ofstream f(projRoot / opaquePath, std::ios::binary | std::ios::trunc);
+			f << opaqueG.ToJson();
+		}
+		GameObject& farCube = s.CreateCube("OpaqueSceneReader", { 0.0f, -10.0f, 2.0f });
+		REQUIRE(s.AssignMeshGraph(farCube.id, opaquePath));
+		s.Update(0.0f, RizeEngine::GetInput());
+		const uint64_t beforeOpaque = A::GameSceneRT(s).GetOpaqueCopyCount();
+		(void)CaptureGameViewSignature(s);
+		CHECK(A::GameSceneRT(s).GetOpaqueCopyCount() == beforeOpaque);
+	}
+
+	// 3. Translucent quad with Scene Color (zero UV offset) covering the whole view reproduces the background (< 2/255 diff)
+	NodeGraph g;
+	g.kind = GraphKind::Mesh;
+	const uint32_t out = g.AddNode("Mesh Output", 300.0f, 0.0f, lib);
+	const uint32_t sc = g.AddNode("Scene Color", 100.0f, 0.0f, lib);
+	g.FindMutable(out)->values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };   // Unlit
+	g.FindMutable(out)->values["Blend Mode"] = { 2.0f, 0.0f, 0.0f, 0.0f }; // Alpha Blend
+	g.FindMutable(out)->values["Shadow"] = { 1.0f, 0.0f, 0.0f, 0.0f };     // None
+	std::string why;
+	REQUIRE(g.Connect(sc, "RGB", out, "Base Color", lib, &why));
+	const std::string assetRel = "Assets/Effects/scene_color_passthrough.vfxmesh.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetMeshMaterials(s);
+
+	GameObject& glass = s.CreateQuad("SceneColorQuad", { 0.0f, 0.0f, -1.0f });
+	glass.scale = { 12.0f, 8.0f, 1.0f };
+	REQUIRE(s.AssignMeshGraph(glass.id, assetRel));
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	const uint64_t copiesBeforeCopy = A::GameSceneRT(s).GetOpaqueCopyCount();
+	const std::vector<float> copySig = CaptureGameViewSignature(s);
+	REQUIRE(!copySig.empty());
+	CHECK(A::GameSceneRT(s).GetOpaqueCopyCount() == copiesBeforeCopy + 1);
+	CHECK(LargestSignatureDifference(copySig, refSig) < 2.0f);
+}
+
 
 TEST_CASE(Vfx, TrailFollowsAndAgesAway)
 {

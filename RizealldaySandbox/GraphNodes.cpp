@@ -659,12 +659,13 @@ namespace {
 			def.domains = kDomainScreen;
 			return def;
 		};
-		const auto uvIn = [] { return Auto("UV", PinType::Float2, "uv", "Screen UV"); };
+		const auto uvIn = [] { return Auto("UV", PinType::Float2, "screenUV", "Screen UV"); };
 		// ---- What the screen knows ----
 		{
 			NodeDef def = node("Screen UV", "Screen", "Where the pixel is on the screen: (0,0) top left, (1,1) bottom right.");
+			def.domains = kDomainScreen | kDomainMesh;
 			def.outputs = { Out("UV", PinType::Float2) };
-			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "uv;"; };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "screenUV;"; };
 			lib.Register(def);
 		}
 		{
@@ -680,17 +681,31 @@ namespace {
 			lib.Register(def);
 		}
 		{
-			NodeDef def = node("Scene Color", "Screen", "The rendered scene at UV (before tone mapping, so bright parts can be above 1). Bend the UV first to distort it.");
+			NodeDef def = node("Scene Color", "Screen", "The rendered scene at UV (HDR before tone mapping). For refraction on translucent meshes, offset Screen UV by normal.xy * strength and fall back to unoffset Screen UV if Linear Scene Depth < Pixel Depth to avoid foreground bleeding.");
+			def.domains = kDomainScreen | kDomainMesh;
+			def.readsScene = true;
 			def.inputs = { uvIn() };
 			def.outputs = { Out("RGB", PinType::Float3) };
-			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenSceneColor(" + c.in[0] + ");"; };
+			def.emit = [](const NodeEmitContext& c) {
+				if (c.domain == kDomainMesh) {
+					return c.Declare(0) + "gViewOpaqueColor.SampleLevel(gMeshClampSampler, " + c.in[0] + ", 0.0).rgb;";
+				}
+				return c.Declare(0) + "ScreenSceneColor(" + c.in[0] + ");";
+			};
 			lib.Register(def);
 		}
 		{
 			NodeDef def = node("Scene Depth", "Screen", "How far the scene is at UV: 0 near the camera, 1 at the far plane (not linear: far things are bunched up near 1).");
+			def.domains = kDomainScreen | kDomainMesh;
+			def.readsScene = true;
 			def.inputs = { uvIn() };
 			def.outputs = { Out("Depth", PinType::Float) };
-			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "gDepth.SampleLevel(gPointSampler, " + c.in[0] + ", 0);"; };
+			def.emit = [](const NodeEmitContext& c) {
+				if (c.domain == kDomainMesh) {
+					return c.Declare(0) + "gViewOpaqueDepth.SampleLevel(gPointClampSampler, " + c.in[0] + ", 0.0);";
+				}
+				return c.Declare(0) + "gDepth.SampleLevel(gPointSampler, " + c.in[0] + ", 0);";
+			};
 			lib.Register(def);
 		}
 		// ---- Ready-made effects ----
@@ -884,6 +899,44 @@ namespace {
 			def.inputs = { In("Fade", PinType::Float, F(1.0f), "1 = fully there, 0 = gone.") };
 			def.outputs = { Out("Opacity", PinType::Float) };
 			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "step(GraphDither4(screenPosition), " + c.in[0] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Linear Scene Depth";
+			def.category = "Mesh";
+			def.tooltip = "Linear distance from the camera to the opaque scene behind UV, in world units. Only works with Blend = Alpha Blend / Additive.";
+			def.domains = kDomainMesh;
+			def.readsScene = true;
+			def.inputs = { Auto("UV", PinType::Float2, "screenUV", "Screen UV") };
+			def.outputs = { Out("Depth", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				return c.Declare(0) + "MeshLinearizeDepth(gViewOpaqueDepth.SampleLevel(gPointClampSampler, " + c.in[0] + ", 0.0));";
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Pixel Depth";
+			def.category = "Mesh";
+			def.tooltip = "Linear distance from the camera to this pixel on the mesh, in world units.";
+			def.domains = kDomainMesh;
+			def.outputs = { Out("Depth", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "MeshLinearizeDepth(input.position.z);"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Depth Fade";
+			def.category = "Mesh";
+			def.tooltip = "0 where the surface touches opaque geometry, rising smoothly to 1 at Distance world units behind it: shore foam, soft shields, holograms. Only works with Blend = Alpha Blend / Additive.";
+			def.domains = kDomainMesh;
+			def.readsScene = true;
+			def.inputs = { In("Distance", PinType::Float, F(1.0f), "World units over which the fade reaches 1.") };
+			def.outputs = { Out("Fade", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				return c.Declare(0) + "saturate((MeshLinearizeDepth(gViewOpaqueDepth.SampleLevel(gPointClampSampler, screenUV, 0.0)) - MeshLinearizeDepth(input.position.z)) / max(" + c.in[0] + ", 1e-4));";
+			};
 			lib.Register(def);
 		}
 		NodeDef def;

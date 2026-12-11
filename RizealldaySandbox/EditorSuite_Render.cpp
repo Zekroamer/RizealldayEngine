@@ -360,7 +360,9 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 			if (materialAddr == 0 || cameraAddr == 0) continue;
 			cmdList->SetPipelineState(pipeline->MeshGraphShadowPso(caster.holes->key));
 			cmdList->SetGraphicsRootConstantBufferView(0, materialAddr);
+			if (lights_) lights_->Draw(cmdList, 3);
 			cmdList->SetGraphicsRootConstantBufferView(5, cameraAddr);
+			cmdList->SetGraphicsRootDescriptorTable(16, viewTextures_.GetNeutralTable());
 			const D3D12_GPU_VIRTUAL_ADDRESS graphAddr = look ? look->UploadGraphConstants() : dxCommon_->UploadConstants(MeshGraphConstants{});
 			if (graphAddr == 0) continue;
 			cmdList->SetGraphicsRootConstantBufferView(15, graphAddr);
@@ -454,6 +456,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		bool meshGraphInstanced = true; // Object Position reads the object's own transform, which instanced draws do not bind
 		float meshGraphBounds = 0.0f;   // how far a Vertex offset may move the mesh
 		MeshBlend meshBlend = MeshBlend::Opaque;
+		bool meshGraphReadsScene = false;
 		if (auto* meshMaterial = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); meshMaterial && meshMaterial->graph[0] != '\0') {
 			if (const EffectMaterialEntry* entry = GetMeshMaterial(meshMaterial->graph); entry && entry->ok) {
 				meshGraph = entry->key;
@@ -462,6 +465,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 				obj3d->SetGraphConstants(constants);
 				meshGraphInstanced = entry->body.find("objectPosition") == std::string::npos;
 				meshBlend = entry->blend;
+				meshGraphReadsScene = entry->readsScene;
 				meshGraphBounds = entry->offsetBounds;
 				if (IsTranslucent(meshBlend) && mat) mat->outlineWidth = 0.0f; // see-through objects have no outline
 				// Graph texture slots: 0 = the object's texture unless the graph picks one, 1..3 go into the map slots
@@ -511,7 +515,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		if (IsTranslucent(meshBlend)) {
 			const Vector3& p = obj3d->worldTransform.translation;
 			const float dx = p.x - camera.translation.x, dy = p.y - camera.translation.y, dz = p.z - camera.translation.z;
-			translucent_.push_back({ obj3d.get(), meshBlend == MeshBlend::AlphaBlend, dx * dx + dy * dy + dz * dz });
+			translucent_.push_back({ obj3d.get(), meshBlend == MeshBlend::AlphaBlend, dx * dx + dy * dy + dz * dz, meshGraphReadsScene });
 			continue;
 		}
 		if (sceneHasDecals && !ReceivesDecals(obj, model)) {
@@ -813,12 +817,20 @@ bool EditorSuite::NeedsReleaseSceneGbuffer() const
 	return false;
 }
 
-D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::BindViewTextures(uint32_t viewIndex, const RenderTexture& target)
+D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::BindViewTextures(uint32_t viewIndex, const RenderTexture& target, bool includeOpaqueCopy)
 {
 	ViewTextures::Bindings bindings{};
 	if (target.HasSceneGbuffer()) {
 		bindings.Set(SceneGbuffer::ViewTextureSlot::SceneNormals, target.GetNormalResource(), SceneGbuffer::kNormalFormat);
 		bindings.Set(SceneGbuffer::ViewTextureSlot::SceneAmbient, target.GetAmbientResource(), SceneGbuffer::kAmbientFormat);
+	}
+	if (includeOpaqueCopy) {
+		if (ID3D12Resource* opaqueColor = target.GetOpaqueColorCopyResource()) {
+			bindings.Set(SceneGbuffer::ViewTextureSlot::OpaqueColor, opaqueColor, DirectXCommon::kSceneColorFormat);
+		}
+		if (ID3D12Resource* opaqueDepth = target.GetOpaqueDepthCopyResource()) {
+			bindings.Set(SceneGbuffer::ViewTextureSlot::OpaqueDepth, opaqueDepth, DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
+		}
 	}
 	const D3D12_GPU_DESCRIPTOR_HANDLE handle = viewTextures_.Bind(viewIndex, bindings);
 	if (viewIndex < ViewTextures::kMaxViews) lastViewTables_[viewIndex] = handle;

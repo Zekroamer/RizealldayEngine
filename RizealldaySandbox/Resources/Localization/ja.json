@@ -1791,5 +1791,14 @@
 	"Albedo": "アルベド",
 	"Normals": "法線",
 	"Ambient": "環境光",
-	"Scene View Mode (Edit only, not saved)": "シーンビュー表示モード（編集時のみ・保存されません）"
+	"Scene View Mode (Edit only, not saved)": "シーンビュー表示モード（編集時のみ・保存されません）",
+	"Only works with Blend = Alpha Blend / Additive": "Blend が Alpha Blend または Additive のときのみ機能します",
+	"Linear Scene Depth": "線形シーン深度",
+	"Pixel Depth": "ピクセル深度",
+	"Depth Fade": "深度フェード",
+	"World units over which the fade reaches 1.": "フェードが 1 に達するまでのワールド単位の距離。",
+	"The rendered scene at UV (HDR before tone mapping). For refraction on translucent meshes, offset Screen UV by normal.xy * strength and fall back to unoffset Screen UV if Linear Scene Depth < Pixel Depth to avoid foreground bleeding.": "UV 位置の描画済みシーン（トーンマップ前の HDR）。半透明メッシュの屈折では Screen UV に normal.xy * 強度 を足し、前景のにじみを防ぐため Linear Scene Depth < Pixel Depth のときは元の Screen UV を使ってください。",
+	"Linear distance from the camera to the opaque scene behind UV, in world units. Only works with Blend = Alpha Blend / Additive.": "カメラから UV 背後の不透明シーンまでの線形距離（ワールド単位）。Blend が Alpha Blend または Additive のときのみ機能します。",
+	"Linear distance from the camera to this pixel on the mesh, in world units.": "カメラからメッシュ上のこのピクセルまでの線形距離（ワールド単位）。",
+	"0 where the surface touches opaque geometry, rising smoothly to 1 at Distance world units behind it: shore foam, soft shields, holograms. Only works with Blend = Alpha Blend / Additive.": "不透明ジオメトリに接する箇所で 0、そこから Distance ワールド単位離れると滑らかに 1 になります（波打ち際の泡・シールド・ホログラム）。Blend が Alpha Blend または Additive のときのみ機能します。"
 }

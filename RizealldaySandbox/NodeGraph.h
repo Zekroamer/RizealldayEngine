@@ -171,6 +171,7 @@ struct NodeDef {
 	uint32_t domains = kDomainAll;
 	bool isOutput = false;
 	bool independentAny = false; // each Any input keeps the shape it gets (NodeEmitContext::inTypes); they need not agree
+	bool readsScene = false;     // true when the node samples the scene color/depth copy (Mesh graphs trigger opaque copy)
 	std::vector<PinDef> inputs;
 	std::vector<PinDef> outputs;
 	std::vector<ParamDef> params;
@@ -217,7 +218,11 @@ struct GeneratedGraphCode {
 	std::string body;                  // HLSL statements for the shader template
 	std::vector<std::string> textures; // texture slot i = textures[i]
 	std::vector<GraphError> errors;
+	bool readsScene = false;           // true when any node reaching the output reads the opaque scene copy
 };
+
+/// True when any node in `graph` reads the opaque scene copy (used for editor hints on opaque Mesh graphs).
+bool GraphHasSceneReadNode(const NodeGraph& graph, const NodeLibrary& library);
 
 /// The HLSL of everything that reaches the output node of `domain`. Errors name the node they belong to.
 /// `textures`: the slots an earlier stage of the same graph already uses (its later stages share them)

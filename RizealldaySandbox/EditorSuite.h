@@ -332,6 +332,7 @@ struct EffectMaterialEntry {
 	bool masked = false;                 // mesh graphs: cut holes, so shadows and outlines run the graph too
 	MeshBlend blend = MeshBlend::Opaque; // mesh graphs: Alpha Blend / Additive draw in the see-through pass
 	bool castsShadow = true;             // mesh graphs: see-through ones may cast nothing
+	bool readsScene = false;             // mesh graphs: samples opaque scene color/depth copy (triggers copy when translucent & visible)
 	float offsetBounds = 0.0f;           // mesh graphs with a Vertex offset: how far it may move the mesh (culling)
 	float vatDuration = 0.0f;            // mesh graphs with a VAT Sample: seconds of one pass (0 = no VAT)
 	int screenPasses = 1;                // screen graphs: Screen Output "Passes"
@@ -625,6 +626,7 @@ public:
 		Object3d* object = nullptr;
 		bool sorted = false;  // Alpha Blend: back to front. Additive: any order.
 		float distance = 0.0f; // squared, from the camera
+		bool readsScene = false; // triggers opaque color + depth copy before translucent draws
 	};
 	std::vector<TranslucentDraw> translucent_; // see-through mesh graphs: filled by RenderScene3D, drawn last by DrawDecals
 	/// Once per RenderViewports, outside any render pass
@@ -1584,7 +1586,7 @@ private:
 	uint32_t gameDepthSrvIndex_ = DirectXCommon::kInvalidSrvIndex;
 	void InitializeGameSceneTarget(uint32_t width, uint32_t height);
 	bool NeedsReleaseSceneGbuffer() const;
-	D3D12_GPU_DESCRIPTOR_HANDLE BindViewTextures(uint32_t viewIndex, const RenderTexture& target);
+	D3D12_GPU_DESCRIPTOR_HANDLE BindViewTextures(uint32_t viewIndex, const RenderTexture& target, bool includeOpaqueCopy = false);
 	ViewTextures viewTextures_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE lastViewTables_[ViewTextures::kMaxViews]{};
 	SceneGbuffer::ViewMode sceneViewMode_ = SceneGbuffer::ViewMode::Lit; // Edit only, not saved

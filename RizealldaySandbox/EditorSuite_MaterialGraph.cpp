@@ -1173,6 +1173,14 @@ void EditorSuite::DrawGraphDetailsPane()
 		ImGui::TextUnformatted(Tr(def->type.c_str()));
 		ImGui::PushTextWrapPos(0.0f);
 		ImGui::TextDisabled("%s", Tr(def->tooltip.c_str()));
+		if (graphDomain.kind == GraphKind::Mesh) {
+			const auto outIt = std::find_if(m.graph.nodes.begin(), m.graph.nodes.end(), [](const GraphNode& n) { return n.type == "Mesh Output"; });
+			const MeshBlend blend = outIt != m.graph.nodes.end() ? MeshOutputBlend(*outIt) : MeshBlend::Opaque;
+			const bool warnSceneRead = !IsTranslucent(blend) && (def->readsScene || (node->type == "Mesh Output" && GraphHasSceneReadNode(m.graph, lib)));
+			if (warnSceneRead) {
+				ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.35f, 1.0f), "%s", Tr("Only works with Blend = Alpha Blend / Additive"));
+			}
+		}
 		const std::string nodeErrors = errorsOf(node->id);
 		if (!nodeErrors.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s", nodeErrors.c_str());
 		ImGui::PopTextWrapPos();

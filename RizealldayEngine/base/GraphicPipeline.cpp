@@ -109,6 +109,7 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCod
 		"{\n"
 		"    const float2 uv = input.texcoord;\n"
 		"    const float2 screenPosition = input.position.xy;\n"
+		"    const float2 screenUV = input.position.xy / max(screenSize, float2(1.0, 1.0));\n"
 		"    const float3 worldPosition = input.worldPosition;\n"
 		"    const float3 worldNormal = normalize(input.normal);\n"
 		"    const float3 viewDirection = normalize(gCamera.worldPosition - input.worldPosition);\n"

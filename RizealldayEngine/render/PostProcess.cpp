@@ -598,6 +598,7 @@ std::string PostProcess::ScreenGraphShaderSource(const std::string& code)
 		+ preamble +
 		"float4 main(PostVSOutput input) : SV_TARGET\n{\n"
 		"const float2 uv = input.uv;\n"
+		"const float2 screenUV = input.uv;\n"
 		"const float4 sceneColor = gScene.SampleLevel(gLinearSampler, uv, 0);\n"
 		"float3 screenColor = sceneColor.rgb;\n"
 		"float screenIntensity = 1.0;\n"
