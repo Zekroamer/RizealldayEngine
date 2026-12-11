@@ -474,6 +474,30 @@ NodeGraph MakeMeshTemplate(const std::string& name)
 		const uint32_t color = g.AddNode("Color", -150.0f, 0.0f, lib);
 		g.FindMutable(color)->values["Color"] = { 0.9f, 0.35f, 0.2f, 1.0f };
 		g.Connect(color, "RGB", out, "Base Color", lib, nullptr);
+	} else if (name == "Anime Skin") {
+		// Unlit cel-shaded skin: Key Light -> Dot(World Normal) -> shadow push -> Ramp -> x Key Light Color -> Base Color
+		g.FindMutable(out)->values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f }; // Unlit
+		const uint32_t keyLight = g.AddNode("Key Light", -700.0f, -120.0f, lib);
+		const uint32_t normal = g.AddNode("World Normal", -700.0f, 60.0f, lib);
+		const uint32_t ndotl = g.AddNode("Dot", -480.0f, -40.0f, lib);
+		const uint32_t shadowPush = g.AddNode("Lerp", -280.0f, -40.0f, lib);
+		g.FindMutable(shadowPush)->values["A"] = { -1.0f, -1.0f, -1.0f, -1.0f };
+		const uint32_t ramp = g.AddNode("Ramp", -60.0f, -40.0f, lib);
+		g.FindMutable(ramp)->values["Shadow Color"] = { 0.62f, 0.44f, 0.50f, 1.0f };
+		g.FindMutable(ramp)->values["Mid Color"] = { 0.92f, 0.78f, 0.72f, 1.0f };
+		g.FindMutable(ramp)->values["Lit Color"] = { 1.00f, 0.90f, 0.84f, 1.0f };
+		g.FindMutable(ramp)->values["Shadow To Mid"] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		g.FindMutable(ramp)->values["Mid To Lit"] = { 0.45f, 0.0f, 0.0f, 0.0f };
+		g.FindMutable(ramp)->values["Softness"] = { 0.05f, 0.0f, 0.0f, 0.0f };
+		const uint32_t tint = g.AddNode("Multiply", 110.0f, -40.0f, lib);
+		g.Connect(normal, "World Normal", ndotl, "A", lib, nullptr);
+		g.Connect(keyLight, "Direction", ndotl, "B", lib, nullptr);
+		g.Connect(ndotl, "Result", shadowPush, "B", lib, nullptr);
+		g.Connect(keyLight, "Shadow", shadowPush, "Alpha", lib, nullptr);
+		g.Connect(shadowPush, "Result", ramp, "NdotL", lib, nullptr);
+		g.Connect(ramp, "Color", tint, "A", lib, nullptr);
+		g.Connect(keyLight, "Color", tint, "B", lib, nullptr);
+		g.Connect(tint, "Result", out, "Base Color", lib, nullptr);
 	} else if (name == "Dissolve") {
 		// Noise decides where the surface goes first; the band just above the cut glows. Amount loops every second
 		// until something drives it (a Parameter, later); Masked cuts the holes in the shadow and outline too.

@@ -12228,6 +12228,102 @@ TEST_CASE(Render, StylizedEyeMatcapTopWhiteBottomBlack)
 	CHECK(bot2 < 100.0f);
 }
 
+TEST_CASE(Render, AnimeSkinTemplateRendersLitAndShadowSplit)
+{
+	namespace fs = std::filesystem;
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "AnimeSkinTemplateProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		float ambient;
+		DirectionalLightData dirLight;
+		~Cleanup() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
+			A::ProjectRoot(s) = root;
+			A::ForgetMeshMaterials(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot, savedAmbient, savedDirLight };
+	A::ProjectRoot(s) = projRoot;
+
+	const NodeGraph g = MakeMeshTemplate("Anime Skin");
+	const std::string assetRel = "Assets/Effects/anime_skin.vfxmesh.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetMeshMaterials(s);
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	s.PostSettings().environmentIntensity = 0.0f;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.name == "Ground Plane") obj.isActive = false;
+	}
+	uint32_t dirLightId = 0;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.hasLight && obj.lightType == GameObject::LightType::Directional) { dirLightId = obj.id; break; }
+	}
+	REQUIRE(dirLightId != 0);
+	{
+		GameObject* dl = s.FindGameObjectById(dirLightId, false);
+		dl->rotation = { 0.0f, -1.5707963f, 0.0f }; // light from +X
+		dl->rotationQuat = Quaternion::FromEuler(dl->rotation);
+		dl->lightColor = { 1.0f, 1.0f, 1.0f };
+		dl->lightIntensity = 1.0f;
+		dl->lightCastShadow = false;
+	}
+	if (A::Lights(s)) A::Lights(s)->SetAmbientIntensity(0.0f);
+
+	GameObject& sphere = s.CreateSphere("SkinSphere", { 0.0f, 0.0f, 0.0f });
+	sphere.scale = { 2.0f, 2.0f, 2.0f };
+	REQUIRE(s.AssignMeshGraph(sphere.id, assetRel));
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -4.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+	uint32_t rowPitch = 0;
+	RizeEngine::EndFrame();
+	RizeEngine::BeginFrame();
+	ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+	s.RenderViewports(cmdList);
+	const bool recorded = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+	RizeEngine::EndFrame();
+	A::Dx(s)->SignalAndWaitFence();
+	RizeEngine::BeginFrame();
+	REQUIRE(recorded);
+
+	const uint32_t w = A::GameViewRT(s).GetWidth();
+	const uint32_t h = A::GameViewRT(s).GetHeight();
+	const uint8_t* ptr = nullptr;
+	REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr)))));
+	auto lumaAt = [&](uint32_t x, uint32_t y) {
+		const size_t i = static_cast<size_t>(y) * rowPitch + static_cast<size_t>(x) * 4;
+		return (static_cast<float>(ptr[i]) + static_cast<float>(ptr[i + 1]) + static_cast<float>(ptr[i + 2])) / 3.0f;
+	};
+	const float rightLuma = lumaAt(w / 2 + w / 10, h / 2); // lit (+X) side
+	const float leftLuma = lumaAt(w / 2 - w / 10, h / 2);  // shadow (-X) side
+	readback->Unmap(0, nullptr);
+	CHECK(rightLuma > 215.0f);
+	CHECK(leftLuma > 100.0f); // never black
+	CHECK(rightLuma > leftLuma + 40.0f);
+}
+
 
 TEST_CASE(Vfx, TrailFollowsAndAgesAway)
 {

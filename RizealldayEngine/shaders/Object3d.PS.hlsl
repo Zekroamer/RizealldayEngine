@@ -1,5 +1,6 @@
 ﻿#include "Object3d.hlsli"
 #include "SceneGbuffer.hlsli"
+#include "Stylized.hlsli"
 
 struct Material
 {
@@ -408,23 +409,68 @@ float32_t3 PbrLight(float32_t3 N, float32_t3 V, float32_t3 L, float32_t3 radianc
     return (diffuseColor * (1.0f - F) + D * visibility * F * kPi) * NdotL * radiance;
 }
 
-// Shifted Kajiya-Kay hair lobe (Ticket 08): matches StylizedMath::KajiyaKayLobe.
-// Peaks at the half-angle condition T.(L + V) == 0; returns 0 (never NaN) on degenerate tangents.
-float32_t StylizedKajiyaKayLobe(float32_t3 strandT, float32_t3 N, float32_t3 L, float32_t3 V, float32_t shift, float32_t exponent)
+// Key light query shared by Stylized Material and Mesh Material Graph's Key Light / Face SDF / Kajiya-Kay nodes.
+// Uses the object's Stylized Material key light when lightingType == 7, otherwise the scene's directional sun.
+void MeshKeyLight(float32_t3 worldPos, float32_t3 worldNormal, out float32_t3 outDir, out float32_t3 outColor, out float32_t outShadow)
 {
-    const float32_t3 shifted = strandT + N * shift;
-    const float32_t lenSq = dot(shifted, shifted);
-    if (lenSq <= 1e-8f)
+    if (gMaterial.lightingType == 7)
     {
-        return 0.0f;
+        outDir = normalize(gMaterial.stylizedKeyDirAndFlags.xyz + float32_t3(0.0f, 1e-6f, 0.0f));
+        outColor = gMaterial.stylizedKeyColorAndPart.xyz;
     }
-    const float32_t3 T = shifted * rsqrt(lenSq);
-    const float32_t tDotL = clamp(dot(T, L), -1.0f, 1.0f);
-    const float32_t tDotV = clamp(dot(T, V), -1.0f, 1.0f);
-    const float32_t sinTL = sqrt(saturate(1.0f - tDotL * tDotL));
-    const float32_t sinTV = sqrt(saturate(1.0f - tDotV * tDotV));
-    const float32_t base = saturate(sinTL * sinTV - tDotL * tDotV);
-    return pow(base, max(exponent, 1.0f));
+    else if (dirLight.active != 0)
+    {
+        outDir = normalize(-dirLight.direction + float32_t3(0.0f, 1e-6f, 0.0f));
+        outColor = dirLight.color.rgb * dirLight.intensity;
+    }
+    else
+    {
+        outDir = normalize(float32_t3(0.5f, 1.0f, 0.5f));
+        outColor = float32_t3(1.0f, 1.0f, 1.0f);
+    }
+
+    outShadow = 1.0f;
+#ifndef RIZE_MESH_GRAPH_SHADOW
+    if (dirLight.active != 0 && gMaterial.receiveShadows != 0)
+    {
+        const float32_t viewDepth = dot(float32_t4(worldPos, 1.0f), viewDepthRow);
+        const float32_t shadow = CalculateShadow(worldPos, worldNormal, normalize(dirLight.direction), viewDepth);
+        outShadow = 1.0f - (1.0f - shadow) * shadowStrength;
+    }
+#endif
+}
+
+// Per-draw world head basis for Mesh Material Graph's Face SDF node: prefers Stylized Material's basis when present,
+// otherwise derives orthonormal right (+X) and forward (+Z) from the object's world matrix.
+void MeshFaceHeadBasis(float32_t4x4 objectWorld, out float32_t3 outRight, out float32_t3 outForward)
+{
+    if (gMaterial.lightingType == 7
+        && dot(gMaterial.stylizedHeadRight.xyz, gMaterial.stylizedHeadRight.xyz) > 1e-6f
+        && dot(gMaterial.stylizedHeadForward.xyz, gMaterial.stylizedHeadForward.xyz) > 1e-6f)
+    {
+        outRight = gMaterial.stylizedHeadRight.xyz;
+        outForward = gMaterial.stylizedHeadForward.xyz;
+        return;
+    }
+    const float32_t3 wf = objectWorld[2].xyz;
+    const float32_t3 wr = objectWorld[0].xyz;
+    const float32_t fLenSq = dot(wf, wf);
+    if (fLenSq <= 1e-8f)
+    {
+        outRight = float32_t3(0.0f, 0.0f, 0.0f);
+        outForward = float32_t3(0.0f, 0.0f, 0.0f);
+        return;
+    }
+    outForward = wf * rsqrt(fLenSq);
+    const float32_t3 rOrtho = wr - outForward * dot(wr, outForward);
+    const float32_t rLenSq = dot(rOrtho, rOrtho);
+    if (rLenSq <= 1e-8f)
+    {
+        outRight = float32_t3(0.0f, 0.0f, 0.0f);
+        outForward = float32_t3(0.0f, 0.0f, 0.0f);
+        return;
+    }
+    outRight = rOrtho * rsqrt(rLenSq);
 }
 
 // Karis' fit of the environment BRDF, so no lookup texture is needed
@@ -588,28 +634,14 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
         // Ticket 07: Face SDF shadow (replaces N.L with art-directed SDF threshold when part == Face and SDF texture is set)
         if (stylizedPart == 1 && gMaterial.stylizedRampFlags.z > 0.5f)
         {
-            const float32_t3 hrRaw = gMaterial.stylizedHeadRight.xyz;
-            const float32_t3 hfRaw = gMaterial.stylizedHeadForward.xyz;
-            if (dot(hrRaw, hrRaw) > 1e-6f && dot(hfRaw, hfRaw) > 1e-6f)
+            bool mirrorU = false;
+            float32_t threshold = 0.5f;
+            if (StylizedFaceSdfEvaluate(keyL, gMaterial.stylizedHeadRight.xyz, gMaterial.stylizedHeadForward.xyz, isFrontFace, gMaterial.stylizedHeadRight.w, mirrorU, threshold))
             {
-                const float32_t3 hr = isFrontFace ? hrRaw : -hrRaw;
-                const float32_t3 hf = isFrontFace ? hfRaw : -hfRaw;
-                const float32_t3 headUpRaw = cross(hf, hr);
-                if (dot(headUpRaw, headUpRaw) > 1e-6f)
-                {
-                    const float32_t3 headUp = normalize(headUpRaw);
-                    const float32_t3 lHorizRaw = keyL - headUp * dot(keyL, headUp);
-                    const float32_t lHorizLenSq = dot(lHorizRaw, lHorizRaw);
-                    const float32_t3 lHoriz = lHorizLenSq > 1e-8f ? lHorizRaw * rsqrt(lHorizLenSq) : float32_t3(0.0f, 0.0f, 0.0f);
-                    const float32_t side = dot(lHoriz, hr);
-                    const float32_t front = dot(lHoriz, hf);
-                    const float32_t2 sdfUv = float32_t2(side < 0.0f ? (1.0f - uv.x) : uv.x, uv.y);
-                    const float32_t sdfSample = gStylizedPartTex.SampleLevel(gClampSampler, sdfUv, 0.0f).r;
-                    const float32_t threshold = saturate(0.5f + gMaterial.stylizedHeadRight.w - front * 0.5f);
-                    const float32_t sdfSoft = max(gMaterial.stylizedHeadForward.w, 1e-4f);
-                    const float32_t lit = smoothstep(threshold - sdfSoft, threshold + sdfSoft, sdfSample);
-                    ndotl = lit * 2.0f - 1.0f;
-                }
+                const float32_t2 sdfUv = float32_t2(mirrorU ? (1.0f - uv.x) : uv.x, uv.y);
+                const float32_t sdfSample = gStylizedPartTex.SampleLevel(gClampSampler, sdfUv, 0.0f).r;
+                const float32_t lit = StylizedFaceSdfLit(sdfSample, threshold, gMaterial.stylizedHeadForward.w);
+                ndotl = lit * 2.0f - 1.0f;
             }
         }
 
@@ -642,9 +674,7 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
         }
         else
         {
-            const float32_t tMid = smoothstep(shadowToMid - soft, shadowToMid + soft, ndotl);
-            const float32_t tLit = smoothstep(midToLit - soft, midToLit + soft, ndotl);
-            rampColor = lerp(lerp(gMaterial.stylizedShadowTint.rgb, gMaterial.stylizedMidTint.rgb, tMid), gMaterial.stylizedLitTint.rgb, tLit);
+            rampColor = StylizedRamp3Tone(ndotl, gMaterial.stylizedShadowTint.rgb, gMaterial.stylizedMidTint.rgb, gMaterial.stylizedLitTint.rgb, shadowToMid, midToLit, soft);
         }
 
         // Warm terminator band around shadowToMid (added, never multiplied; omitted on Eyes)
@@ -702,10 +732,7 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
         // Ticket 09: Eye MatCap (sampled from view-space normal; top of image = +viewY)
         if (stylizedPart == 3 && gMaterial.stylizedRampFlags.z > 0.5f)
         {
-            const float32_t3 viewNRaw = mul(N, (float32_t3x3)gCamera.view);
-            const float32_t viewNLenSq = dot(viewNRaw, viewNRaw);
-            const float32_t3 viewN = viewNLenSq > 1e-6f ? viewNRaw * rsqrt(viewNLenSq) : float32_t3(0.0f, 0.0f, -1.0f);
-            const float32_t2 matcapUv = float32_t2(viewN.x * 0.5f + 0.5f, 0.5f - viewN.y * 0.5f);
+            const float32_t2 matcapUv = StylizedMatCapUv(N, gCamera.view);
             const float32_t3 matcapRgb = gStylizedPartTex.SampleLevel(gClampSampler, matcapUv, 0.0f).rgb;
             const float32_t matcapStrength = max(gMaterial.stylizedPartParamsA.x, 0.0f);
             if (gMaterial.stylizedPartColor.w >= 0.5f)

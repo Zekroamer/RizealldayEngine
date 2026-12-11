@@ -1225,6 +1225,108 @@ namespace {
 			};
 			lib.Register(def);
 		}
+
+		// ---- Stylized shading nodes (Mesh pixel stage, Ticket 10) ----
+		{
+			NodeDef def;
+			def.type = "Key Light";
+			def.category = "Stylized";
+			def.tooltip = "Direction (toward light), colour and cast shadow factor (1 = lit) of the object's Stylized Material key light or the scene sun.";
+			def.domains = kDomainMesh;
+			def.outputs = { Out("Direction", PinType::Float3), Out("Color", PinType::Float3), Out("Shadow", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				return std::format("float3 {}, {}; float {};\nMeshKeyLight(worldPosition, worldNormal, {}, {}, {});",
+					c.Out(0), c.Out(1), c.Out(2), c.Out(0), c.Out(1), c.Out(2));
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Ramp";
+			def.category = "Stylized";
+			def.tooltip = "Analytic 3-tone anime cel colour ramp from NdotL across Shadow, Mid and Lit colours.";
+			def.domains = kDomainMesh;
+			def.inputs = {
+				In("NdotL", PinType::Float, F(0.5f), "Light dot product (-1..1), e.g. Dot(World Normal, Key Light Direction)."),
+				In("Shadow Color", PinType::Float3, { 0.45f, 0.40f, 0.55f, 1.0f }, "Ramp colour on the shadow side."),
+				In("Mid Color", PinType::Float3, { 0.85f, 0.82f, 0.86f, 1.0f }, "Ramp colour in the middle cel band."),
+				In("Lit Color", PinType::Float3, { 1.0f, 1.0f, 1.0f, 1.0f }, "Ramp colour on the fully lit side."),
+				In("Shadow To Mid", PinType::Float, F(0.0f), "NdotL threshold between Shadow Color and Mid Color."),
+				In("Mid To Lit", PinType::Float, F(0.45f), "NdotL threshold between Mid Color and Lit Color."),
+				In("Softness", PinType::Float, F(0.05f), "Smoothing width across ramp band boundaries.")
+			};
+			def.outputs = { Out("Color", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) {
+				return c.Declare(0) + std::format("StylizedRamp3Tone({}, {}, {}, {}, {}, {}, {});",
+					c.in[0], c.in[1], c.in[2], c.in[3], c.in[4], c.in[5], c.in[6]);
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Face SDF";
+			def.category = "Stylized";
+			def.tooltip = "Evaluates a painted face shadow SDF value against the per-draw head basis and key light, outputting Lit (0..1) and Mirrored UV.";
+			def.domains = kDomainMesh;
+			def.params = {
+				{ "Bias", ParamKind::Float, F(0.0f), -0.5f, 0.5f, {}, "Shifts the SDF shadow threshold lighter or darker." },
+				{ "Softness", ParamKind::Float, F(0.05f), 0.001f, 0.5f, {}, "Edge softness of the face SDF shadow transition." }
+			};
+			def.inputs = {
+				In("SDF", PinType::Float, F(0.5f), "SDF value (0..1) sampled from a Texture Sample."),
+				Auto("UV", PinType::Float2, "uv", "Mesh UV")
+			};
+			def.outputs = { Out("Lit", PinType::Float), Out("Mirrored UV", PinType::Float2) };
+			def.emit = [](const NodeEmitContext& c) {
+				const std::string p = c.Out(0) + "_";
+				const float bias = c.Value("Bias").x;
+				const float soft = (std::max)(c.Value("Softness").x, 1e-4f);
+				return std::format(
+					"float3 {0}kd, {0}kc; float {0}ks;\nMeshKeyLight(worldPosition, worldNormal, {0}kd, {0}kc, {0}ks);\n"
+					"float3 {0}hr, {0}hf;\nMeshFaceHeadBasis(gMeshObject.World, {0}hr, {0}hf);\n"
+					"bool {0}mir = false; float {0}thr = 0.5;\n"
+					"const bool {0}ok = StylizedFaceSdfEvaluate({0}kd, {0}hr, {0}hf, true, {1}, {0}mir, {0}thr);\n",
+					p, HlslLiteral(F(bias), PinType::Float)) +
+					c.Declare(0) + std::format("{0}ok ? StylizedFaceSdfLit({1}, {0}thr, {2}) : saturate(dot(worldNormal, {0}kd) * 0.5 + 0.5);\n",
+						p, c.in[0], HlslLiteral(F(soft), PinType::Float)) +
+					c.Declare(1) + std::format("{0}mir ? float2(1.0 - ({1}).x, ({1}).y) : ({1});", p, c.in[1]);
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Kajiya-Kay";
+			def.category = "Stylized";
+			def.tooltip = "Anime hair angel-ring highlight lobe along the strand direction (Kajiya-Kay).";
+			def.domains = kDomainMesh;
+			def.inputs = {
+				Auto("Tangent", PinType::Float3, "worldTangent", "Tangent"),
+				Auto("Normal", PinType::Float3, "worldNormal", "World Normal"),
+				In("Shift", PinType::Float, F(0.0f), "Shifts the hair highlight lobe along the normal."),
+				In("Exponent", PinType::Float, F(64.0f), "Sharpness of the Kajiya-Kay hair highlight band.")
+			};
+			def.outputs = { Out("Highlight", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				const std::string p = c.Out(0) + "_";
+				return std::format("float3 {0}kd, {0}kc; float {0}ks;\nMeshKeyLight(worldPosition, worldNormal, {0}kd, {0}kc, {0}ks);\n", p) +
+					c.Declare(0) + std::format("StylizedKajiyaKayLobe({}, normalize({}), {}kd, viewDirection, {}, {});",
+						c.in[0], c.in[1], p, c.in[2], c.in[3]);
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "MatCap UV";
+			def.category = "Stylized";
+			def.tooltip = "Maps a world-space normal into spherical MatCap texture coordinates in camera view space.";
+			def.domains = kDomainMesh;
+			def.inputs = { Auto("Normal", PinType::Float3, "worldNormal", "World Normal") };
+			def.outputs = { Out("UV", PinType::Float2) };
+			def.emit = [](const NodeEmitContext& c) {
+				return c.Declare(0) + "StylizedMatCapUv(normalize(" + c.in[0] + "), gCamera.view);";
+			};
+			lib.Register(def);
+		}
 		{
 			NodeDef def;
 			def.type = "Fresnel";

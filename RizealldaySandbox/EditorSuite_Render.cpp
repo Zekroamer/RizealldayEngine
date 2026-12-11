@@ -474,7 +474,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 				MeshGraphConstants constants = MeshMaterialConstants(obj.id, *meshMaterial, *entry);
 				if (entry->vatDuration > 0.0f && model && (model->HasBones() || !model->HasUV2())) constants.vat.z = 0.0f; // a VAT does not move this mesh
 				obj3d->SetGraphConstants(constants);
-				meshGraphInstanced = entry->body.find("objectPosition") == std::string::npos;
+				meshGraphInstanced = entry->body.find("objectPosition") == std::string::npos && entry->body.find("gMeshObject") == std::string::npos;
 				meshBlend = entry->blend;
 				meshGraphReadsScene = entry->readsScene;
 				meshGraphBounds = entry->offsetBounds;
