@@ -436,6 +436,7 @@ bool EditorSuite::IsSoundOccluded(const Vector3& ears, const Vector3& source, ui
 void EditorSuite::ResetScriptRuntimeState()
 {
 	// VAT playback starts again (playOnAwake, start offset) with the next session
+	ReleaseCapturedScreen();
 	for (GameObject& obj : gameObjects_) {
 		if (auto* m = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent)) m->vatStarted = false;
 	}
@@ -631,6 +632,16 @@ void EditorSuite::SetupEngineAPIExtensions()
 	engineApi_.setScreenEffectIntensity = [](void* ctx, int slot, float intensity) -> bool {
 		auto* self = static_cast<EditorSuite*>(ctx);
 		return self && slot >= 0 && slot < kImpactEffectSlot && self->SetScreenEffectSlotIntensity(slot, intensity);
+	};
+	engineApi_.captureScreen = [](void* ctx) {
+		if (auto* self = static_cast<EditorSuite*>(ctx)) self->CaptureScreen();
+	};
+	engineApi_.releaseCapturedScreen = [](void* ctx) {
+		if (auto* self = static_cast<EditorSuite*>(ctx)) self->ReleaseCapturedScreen();
+	};
+	engineApi_.isScreenCaptured = [](void* ctx) -> bool {
+		const auto* self = static_cast<const EditorSuite*>(ctx);
+		return self && self->IsScreenCaptured();
 	};
 
 	// ---- Audio ----
@@ -1267,6 +1278,8 @@ namespace {
 		PostProcess::ScreenEffectOptions options;
 		options.passes = entry.screenPasses;
 		options.afterToneMapping = entry.screenAfterToneMapping;
+		options.readsNormals = entry.readsNormals;
+		options.readsHistory = entry.readsHistory;
 		TextureManager* textures = TextureManager::GetInstance();
 		for (size_t i = 0; i < entry.textureHandles.size() && i < PostProcess::kScreenEffectTextures; ++i) {
 			options.textures[i] = textures->GetGPUHandle(entry.textureHandles[i] != 0 ? entry.textureHandles[i] : textures->GetDefaultWhiteTexture());

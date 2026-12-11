@@ -4,7 +4,10 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include "math/Matrix4x4.h"
+#include "math/Vector2.h"
 #include "math/Vector3.h"
+#include "math/Vector4.h"
 #include "render/SceneGbuffer.h"
 
 class DirectXCommon;
@@ -57,6 +60,8 @@ public:
 	struct ScreenEffectOptions {
 		int passes = 1;                // runs this often; each pass reads the last one's picture as gScene
 		bool afterToneMapping = false; // false: on the HDR scene before bloom; true: on the finished picture
+		bool readsNormals = false;     // true when the screen graph reads Scene Normal / Material Flags (enables G-buffer in Release)
+		bool readsHistory = false;     // true when the screen graph reads Previous Frame (enables pre-UI frame copy)
 		D3D12_GPU_DESCRIPTOR_HANDLE textures[kScreenEffectTextures] = {}; // t4..t7 (ptr 0 = none)
 	};
 
@@ -64,10 +69,29 @@ public:
 	void SetCamera(float tanHalfFovX, float tanHalfFovY, float nearZ, float farZ, bool perspective);
 	/// Height of the camera, and the height component of its right, up and forward axes (height fog)
 	void SetCameraHeight(float worldY, float rightY, float upY, float forwardY);
+	/// Per-view camera & sun data for Screen graphs (World Position, Camera Position/Forward, Sun Direction/Screen/Visible)
+	void SetViewInfo(const Vector3& cameraPos, const Vector3& cameraForward, const Matrix4x4& invViewProj,
+		const Vector3& sunDirection, const Vector2& sunScreenUv, float sunVisible);
 	/// Contiguous 8-SRV view textures table (t0..t7, space1) bound on every fullscreen pass
 	void SetViewTextures(D3D12_GPU_DESCRIPTOR_HANDLE table) { viewTextures_ = table; }
 	/// Debug view mode for the final composite (Lit = normal rendering; non-Lit shows the chosen buffer directly)
 	void SetDebugViewMode(SceneGbuffer::ViewMode mode) { debugViewMode_ = mode; }
+
+	/// Previous-frame & CaptureScreen history (copied before UI so UI never smears into feedback/transitions).
+	void SetHistoryEnabled(bool enabled) { recordHistory_ = enabled; }
+	void RequestCapture() { captureRequested_ = true; }
+	void ReleaseCapture() { captureRequested_ = false; hasCapturedScreen_ = false; }
+	bool IsCaptured() const { return hasCapturedScreen_ || captureRequested_; }
+	/// Active history texture for ViewTextures slot 5: held CaptureScreen() wins over rolling Previous Frame.
+	ID3D12Resource* GetHistoryResource() const;
+	bool AnyEffectReadsNormals() const {
+		for (const ScreenEffect& e : effects_) if (e.pso && e.options.readsNormals) return true;
+		return false;
+	}
+	bool AnyEffectReadsHistory() const {
+		for (const ScreenEffect& e : effects_) if (e.pso && e.options.readsHistory) return true;
+		return false;
+	}
 
 	~PostProcess();
 	/// `rtvBase`: first of the kRtvCount render target descriptors this instance owns
@@ -139,6 +163,11 @@ private:
 		uint32_t effectPassCount;
 		float effectPad[2];
 		float params[kScreenEffectParams];
+		Vector4 cameraPos;     // xyz = camera world pos, w = 1 if ortho else 0
+		Vector4 cameraForward; // xyz = unit world forward, w = nearClip
+		Vector4 sunDirection;  // xyz = unit dir toward sun, w = farClip
+		Vector4 sunScreen;     // xy = sun screen UV, z = sunVisible (0..1), w = 0
+		Matrix4x4 invViewProj;
 	};
 	struct ScreenEffect {
 		ID3D12PipelineState* pso = nullptr;
@@ -150,7 +179,8 @@ private:
 	void ReleaseUnusedGraphPsos(const std::wstring& keep);
 	/// Runs the effects of one stage over `source`; returns the result
 	D3D12_GPU_DESCRIPTOR_HANDLE RunEffects(ID3D12GraphicsCommandList* cmdList, const Constants& constants, D3D12_GPU_DESCRIPTOR_HANDLE source,
-		D3D12_GPU_DESCRIPTOR_HANDLE depth, bool afterToneMapping);
+		D3D12_GPU_DESCRIPTOR_HANDLE depth, bool afterToneMapping, Target** outTarget = nullptr);
+	void CopyToHistoryTexture(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* src, Microsoft::WRL::ComPtr<ID3D12Resource>& dst);
 	/// An effect target that is neither `a` nor `b` (three targets: a pass may read the last one and the effect's input)
 	Target& FreeEffectTarget(D3D12_GPU_DESCRIPTOR_HANDLE a, D3D12_GPU_DESCRIPTOR_HANDLE b);
 
@@ -181,9 +211,22 @@ private:
 	float cameraInfo_[4] = { 1.0f, 1.0f, 0.1f, 1000.0f };
 	bool cameraPerspective_ = true;
 	float cameraHeight_[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
+	Vector3 cameraPos_{ 0.0f, 0.0f, -10.0f };
+	Vector3 cameraForward_{ 0.0f, 0.0f, 1.0f };
+	Matrix4x4 invViewProj_{};
+	Vector3 sunDirection_{ 0.0f, 1.0f, 0.0f };
+	Vector2 sunScreenUv_{ 0.5f, 0.5f };
+	float sunVisible_ = 0.0f;
 	D3D12_GPU_DESCRIPTOR_HANDLE occlusion_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE viewTextures_{};
 	SceneGbuffer::ViewMode debugViewMode_ = SceneGbuffer::ViewMode::Lit;
+
+	Microsoft::WRL::ComPtr<ID3D12Resource> historyTex_;
+	Microsoft::WRL::ComPtr<ID3D12Resource> capturedTex_;
+	bool recordHistory_ = false;
+	bool hasHistory_ = false;
+	bool captureRequested_ = false;
+	bool hasCapturedScreen_ = false;
 
 	// Result of the last Prepare, consumed by Composite
 	Constants composite_{};

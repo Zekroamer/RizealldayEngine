@@ -146,6 +146,8 @@ void EditorSuite::UpdateTimelines(float deltaTime)
 		// From the very start, events at 0 count too
 		for (const TimelineEvent* event : timeline->EventsBetween(before <= 0.0f ? -1.0f : before, after)) {
 			++timelineEventsFired_;
+			if (event->name == "CaptureScreen") CaptureScreen();
+			else if (event->name == "ReleaseCapturedScreen") ReleaseCapturedScreen();
 			DispatchScriptAnimationEvent(ownerId, event->name.c_str());
 		}
 	}

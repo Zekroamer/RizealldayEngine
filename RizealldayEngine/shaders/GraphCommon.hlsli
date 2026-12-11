@@ -1,4 +1,4 @@
-// Helper functions used by the code that effect node graphs generate (RizealldaySandbox/GraphNodes.cpp)
+﻿// Helper functions used by the code that effect node graphs generate (RizealldaySandbox/GraphNodes.cpp)
 
 float GraphHash21(float2 p)
 {
@@ -147,4 +147,53 @@ float GraphDither4(float2 pixel)
     const uint2 p = uint2(pixel) % 4u;
     const uint bayer[16] = { 0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u };
     return (float(bayer[p.y * 4u + p.x]) + 0.5) / 16.0;
+}
+
+// High-frequency blue-noise-like screen-space hash (Interleaved Gradient Noise, 0..1)
+float GraphInterleavedGradientNoise(float2 pixel)
+{
+    const float3 magic = float3(0.06711056f, 0.00583715f, 52.9829189f);
+    return frac(magic.z * frac(dot(floor(pixel), magic.xy)));
+}
+
+// Manga / print halftone dots: `gridPos` is already in cell coordinates (1 unit = 1 dot cell), `angle` in radians.
+// Returns 0 inside a dot (darker as `value` drops) and 1 on paper.
+float GraphHalftone(float2 gridPos, float angle, float value)
+{
+    const float s = sin(angle);
+    const float c = cos(angle);
+    const float2 rot = float2(gridPos.x * c - gridPos.y * s, gridPos.x * s + gridPos.y * c);
+    const float2 cell = frac(rot) - 0.5f;
+    const float dist = length(cell);
+    const float radius = sqrt(saturate(1.0f - saturate(value))) * 0.65f;
+    const float aa = max(fwidth(dist), 0.02f);
+    return smoothstep(radius - aa, radius + aa, dist);
+}
+
+// Sketch cross-hatching: 1..4 rotated stroke layers appear as `value` gets darker. Returns 0 on ink, 1 on paper.
+float GraphHatching(float2 uv, float value, float density, float angle, float layers)
+{
+    const float v = saturate(value);
+    const float dens = max(density, 1.0f);
+    const int layerCount = clamp((int)round(layers), 1, 4);
+    float mask = 1.0f;
+    const float offsets[4] = { 0.0f, 1.5707963f, 0.7853982f, -0.7853982f };
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        if (i < layerCount)
+        {
+            const float threshold = 1.0f - (float(i) + 0.5f) / float(layerCount + 1);
+            if (v < threshold)
+            {
+                const float a = angle + offsets[i];
+                const float coord = (uv.x * cos(a) - uv.y * sin(a)) * dens;
+                const float stripe = abs(frac(coord) - 0.5f) * 2.0f;
+                const float lineWidth = saturate((threshold - v) * 2.0f) * 0.45f + 0.08f;
+                const float aa = max(fwidth(coord) * 1.5f, 0.03f);
+                const float stroke = smoothstep(lineWidth - aa, lineWidth + aa, stripe);
+                mask = min(mask, stroke);
+            }
+        }
+    }
+    return mask;
 }

@@ -26,6 +26,11 @@ cbuffer PostConstants : register(b0)
     uint gEffectPassCount;
     float2 gEffectPad;
     float4 gParams[8]; // SetScreenEffect parameters (scripts set the first 4)
+    float4 gCameraPos;     // xyz = camera world position, w = 1 if orthographic else 0
+    float4 gCameraForward; // xyz = camera world forward (unit), w = nearClip
+    float4 gSunDirection;  // xyz = unit direction toward sun (-dirLight.direction), w = farClip
+    float4 gSunScreen;     // xy = sun screen UV (0..1), z = sunVisible (0..1), w = unused
+    float4x4 gInvViewProj; // inverse view-projection for world position reconstruction
 };
 
 Texture2D<float4> gScene : register(t0); // HDR scene (effects) / source of this pass

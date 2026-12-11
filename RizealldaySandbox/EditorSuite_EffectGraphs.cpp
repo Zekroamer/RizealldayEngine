@@ -309,6 +309,7 @@ const EffectMaterialEntry* EditorSuite::GetScreenGraph(const std::string& assetP
 		return &entry;
 	}
 	entry.parameters = graph.parameters; // parameter i = gParams[i]
+	ResolveGraphTextures(graph);
 	const GeneratedGraphCode code = GenerateGraphCode(graph, NodeLibrary::Effects(), kDomainScreen);
 	entry.errors = code.errors;
 	if (code.ok && entry.errors.empty()) {
@@ -325,6 +326,8 @@ const EffectMaterialEntry* EditorSuite::GetScreenGraph(const std::string& assetP
 			};
 			entry.screenPasses = std::clamp(static_cast<int>(std::lround(value("Passes", 1.0f))), 1, PostProcess::kMaxEffectRepeats);
 			entry.screenAfterToneMapping = value("Stage", 0.0f) >= 0.5f;
+			entry.readsNormals = code.readsNormals;
+			entry.readsHistory = code.readsHistory;
 			entry.textureHandles = LoadGraphTextures(code.textures, "Screen Effect", assetPath);
 			// Passes, stage and textures are not in the shader text: they still make a new version (slots apply it again)
 			std::string version = source + std::format("\n// passes {} stage {}", entry.screenPasses, entry.screenAfterToneMapping ? 1 : 0);

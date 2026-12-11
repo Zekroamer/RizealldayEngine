@@ -155,6 +155,8 @@ struct NodeEmitContext {
 	uint32_t domain = kDomainMaterial; // the stage being generated
 	const NodeGraph* graph = nullptr;
 	std::string* problem = nullptr;    // a node that cannot be generated says why here (reported on the node)
+	bool* readsNormals = nullptr;      // set true by Screen nodes that sample gViewNormals (Scene Normal, Material Flags, Normal Sobel)
+	bool* readsHistory = nullptr;      // set true by Screen nodes that sample gViewHistoryColor (Previous Frame)
 
 	Vector4 Value(const std::string& name) const;
 	std::string Text(const std::string& name) const;
@@ -219,6 +221,8 @@ struct GeneratedGraphCode {
 	std::vector<std::string> textures; // texture slot i = textures[i]
 	std::vector<GraphError> errors;
 	bool readsScene = false;           // true when any node reaching the output reads the opaque scene copy
+	bool readsNormals = false;         // true when any Screen node reaching the output reads the scene normal target
+	bool readsHistory = false;         // true when any Screen node reaching the output reads Previous Frame
 };
 
 /// True when any node in `graph` reads the opaque scene copy (used for editor hints on opaque Mesh graphs).

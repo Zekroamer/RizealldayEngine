@@ -708,6 +708,84 @@ namespace {
 			};
 			lib.Register(def);
 		}
+		{
+			NodeDef def = node("Scene Normal", "Screen", "View-space surface normal at UV decoded from the normal target (+Z faces the camera), plus Has Surface (0 on sky).");
+			def.inputs = { uvIn() };
+			def.outputs = { Out("Normal", PinType::Float3), Out("Has Surface", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				if (c.readsNormals) *c.readsNormals = true;
+				return c.Declare(0) + "ScreenSceneNormal(" + c.in[0] + ");\n" + c.Declare(1) + "ScreenHasSurface(" + c.in[0] + ");";
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Material Flags", "Screen", "Material flag bits at UV from the normal target: Stylized (toon), Skin (SSS), No Outline, and Receives SSR.");
+			def.inputs = { uvIn() };
+			def.outputs = { Out("Flags", PinType::Float), Out("Stylized", PinType::Float), Out("Skin", PinType::Float), Out("No Outline", PinType::Float), Out("Receives SSR", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				if (c.readsNormals) *c.readsNormals = true;
+				const std::string f = c.Out(0) + "_raw";
+				return "const uint " + f + " = ScreenMaterialFlagsRaw(" + c.in[0] + ");\n"
+					+ c.Declare(0) + "(float)" + f + ";\n"
+					+ c.Declare(1) + "((" + f + " & 1u) != 0u ? 1.0 : 0.0);\n"
+					+ c.Declare(2) + "((" + f + " & 2u) != 0u ? 1.0 : 0.0);\n"
+					+ c.Declare(3) + "((" + f + " & 4u) != 0u ? 1.0 : 0.0);\n"
+					+ c.Declare(4) + "((" + f + " & 8u) != 0u ? 1.0 : 0.0);";
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Linear Depth", "Screen", "Linear distance from the camera to the surface at UV, in world units.");
+			def.inputs = { uvIn() };
+			def.outputs = { Out("Depth", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenLinearDepth(" + c.in[0] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Camera Position", "Screen", "The active camera's position in world space.");
+			def.domains = kDomainScreen | kDomainMesh | kDomainMeshVertex;
+			def.outputs = { Out("Position", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) {
+				if (c.domain == kDomainScreen) return c.Declare(0) + "gCameraPos.xyz;";
+				if (c.domain == kDomainMeshVertex) return c.Declare(0) + "gMeshCamera.worldPosition;";
+				return c.Declare(0) + "gCamera.worldPosition;";
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Camera Forward", "Screen", "Unit world-space direction the active camera is looking along.");
+			def.outputs = { Out("Forward", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "gCameraForward.xyz;"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Sun Direction", "Screen", "Unit world-space direction pointing toward the scene's directional light.");
+			def.outputs = { Out("Direction", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "gSunDirection.xyz;"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Sun Screen Position", "Screen", "Screen UV (0..1) where the directional sun projects on screen.");
+			def.outputs = { Out("UV", PinType::Float2) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "gSunScreen.xy;"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Sun Visible", "Screen", "1 while the directional sun projects inside the screen in front of the camera, 0 behind or off screen.");
+			def.outputs = { Out("Visible", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "gSunScreen.z;"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Previous Frame", "Screen", "Final pre-UI colour of the previous frame (or the frame held by CaptureScreen() for transitions).");
+			def.inputs = { uvIn() };
+			def.outputs = { Out("RGB", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) {
+				if (c.readsHistory) *c.readsHistory = true;
+				return c.Declare(0) + "ScreenPreviousFrame(" + c.in[0] + ");";
+			};
+			lib.Register(def);
+		}
 		// ---- Ready-made effects ----
 		{
 			NodeDef def = node("Chromatic Aberration", "Screen Effects", "Pulls red and blue apart towards the edges: hits, glitches, a cheap lens.");
@@ -757,6 +835,122 @@ namespace {
 			def.inputs = { uvIn(), In("Thickness", PinType::Float, F(1.0f), "In pixels."), In("Threshold", PinType::Float, F(0.002f), "Smaller = more lines.") };
 			def.outputs = { Out("Edge", PinType::Float) };
 			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenDepthEdge(" + c.in[0] + ", " + c.in[1] + ", " + c.in[2] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Sobel Edge", "Screen Effects", "Continuous edge strength (0..1) computed with a Sobel filter over Depth, Normal, or Color.");
+			def.inputs = { uvIn(), In("Thickness", PinType::Float, F(1.0f), "In pixels.") };
+			def.outputs = { Out("Edge", PinType::Float) };
+			def.params = { { "Source", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Depth", "Normal", "Color" },
+				"Which buffer the Sobel gradient reads: Depth, Normal (view-space), or Color luminance." } };
+			def.emit = [](const NodeEmitContext& c) {
+				const int src = static_cast<int>(c.Value("Source").x + 0.5f);
+				if (src == 1) {
+					if (c.readsNormals) *c.readsNormals = true;
+					return c.Declare(0) + "ScreenSobelNormal(" + c.in[0] + ", " + c.in[1] + ");";
+				}
+				if (src == 2) return c.Declare(0) + "ScreenSobelColor(" + c.in[0] + ", " + c.in[1] + ");";
+				return c.Declare(0) + "ScreenSobelDepth(" + c.in[0] + ", " + c.in[1] + ");";
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Kuwahara", "Screen Effects", "4-sector Kuwahara filter that smooths flat regions while keeping sharp edges (painterly look).");
+			def.inputs = { uvIn(), In("Radius", PinType::Float, F(3.0f), "Sector radius in pixels (1..6).") };
+			def.outputs = { Out("RGB", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "ScreenKuwahara(" + c.in[0] + ", " + c.in[1] + ");"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Halftone", "Shape", "Manga screentone dot pattern (0 on ink dots, 1 on paper). Feed Luminance into Value.");
+			def.domains = kDomainMaterial | kDomainMesh | kDomainScreen;
+			PinDef uvPin = Auto("UV", PinType::Float2, "uv", "UV");
+			uvPin.meshExpr = "screenUV";
+			uvPin.meshLabel = "Screen UV";
+			def.inputs = { uvPin, In("Cell Size", PinType::Float, F(8.0f), "Dot spacing in pixels on Screen, or cells across UV on Material/Mesh."),
+				In("Angle", PinType::Float, F(0.785398f), "Grid rotation in radians."), In("Value", PinType::Float, F(0.5f), "Brightness 0..1 (darker = bigger dots).") };
+			def.outputs = { Out("Mask", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				if (c.domain == kDomainScreen) {
+					return c.Declare(0) + std::format("GraphHalftone({} / max(gTexelSize * max({}, 1.0), 1e-5), {}, {});", c.in[0], c.in[1], c.in[2], c.in[3]);
+				}
+				return c.Declare(0) + std::format("GraphHalftone({} * max({}, 1.0), {}, {});", c.in[0], c.in[1], c.in[2], c.in[3]);
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Hatching", "Shape", "Sketch cross-hatching strokes (0 on ink, 1 on paper): adds rotated line layers as Value gets darker.");
+			def.domains = kDomainMaterial | kDomainMesh | kDomainScreen;
+			PinDef uvPin = Auto("UV", PinType::Float2, "uv", "UV");
+			uvPin.meshExpr = "screenUV";
+			uvPin.meshLabel = "Screen UV";
+			def.inputs = { uvPin, In("Value", PinType::Float, F(0.5f), "Brightness 0..1 (darker = more stroke layers)."),
+				In("Density", PinType::Float, F(60.0f), "Stroke frequency across UV."),
+				In("Angle", PinType::Float, F(0.785398f), "Base stroke angle in radians."),
+				In("Layers", PinType::Float, F(3.0f), "Number of cross-hatch layers (1..4).") };
+			def.outputs = { Out("Mask", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				return c.Declare(0) + std::format("GraphHatching({}, {}, {}, {}, {});", c.in[0], c.in[1], c.in[2], c.in[3], c.in[4]);
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("LUT Sample", "Screen Effects", "Remaps Color through a 2D strip of a 3D colour lookup table (size 16, 32, or 64) for colour grading.");
+			def.inputs = { Auto("Color", PinType::Float3, "sceneColor.rgb", "Scene Color") };
+			def.outputs = { Out("RGB", PinType::Float3) };
+			def.params = { { "LUT Texture", ParamKind::Texture, {}, 0.0f, 0.0f, {}, "2D horizontal strip of a 3D LUT (width = Size*Size, height = Size; loaded linear without mipmaps)." },
+				{ "Size", ParamKind::Choice, { 1.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "16", "32", "64" }, "Cube dimension of the LUT strip." } };
+			def.emit = [](const NodeEmitContext& c) {
+				const std::string path = c.Text("LUT Texture");
+				if (path.empty()) return c.Declare(0) + c.in[0] + ";";
+				const int slot = (std::min)(c.AddTexture(std::string(kDataTexturePrefix) + path), 3);
+				const int choice = std::clamp(static_cast<int>(c.Value("Size").x + 0.5f), 0, 2);
+				const char* sizes[3] = { "16.0", "32.0", "64.0" };
+				return c.Declare(0) + std::format("ScreenLutSample(gTexture{}, {}, {});", slot, c.in[0], sizes[choice]);
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Hash / Dither", "Math", "Screen-space 0..1 pattern using ordered Bayer 4x4 dithering or blue-noise-like Interleaved Gradient Noise.");
+			def.domains = kDomainMaterial | kDomainMesh | kDomainScreen;
+			PinDef posPin = Auto("Position", PinType::Float2, "uv * 256.0", "UV", "Pixel or grid position.");
+			posPin.meshExpr = "screenPosition";
+			posPin.meshLabel = "Screen Position";
+			def.inputs = { posPin };
+			def.outputs = { Out("Value", PinType::Float) };
+			def.params = { { "Mode", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Bayer 4x4", "Hash" }, "Bayer 4x4 = ordered print/retro dither; Hash = high-frequency blue-noise-like dither." } };
+			def.emit = [](const NodeEmitContext& c) {
+				const int mode = static_cast<int>(c.Value("Mode").x + 0.5f);
+				return c.Declare(0) + (mode == 1 ? "GraphInterleavedGradientNoise(" : "GraphDither4(") + c.in[0] + ");";
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Luminance", "Color", "Perceptual brightness (Rec.709) of an RGB colour.");
+			def.domains = kDomainAll;
+			def.inputs = { In("Color", PinType::Float3, F(1.0f)) };
+			def.outputs = { Out("Luma", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "dot(" + c.in[0] + ", float3(0.2126, 0.7152, 0.0722));"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Saturation", "Color", "Adjusts colourfulness: 0 = greyscale, 1 = unchanged, above 1 = vivid.");
+			def.domains = kDomainAll;
+			def.inputs = { In("Color", PinType::Float3, F(1.0f)), In("Amount", PinType::Float, F(1.0f)) };
+			def.outputs = { Out("RGB", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) {
+				return c.Declare(0) + "lerp(dot(" + c.in[0] + ", float3(0.2126, 0.7152, 0.0722)).xxx, " + c.in[0] + ", " + c.in[1] + ");";
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def = node("Posterize", "Color", "Quantizes each colour channel into discrete Steps for a cel / retro look.");
+			def.domains = kDomainAll;
+			def.inputs = { In("Color", PinType::Float3, F(1.0f)), In("Steps", PinType::Float, F(4.0f), "Number of colour levels per channel.") };
+			def.outputs = { Out("RGB", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) {
+				return c.Declare(0) + "floor(" + c.in[0] + " * max(" + c.in[1] + ", 1.0) + 0.5) / max(" + c.in[1] + ", 1.0);";
+			};
 			lib.Register(def);
 		}
 		{
@@ -825,7 +1019,19 @@ namespace {
 			lib.Register(def);
 		};
 		input("Mesh UV", "Where the pixel is on the model's texture: its first UV set.", PinType::Float2, "uv");
-		input("World Position", "Where the pixel is in the world. Use it for effects that stay put while the object moves (height fog, world-aligned stripes).", PinType::Float3, "worldPosition");
+		{
+			NodeDef def;
+			def.type = "World Position";
+			def.category = "Mesh";
+			def.tooltip = "Where the pixel is in the world (reconstructed from depth in Screen graphs). Use it for world-aligned effects and height fog.";
+			def.domains = kDomainMesh | kDomainMeshVertex | kDomainScreen;
+			def.outputs = { Out("World Position", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) {
+				if (c.domain == kDomainScreen) return c.Declare(0) + "ScreenWorldPosition(screenUV, gDepth.SampleLevel(gPointSampler, screenUV, 0.0));";
+				return c.Declare(0) + "worldPosition;";
+			};
+			lib.Register(def);
+		}
 		input("World Normal", "Which way the surface faces, in the world (length 1).", PinType::Float3, "worldNormal");
 		input("View Direction", "From the surface towards the camera (length 1).", PinType::Float3, "viewDirection");
 		input("Object Position", "Where the object itself is in the world (its pivot).", PinType::Float3, "objectPosition");

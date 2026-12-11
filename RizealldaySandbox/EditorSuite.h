@@ -337,6 +337,8 @@ struct EffectMaterialEntry {
 	float vatDuration = 0.0f;            // mesh graphs with a VAT Sample: seconds of one pass (0 = no VAT)
 	int screenPasses = 1;                // screen graphs: Screen Output "Passes"
 	bool screenAfterToneMapping = false; // screen graphs: Screen Output "Stage" = After Tone Mapping
+	bool readsNormals = false;           // screen graphs: reads Scene Normal / Material Flags (enables G-buffer in Release)
+	bool readsHistory = false;           // screen graphs: reads Previous Frame (enables pre-UI frame copy)
 	bool loaded = false;
 	std::filesystem::file_time_type writeTime{};
 	double lastCheck = -1.0;
@@ -1585,8 +1587,11 @@ private:
 	uint32_t gameSceneSrvIndex_ = DirectXCommon::kInvalidSrvIndex;
 	uint32_t gameDepthSrvIndex_ = DirectXCommon::kInvalidSrvIndex;
 	void InitializeGameSceneTarget(uint32_t width, uint32_t height);
+	void CaptureScreen();
+	void ReleaseCapturedScreen();
+	bool IsScreenCaptured() const;
 	bool NeedsReleaseSceneGbuffer() const;
-	D3D12_GPU_DESCRIPTOR_HANDLE BindViewTextures(uint32_t viewIndex, const RenderTexture& target, bool includeOpaqueCopy = false);
+	D3D12_GPU_DESCRIPTOR_HANDLE BindViewTextures(uint32_t viewIndex, const RenderTexture& target, bool includeOpaqueCopy = false, ID3D12Resource* historyRes = nullptr);
 	ViewTextures viewTextures_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE lastViewTables_[ViewTextures::kMaxViews]{};
 	SceneGbuffer::ViewMode sceneViewMode_ = SceneGbuffer::ViewMode::Lit; // Edit only, not saved

@@ -417,12 +417,17 @@ struct EngineAPI {
 	// Screen effect slots: a graph parameter by name, and how much of the slot shows (API v19)
 	bool (*setScreenEffectParameter)(void* ctx, int slot, const char* name, float x, float y, float z, float w) = nullptr;
 	bool (*setScreenEffectIntensity)(void* ctx, int slot, float intensity) = nullptr;
+
+	// Screen capture for transitions (API v20): holds the pre-UI frame in ViewTextures slot 5 (Previous Frame) until released
+	void (*captureScreen)(void* ctx) = nullptr;
+	void (*releaseCapturedScreen)(void* ctx) = nullptr;
+	bool (*isScreenCaptured)(void* ctx) = nullptr;
 };
 
 /// Engine <-> GameScripts.dll compatibility check. Bump kScriptApiVersion when the meaning of the API changes;
 /// layout changes of EngineAPI / ScriptGameObjectView / ScriptBase are caught automatically by the sizes.
 /// The fingerprint is defined at the end of this header (it needs the complete ScriptBase).
-constexpr uint32_t kScriptApiVersion = 19; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity
+constexpr uint32_t kScriptApiVersion = 20; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity, 20: CaptureScreen / ReleaseCapturedScreen / IsScreenCaptured
 
 /// Size of the UI canvas used by the UI* helpers (stretched over the game view)
 constexpr float kUICanvasWidth = 1280.0f;
@@ -916,6 +921,16 @@ public:
 	/// ClearScreenEffect. False when the slot is empty.
 	bool SetScreenEffectIntensity(int slot, float intensity) const {
 		return engineApi_ && engineApi_->setScreenEffectIntensity && engineApi_->setScreenEffectIntensity(engineApi_->hostContext, slot, intensity);
+	}
+	/// Captures the pre-UI frame into a held texture read by Screen graph "Previous Frame" until ReleaseCapturedScreen() or Stop.
+	void CaptureScreen() const {
+		if (engineApi_ && engineApi_->captureScreen) engineApi_->captureScreen(engineApi_->hostContext);
+	}
+	void ReleaseCapturedScreen() const {
+		if (engineApi_ && engineApi_->releaseCapturedScreen) engineApi_->releaseCapturedScreen(engineApi_->hostContext);
+	}
+	bool IsScreenCaptured() const {
+		return engineApi_ && engineApi_->isScreenCaptured && engineApi_->isScreenCaptured(engineApi_->hostContext);
 	}
 
 	// ---- Gamepad ------------------------------------------------------------

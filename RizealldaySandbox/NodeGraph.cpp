@@ -594,6 +594,8 @@ GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& 
 		ctx.graph = &graph;
 		std::string problem;
 		ctx.problem = &problem;
+		ctx.readsNormals = &code.readsNormals;
+		ctx.readsHistory = &code.readsHistory;
 		std::set<uint32_t> visiting = { node->id };
 		ctx.anyType = ResolveAny(graph, *node, *def, library, visiting);
 		bool inputsOk = true;

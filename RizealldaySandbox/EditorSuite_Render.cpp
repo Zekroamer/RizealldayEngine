@@ -598,9 +598,60 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	};
 	const auto setPostCamera = [&](PostProcess& post, const Camera& camera) {
 		const Matrix4x4& proj = camera.GetProjectionMatrix();
-		post.SetCamera(1.0f / proj.m[0][0], 1.0f / proj.m[1][1], camera.nearClip, camera.farClip, proj.m[3][3] == 0.0f);
+		const bool perspective = (proj.m[3][3] == 0.0f);
+		post.SetCamera(1.0f / proj.m[0][0], 1.0f / proj.m[1][1], camera.nearClip, camera.farClip, perspective);
 		const Matrix4x4& view = camera.GetViewMatrix();
 		post.SetCameraHeight(camera.translation.y, view.m[1][0], view.m[1][1], view.m[1][2]);
+
+		Vector3 camFwd = { view.m[0][2], view.m[1][2], view.m[2][2] };
+		const float fwdLen = std::sqrt(camFwd.x * camFwd.x + camFwd.y * camFwd.y + camFwd.z * camFwd.z);
+		if (fwdLen > 1e-6f) camFwd = { camFwd.x / fwdLen, camFwd.y / fwdLen, camFwd.z / fwdLen };
+		else camFwd = { 0.0f, 0.0f, 1.0f };
+
+		bool sunActive = false;
+		Vector3 lightDir = { 0.5f, -1.0f, 0.5f };
+		if (lights_ && lights_->GetDirectionalLight().active != 0) {
+			sunActive = true;
+			lightDir = lights_->GetDirectionalLight().direction;
+		} else {
+			for (const GameObject& obj : gameObjects_) {
+				if (obj.isActive && obj.hasLight && obj.lightEnabled && obj.lightType == GameObject::LightType::Directional) {
+					sunActive = true;
+					lightDir = obj.lightDirection;
+					break;
+				}
+			}
+		}
+		Vector3 sunDir = { -lightDir.x, -lightDir.y, -lightDir.z };
+		const float sunLen = std::sqrt(sunDir.x * sunDir.x + sunDir.y * sunDir.y + sunDir.z * sunDir.z);
+		if (sunLen > 1e-6f) sunDir = { sunDir.x / sunLen, sunDir.y / sunLen, sunDir.z / sunLen };
+		else sunDir = { 0.0f, 1.0f, 0.0f };
+
+		const Matrix4x4& vp = camera.GetViewProjectionMatrix();
+		Vector2 sunUv = { 0.5f, 0.5f };
+		float sunVisible = 0.0f;
+		if (sunActive) {
+			float cx = 0.0f, cy = 0.0f, cw = 0.0f;
+			if (perspective) {
+				// Direction at infinity: (sunDir, 0) * VP
+				cx = sunDir.x * vp.m[0][0] + sunDir.y * vp.m[1][0] + sunDir.z * vp.m[2][0];
+				cy = sunDir.x * vp.m[0][1] + sunDir.y * vp.m[1][1] + sunDir.z * vp.m[2][1];
+				cw = sunDir.x * vp.m[0][3] + sunDir.y * vp.m[1][3] + sunDir.z * vp.m[2][3];
+			} else {
+				const Vector3 p = { camera.translation.x + sunDir.x * 100.0f, camera.translation.y + sunDir.y * 100.0f, camera.translation.z + sunDir.z * 100.0f };
+				cx = p.x * vp.m[0][0] + p.y * vp.m[1][0] + p.z * vp.m[2][0] + vp.m[3][0];
+				cy = p.x * vp.m[0][1] + p.y * vp.m[1][1] + p.z * vp.m[2][1] + vp.m[3][1];
+				cw = (sunDir.x * camFwd.x + sunDir.y * camFwd.y + sunDir.z * camFwd.z) > 0.0f ? 1.0f : -1.0f;
+			}
+			if (cw > 1e-5f) {
+				sunUv.x = (cx / cw) * 0.5f + 0.5f;
+				sunUv.y = 0.5f - (cy / cw) * 0.5f;
+				if (sunUv.x >= 0.0f && sunUv.x <= 1.0f && sunUv.y >= 0.0f && sunUv.y <= 1.0f) {
+					sunVisible = 1.0f;
+				}
+			}
+		}
+		post.SetViewInfo(camera.translation, camFwd, Mathematics::Inverse(vp), sunDir, sunUv, sunVisible);
 	};
 	const PostProcessSettings look = EffectivePostSettings();
 
@@ -644,6 +695,10 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	// The Scene view shows the scene itself, unless "Post FX" previews the game's look there (its own PostProcess)
 	if (scenePostPreview_) {
 		RIZE_PROFILE_GPU(cmdList, "Scene View Post");
+		scenePostProcess_.SetHistoryEnabled(scenePostProcess_.AnyEffectReadsHistory());
+		if (ID3D12Resource* hist = scenePostProcess_.GetHistoryResource()) {
+			BindViewTextures(0, editSceneRT_, false, hist);
+		}
 		scenePostProcess_.SetViewTextures(lastViewTables_[0]);
 		scenePostProcess_.SetDebugViewMode(activeViewMode);
 		setPostCamera(scenePostProcess_, editorCamera_);
@@ -689,6 +744,10 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	{
 		RIZE_PROFILE_CPU("Post Process");
 		RIZE_PROFILE_GPU(cmdList, "Post Process");
+		postProcess_.SetHistoryEnabled(postProcess_.AnyEffectReadsHistory());
+		if (ID3D12Resource* hist = postProcess_.GetHistoryResource()) {
+			BindViewTextures(1, gameSceneRT_, false, hist);
+		}
 		postProcess_.SetViewTextures(lastViewTables_[1]);
 		postProcess_.SetDebugViewMode(SceneGbuffer::ViewMode::Lit);
 		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_));
@@ -799,6 +858,10 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	gameSceneRT_.EndRender();
 	{
 		RIZE_PROFILE_CPU("Post Process");
+		postProcess_.SetHistoryEnabled(postProcess_.AnyEffectReadsHistory());
+		if (ID3D12Resource* hist = postProcess_.GetHistoryResource()) {
+			BindViewTextures(1, gameSceneRT_, false, hist);
+		}
 		postProcess_.SetViewTextures(lastViewTables_[1]);
 		postProcess_.SetDebugViewMode(SceneGbuffer::ViewMode::Lit);
 		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_));
@@ -810,14 +873,35 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 #endif
 }
 
-bool EditorSuite::NeedsReleaseSceneGbuffer() const
+void EditorSuite::CaptureScreen()
 {
-	// Tickets 04, 16, 17, 18, 19 extend this check when a screen graph reads Scene Normal / Material Flags
-	// or when SSAO-ambient / outline-ink / SSR / SSS is active. Returning false here keeps Release MRT-free.
-	return false;
+	postProcess_.RequestCapture();
+#ifdef USE_IMGUI
+	scenePostProcess_.RequestCapture();
+#endif
 }
 
-D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::BindViewTextures(uint32_t viewIndex, const RenderTexture& target, bool includeOpaqueCopy)
+void EditorSuite::ReleaseCapturedScreen()
+{
+	postProcess_.ReleaseCapture();
+#ifdef USE_IMGUI
+	scenePostProcess_.ReleaseCapture();
+#endif
+}
+
+bool EditorSuite::IsScreenCaptured() const
+{
+	return postProcess_.IsCaptured();
+}
+
+bool EditorSuite::NeedsReleaseSceneGbuffer() const
+{
+	// Enabled in Release when any active screen graph reads Scene Normal / Material Flags
+	// (extended in later tickets for SSAO-ambient / outline-ink / SSR / SSS).
+	return postProcess_.AnyEffectReadsNormals();
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::BindViewTextures(uint32_t viewIndex, const RenderTexture& target, bool includeOpaqueCopy, ID3D12Resource* historyRes)
 {
 	ViewTextures::Bindings bindings{};
 	if (target.HasSceneGbuffer()) {
@@ -831,6 +915,9 @@ D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::BindViewTextures(uint32_t viewIndex, co
 		if (ID3D12Resource* opaqueDepth = target.GetOpaqueDepthCopyResource()) {
 			bindings.Set(SceneGbuffer::ViewTextureSlot::OpaqueDepth, opaqueDepth, DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
 		}
+	}
+	if (historyRes) {
+		bindings.Set(SceneGbuffer::ViewTextureSlot::HistoryColor, historyRes, DirectXCommon::kSceneColorFormat);
 	}
 	const D3D12_GPU_DESCRIPTOR_HANDLE handle = viewTextures_.Bind(viewIndex, bindings);
 	if (viewIndex < ViewTextures::kMaxViews) lastViewTables_[viewIndex] = handle;

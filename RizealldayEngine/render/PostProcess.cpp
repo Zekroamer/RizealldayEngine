@@ -14,6 +14,8 @@ PostProcess::~PostProcess()
 	ReleaseTarget(fxaaSource_);
 	for (Target& t : bloom_) ReleaseTarget(t);
 	for (Target& t : ssao_) ReleaseTarget(t);
+	if (historyTex_) dxCommon_->DeferRelease(historyTex_);
+	if (capturedTex_) dxCommon_->DeferRelease(capturedTex_);
 	if (ssaoPass_) dxCommon_->DeferRelease(ssaoPass_);
 	if (ssaoBlur_) dxCommon_->DeferRelease(ssaoBlur_);
 	for (auto& [file, pso] : effectPsos_) {
@@ -197,6 +199,8 @@ void PostProcess::ReleaseTarget(Target& target)
 void PostProcess::Resize(uint32_t width, uint32_t height)
 {
 	if (width == 0 || height == 0 || (fxaaSource_.width == width && fxaaSource_.height == height)) return;
+	if (historyTex_) { dxCommon_->DeferRelease(historyTex_); historyTex_.Reset(); hasHistory_ = false; }
+	if (capturedTex_) { dxCommon_->DeferRelease(capturedTex_); capturedTex_.Reset(); hasCapturedScreen_ = false; }
 	uint32_t rtv = rtvBase_;
 	for (Target& target : effectTargets_) CreateTarget(target, rtv++, width, height, DirectXCommon::kSceneColorFormat);
 	CreateTarget(fxaaSource_, rtv++, width, height, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
@@ -280,6 +284,56 @@ void PostProcess::SetCameraHeight(float worldY, float rightY, float upY, float f
 	cameraHeight_[3] = forwardY;
 }
 
+void PostProcess::SetViewInfo(const Vector3& cameraPos, const Vector3& cameraForward, const Matrix4x4& invViewProj,
+	const Vector3& sunDirection, const Vector2& sunScreenUv, float sunVisible)
+{
+	cameraPos_ = cameraPos;
+	cameraForward_ = cameraForward;
+	invViewProj_ = invViewProj;
+	sunDirection_ = sunDirection;
+	sunScreenUv_ = sunScreenUv;
+	sunVisible_ = sunVisible;
+}
+
+ID3D12Resource* PostProcess::GetHistoryResource() const
+{
+	if (hasCapturedScreen_ && capturedTex_) return capturedTex_.Get();
+	if (hasHistory_ && historyTex_) return historyTex_.Get();
+	return nullptr;
+}
+
+void PostProcess::CopyToHistoryTexture(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* src, Microsoft::WRL::ComPtr<ID3D12Resource>& dst)
+{
+	if (!cmdList || !src || !dxCommon_ || dxCommon_->IsDeviceLost() || !dxCommon_->GetDevice()) return;
+	const D3D12_RESOURCE_DESC srcDesc = src->GetDesc();
+	if (!dst || dst->GetDesc().Width != srcDesc.Width || dst->GetDesc().Height != srcDesc.Height) {
+		if (dst) { dxCommon_->DeferRelease(dst); dst.Reset(); }
+		D3D12_RESOURCE_DESC desc = srcDesc;
+		desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+		D3D12_HEAP_PROPERTIES heap{};
+		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+		HRESULT hr = dxCommon_->GetDevice()->CreateCommittedResource(
+			&heap, D3D12_HEAP_FLAG_NONE, &desc,
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&dst));
+		if (dxCommon_->CheckDeviceLost(hr, "PostProcess::CopyToHistoryTexture") || !dst) return;
+	}
+	D3D12_RESOURCE_BARRIER pre[2] = {};
+	pre[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	pre[0].Transition = { src, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE };
+	pre[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	pre[1].Transition = { dst.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST };
+	cmdList->ResourceBarrier(2, pre);
+
+	cmdList->CopyResource(dst.Get(), src);
+
+	D3D12_RESOURCE_BARRIER post[2] = {};
+	post[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	post[0].Transition = { src, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+	post[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	post[1].Transition = { dst.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+	cmdList->ResourceBarrier(2, post);
+}
+
 void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene, const PostProcessSettings& settings, float gameTime)
 {
 	Resize(scene.GetWidth(), scene.GetHeight());
@@ -301,6 +355,11 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 	constants.time = gameTime;
 	constants.texelSize[0] = 1.0f / static_cast<float>(scene.GetWidth());
 	constants.texelSize[1] = 1.0f / static_cast<float>(scene.GetHeight());
+	constants.cameraPos = { cameraPos_.x, cameraPos_.y, cameraPos_.z, cameraPerspective_ ? 0.0f : 1.0f };
+	constants.cameraForward = { cameraForward_.x, cameraForward_.y, cameraForward_.z, cameraInfo_[2] };
+	constants.sunDirection = { sunDirection_.x, sunDirection_.y, sunDirection_.z, cameraInfo_[3] };
+	constants.sunScreen = { sunScreenUv_.x, sunScreenUv_.y, sunVisible_, 0.0f };
+	constants.invViewProj = invViewProj_;
 
 	occlusion_ = {};
 	if (debugViewMode_ != SceneGbuffer::ViewMode::Lit) {
@@ -378,18 +437,43 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 
 	useFxaa_ = settings.enabled && settings.fxaa;
 	compositeCopy_ = std::any_of(std::begin(effects_), std::end(effects_), [](const ScreenEffect& e) { return e.pso && e.options.afterToneMapping; });
+	Target* finishedTarget = nullptr;
 	if (compositeCopy_) {
 		// Effects after tone mapping: the finished picture into an effect target, the effects over it; Composite then only copies it
 		Target& target = FreeEffectTarget(compositeSource_, compositeSource_);
 		BeginPass(cmdList, target, false);
 		DrawFullscreen(cmdList, compositeToEffect_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_);
 		EndPass(cmdList, target);
-		compositeSource_ = RunEffects(cmdList, constants, target.srv, depth, true);
+		finishedTarget = &target;
+		compositeSource_ = RunEffects(cmdList, constants, target.srv, depth, true, &finishedTarget);
 	} else if (useFxaa_) {
 		BeginPass(cmdList, fxaaSource_, false);
 		DrawFullscreen(cmdList, compositeTemp_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_);
 		EndPass(cmdList, fxaaSource_);
 		compositeSource_ = fxaaSource_.srv;
+	}
+
+	// Capture finished pre-UI frame for Previous Frame (slot 5) / CaptureScreen() only when needed
+	if (recordHistory_ || captureRequested_) {
+		Target* historySrc = finishedTarget;
+		if (!historySrc) {
+			Target& target = FreeEffectTarget(compositeSource_, compositeSource_);
+			BeginPass(cmdList, target, false);
+			DrawFullscreen(cmdList, compositeToEffect_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_);
+			EndPass(cmdList, target);
+			historySrc = &target;
+		}
+		if (historySrc && historySrc->resource) {
+			if (recordHistory_) {
+				CopyToHistoryTexture(cmdList, historySrc->resource.Get(), historyTex_);
+				hasHistory_ = (historyTex_ != nullptr);
+			}
+			if (captureRequested_) {
+				CopyToHistoryTexture(cmdList, historySrc->resource.Get(), capturedTex_);
+				hasCapturedScreen_ = (capturedTex_ != nullptr);
+				captureRequested_ = false;
+			}
+		}
 	}
 }
 
@@ -412,7 +496,7 @@ PostProcess::Target& PostProcess::FreeEffectTarget(D3D12_GPU_DESCRIPTOR_HANDLE a
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE PostProcess::RunEffects(ID3D12GraphicsCommandList* cmdList, const Constants& constants, D3D12_GPU_DESCRIPTOR_HANDLE source,
-	D3D12_GPU_DESCRIPTOR_HANDLE depth, bool afterToneMapping)
+	D3D12_GPU_DESCRIPTOR_HANDLE depth, bool afterToneMapping, Target** outTarget)
 {
 	for (const ScreenEffect& effect : effects_) {
 		if (!effect.pso || effect.options.afterToneMapping != afterToneMapping) continue;
@@ -433,6 +517,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE PostProcess::RunEffects(ID3D12GraphicsCommandList* c
 			DrawFullscreen(cmdList, effect.pso, c, source, source, depth, extra);
 			EndPass(cmdList, target);
 			source = target.srv;
+			if (outTarget) *outTarget = &target;
 		}
 	}
 	return source;
@@ -599,6 +684,7 @@ std::string PostProcess::ScreenGraphShaderSource(const std::string& code)
 		"float4 main(PostVSOutput input) : SV_TARGET\n{\n"
 		"const float2 uv = input.uv;\n"
 		"const float2 screenUV = input.uv;\n"
+		"const float2 screenPosition = input.position.xy;\n"
 		"const float4 sceneColor = gScene.SampleLevel(gLinearSampler, uv, 0);\n"
 		"float3 screenColor = sceneColor.rgb;\n"
 		"float screenIntensity = 1.0;\n"

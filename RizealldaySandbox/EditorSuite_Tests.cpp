@@ -217,6 +217,11 @@ struct EditorSuiteTestAccess {
 	static bool SceneViewRendered(const EditorSuite& s) { return s.sceneViewRenderedThisFrame_; }
 	static const EffectMaterialEntry* ScreenGraph(EditorSuite& s, const std::string& path) { return s.GetScreenGraph(path); }
 	static void RefreshScreenGraphs(EditorSuite& s) { s.RefreshScreenGraphSlots(); }
+	static void ForgetScreenGraphs(EditorSuite& s) { s.graphCaches_[static_cast<size_t>(GraphKind::Screen)].clear(); }
+	static void CaptureScreen(EditorSuite& s) { s.CaptureScreen(); }
+	static void ReleaseCapturedScreen(EditorSuite& s) { s.ReleaseCapturedScreen(); }
+	static bool IsScreenCaptured(const EditorSuite& s) { return s.IsScreenCaptured(); }
+	static bool NeedsReleaseSceneGbuffer(const EditorSuite& s) { return s.NeedsReleaseSceneGbuffer(); }
 	static std::vector<SceneScreenEffect>& SceneScreenEffects(EditorSuite& s) { return s.sceneScreenEffects_; }
 	static int AddScreenEffectToScene(EditorSuite& s, const std::string& file) { return s.AddScreenEffectToScene(file); }
 	static void MoveScreenEffectInScene(EditorSuite& s, int index, int delta) { s.MoveScreenEffectInScene(index, delta); }
@@ -10278,6 +10283,479 @@ TEST_CASE(Render, SceneColorReproducesBackgroundAndSkipsCopyWhenUnused)
 	REQUIRE(!copySig.empty());
 	CHECK(A::GameSceneRT(s).GetOpaqueCopyCount() == copiesBeforeCopy + 1);
 	CHECK(LargestSignatureDifference(copySig, refSig) < 2.0f);
+}
+
+TEST_CASE(Render, ScreenWorldPositionReconstructsGroundPlane)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "ScreenWorldPosProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		~Cleanup() {
+			A::SceneScreenEffects(s).clear();
+			A::ApplySceneScreenEffects(s);
+			A::ProjectRoot(s) = root;
+			A::ForgetScreenGraphs(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+
+	// Screen graph: outputs float3(y + 0.5, y + 0.5, y + 0.5) so y in [-0.5, 0.5] maps linearly into [0, 1]
+	NodeGraph g;
+	g.kind = GraphKind::Screen;
+	const uint32_t out = g.AddNode("Screen Output", 400.0f, 0.0f, lib);
+	const uint32_t wp = g.AddNode("World Position", 0.0f, 0.0f, lib);
+	const uint32_t sp = g.AddNode("Split", 150.0f, 0.0f, lib);
+	const uint32_t add = g.AddNode("Add", 280.0f, 0.0f, lib);
+	g.FindMutable(add)->values["B"] = { 0.5f, 0.0f, 0.0f, 0.0f };
+	std::string why;
+	REQUIRE(g.Connect(wp, "World Position", sp, "Value", lib, &why));
+	REQUIRE(g.Connect(sp, "G", add, "A", lib, &why));
+	REQUIRE(g.Connect(add, "Result", out, "Color", lib, &why));
+	const std::string assetRel = "Assets/Effects/world_pos_y.vfxscreen.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetScreenGraphs(s);
+
+	auto readCenterY = [&](float planeY) -> float {
+		s.NewScene();
+		s.PostSettings() = PostProcessSettings{};
+		GameObject& floor = s.CreatePlane("Ground", { 0.0f, planeY, 0.0f });
+		floor.scale = { 20.0f, 1.0f, 20.0f };
+		GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+		CHECK(cam != nullptr);
+		if (!cam) return -999.0f;
+		cam->translation = { 0.0f, 3.0f, -5.0f };
+		cam->rotation = { std::atan2(3.0f - planeY, 5.0f), 0.0f, 0.0f };
+		cam->rotationQuat = Quaternion::FromEuler(cam->rotation);
+		A::AddScreenEffectToScene(s, assetRel);
+		A::ApplySceneScreenEffects(s);
+		s.Update(0.0f, RizeEngine::GetInput());
+
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool recorded = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		CHECK(recorded);
+		if (!recorded) return -999.0f;
+
+		const uint8_t* pixels = nullptr;
+		const bool mapped = SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&pixels))));
+		CHECK(mapped);
+		if (!mapped) return -999.0f;
+		const uint32_t cx = A::GameViewRT(s).GetWidth() / 2;
+		const uint32_t cy = A::GameViewRT(s).GetHeight() / 2;
+		const float sVal = pixels[cy * rowPitch + cx * 4 + 0] / 255.0f;
+		readback->Unmap(0, nullptr);
+		const float lin = sVal <= 0.04045f ? sVal / 12.92f : std::pow((sVal + 0.055f) / 1.055f, 2.4f);
+		return lin - 0.5f;
+	};
+
+	const float y0 = readCenterY(0.0f);
+	CHECK(std::abs(y0 - 0.0f) < 0.02f);
+	const float y3 = readCenterY(0.3f);
+	CHECK(std::abs(y3 - 0.3f) < 0.02f);
+}
+
+TEST_CASE(Render, ScreenSobelNormalDrawsEdgesNotFlatFaces)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "ScreenSobelProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		~Cleanup() {
+			A::SceneScreenEffects(s).clear();
+			A::ApplySceneScreenEffects(s);
+			A::ProjectRoot(s) = root;
+			A::ForgetScreenGraphs(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+
+	NodeGraph g;
+	g.kind = GraphKind::Screen;
+	const uint32_t out = g.AddNode("Screen Output", 300.0f, 0.0f, lib);
+	const uint32_t sobel = g.AddNode("Sobel Edge", 100.0f, 0.0f, lib);
+	g.FindMutable(sobel)->values["Source"] = { 1.0f, 0.0f, 0.0f, 0.0f }; // Normal
+	g.FindMutable(sobel)->values["Thickness"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	std::string why;
+	REQUIRE(g.Connect(sobel, "Edge", out, "Color", lib, &why));
+	const GeneratedGraphCode code = GenerateGraphCode(g, lib, kDomainScreen);
+	REQUIRE(code.ok);
+	CHECK(code.readsNormals);
+
+	const std::string assetRel = "Assets/Effects/sobel_normal.vfxscreen.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetScreenGraphs(s);
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	GameObject& cube = s.CreateCube("EdgeCube", { 0.0f, 0.0f, 0.0f });
+	cube.scale = { 2.5f, 2.5f, 2.5f };
+	cube.rotation = { 0.0f, 0.0f, 0.0f }; // front face strictly flat facing camera
+	cube.rotationQuat = Quaternion::Identity();
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -6.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	A::AddScreenEffectToScene(s, assetRel);
+	A::ApplySceneScreenEffects(s);
+	CHECK(A::NeedsReleaseSceneGbuffer(s));
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+	uint32_t rowPitch = 0;
+	RizeEngine::EndFrame();
+	RizeEngine::BeginFrame();
+	ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+	s.RenderViewports(cmdList);
+	const bool recorded = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+	RizeEngine::EndFrame();
+	A::Dx(s)->SignalAndWaitFence();
+	RizeEngine::BeginFrame();
+	REQUIRE(recorded);
+
+	const uint8_t* pixels = nullptr;
+	REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&pixels)))));
+	const uint32_t w = A::GameViewRT(s).GetWidth();
+	const uint32_t h = A::GameViewRT(s).GetHeight();
+	const uint32_t midY = h / 2;
+	const uint8_t skyVal = pixels[10 * rowPitch + 10 * 4 + 0];
+	const uint8_t flatCenterVal = pixels[midY * rowPitch + (w / 2) * 4 + 0];
+	uint8_t maxEdgeVal = 0;
+	for (uint32_t x = 0; x < w; ++x) {
+		maxEdgeVal = (std::max)(maxEdgeVal, pixels[midY * rowPitch + x * 4 + 0]);
+	}
+	readback->Unmap(0, nullptr);
+
+	CHECK(skyVal < 10);
+	CHECK(flatCenterVal < 15);
+	CHECK(maxEdgeVal > 160);
+}
+
+TEST_CASE(Render, ScreenSunPositionMatchesProjectedRay)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "ScreenSunPosProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		~Cleanup() {
+			A::SceneScreenEffects(s).clear();
+			A::ApplySceneScreenEffects(s);
+			A::ProjectRoot(s) = root;
+			A::ForgetScreenGraphs(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+
+	// Screen graph: draws a bright dot (radius 2.5 px) centred at Sun Screen Position when Sun Visible == 1
+	NodeGraph g;
+	g.kind = GraphKind::Screen;
+	const uint32_t out = g.AddNode("Screen Output", 750.0f, 0.0f, lib);
+	const uint32_t screenUv = g.AddNode("Screen UV", 0.0f, 0.0f, lib);
+	const uint32_t sunUv = g.AddNode("Sun Screen Position", 0.0f, 90.0f, lib);
+	const uint32_t texel = g.AddNode("Texel Size", 0.0f, 180.0f, lib);
+	const uint32_t sunVis = g.AddNode("Sun Visible", 0.0f, 270.0f, lib);
+	const uint32_t sub = g.AddNode("Subtract", 170.0f, 40.0f, lib);
+	const uint32_t div = g.AddNode("Divide", 320.0f, 80.0f, lib);
+	const uint32_t lenNode = g.AddNode("Length", 460.0f, 80.0f, lib);
+	const uint32_t stepNode = g.AddNode("Step", 580.0f, 80.0f, lib);
+	const uint32_t mul = g.AddNode("Multiply", 660.0f, 120.0f, lib);
+	g.FindMutable(stepNode)->values["Edge"] = { 2.5f, 0.0f, 0.0f, 0.0f };
+	std::string why;
+	REQUIRE(g.Connect(screenUv, "UV", sub, "A", lib, &why));
+	REQUIRE(g.Connect(sunUv, "UV", sub, "B", lib, &why));
+	REQUIRE(g.Connect(sub, "Result", div, "A", lib, &why));
+	REQUIRE(g.Connect(texel, "Size", div, "B", lib, &why));
+	REQUIRE(g.Connect(div, "Result", lenNode, "Value", lib, &why));
+	// Step(Edge = len, Value = 2.5) -> 1 where len <= 2.5 px, 0 elsewhere
+	REQUIRE(g.Connect(lenNode, "Result", stepNode, "Edge", lib, &why));
+	g.FindMutable(stepNode)->values["Value"] = { 2.5f, 0.0f, 0.0f, 0.0f };
+	REQUIRE(g.Connect(stepNode, "Result", mul, "A", lib, &why));
+	REQUIRE(g.Connect(sunVis, "Visible", mul, "B", lib, &why));
+	REQUIRE(g.Connect(mul, "Result", out, "Color", lib, &why));
+	const std::string assetRel = "Assets/Effects/sun_screen_pos.vfxscreen.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetScreenGraphs(s);
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -5.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+
+	// Find directional light and rotate it so light rays travel toward (-x, -y, -z), putting the sun in front of the +Z camera
+	GameObject* dirObj = nullptr;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.hasLight && obj.lightType == GameObject::LightType::Directional) { dirObj = &obj; break; }
+	}
+	REQUIRE(dirObj != nullptr);
+	dirObj->lightEnabled = true;
+	dirObj->rotation = { 0.08f, 3.14159265f + 0.12f, 0.0f };
+	dirObj->rotationQuat = Quaternion::FromEuler(dirObj->rotation);
+
+	A::AddScreenEffectToScene(s, assetRel);
+	A::ApplySceneScreenEffects(s);
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	auto findBrightCentroid = [&](float& outX, float& outY) -> int {
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool recorded = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		CHECK(recorded);
+		if (!recorded) return 0;
+
+		const uint8_t* pixels = nullptr;
+		const bool mapped = SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&pixels))));
+		CHECK(mapped);
+		if (!mapped) return 0;
+		const uint32_t w = A::GameViewRT(s).GetWidth();
+		const uint32_t h = A::GameViewRT(s).GetHeight();
+		double sx = 0.0, sy = 0.0;
+		int count = 0;
+		for (uint32_t y = 0; y < h; ++y) {
+			const uint8_t* row = pixels + y * rowPitch;
+			for (uint32_t x = 0; x < w; ++x) {
+				if (row[x * 4 + 0] > 200) {
+					sx += static_cast<double>(x) + 0.5;
+					sy += static_cast<double>(y) + 0.5;
+					++count;
+				}
+			}
+		}
+		readback->Unmap(0, nullptr);
+		if (count > 0) {
+			outX = static_cast<float>(sx / count);
+			outY = static_cast<float>(sy / count);
+		}
+		return count;
+	};
+
+	float dotX = 0.0f, dotY = 0.0f;
+	const int litCount = findBrightCentroid(dotX, dotY);
+	REQUIRE(litCount > 0);
+	Vector3 sunDir = { -dirObj->lightDirection.x, -dirObj->lightDirection.y, -dirObj->lightDirection.z };
+	const float len = std::sqrt(sunDir.x * sunDir.x + sunDir.y * sunDir.y + sunDir.z * sunDir.z);
+	sunDir = { sunDir.x / len, sunDir.y / len, sunDir.z / len };
+	const Matrix4x4& vp = A::GameCamera(s).GetViewProjectionMatrix();
+	const float cx = sunDir.x * vp.m[0][0] + sunDir.y * vp.m[1][0] + sunDir.z * vp.m[2][0];
+	const float cy = sunDir.x * vp.m[0][1] + sunDir.y * vp.m[1][1] + sunDir.z * vp.m[2][1];
+	const float cw = sunDir.x * vp.m[0][3] + sunDir.y * vp.m[1][3] + sunDir.z * vp.m[2][3];
+	const float expectedX = ((cx / cw) * 0.5f + 0.5f) * static_cast<float>(A::GameViewRT(s).GetWidth());
+	const float expectedY = (0.5f - (cy / cw) * 0.5f) * static_cast<float>(A::GameViewRT(s).GetHeight());
+	CHECK(std::abs(dotX - expectedX) <= 1.0f);
+	CHECK(std::abs(dotY - expectedY) <= 1.0f);
+
+	// Sun behind camera (light rays travel +Z, so sun sits at -Z behind camera) -> Sun Visible must be 0
+	dirObj->rotation = { 0.0f, 0.0f, 0.0f };
+	dirObj->rotationQuat = Quaternion::Identity();
+	s.Update(0.0f, RizeEngine::GetInput());
+	CHECK(findBrightCentroid(dotX, dotY) == 0);
+}
+
+TEST_CASE(Render, ScreenLutSampleIdentityReturnsInput)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "ScreenLutProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		~Cleanup() {
+			A::SceneScreenEffects(s).clear();
+			A::ApplySceneScreenEffects(s);
+			A::ProjectRoot(s) = root;
+			A::ForgetScreenGraphs(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+
+	// Generate 256 x 16 RGBA8 identity 3D LUT strip (size = 16) as DDS
+	constexpr uint32_t kN = 16;
+	DirectX::ScratchImage lutImg;
+	REQUIRE(SUCCEEDED(lutImg.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, kN * kN, kN, 1, 1)));
+	const DirectX::Image* img = lutImg.GetImage(0, 0, 0);
+	REQUIRE(img != nullptr);
+	for (uint32_t g = 0; g < kN; ++g) {
+		uint8_t* row = img->pixels + g * img->rowPitch;
+		for (uint32_t b = 0; b < kN; ++b) {
+			for (uint32_t r = 0; r < kN; ++r) {
+				const uint32_t x = b * kN + r;
+				row[x * 4 + 0] = static_cast<uint8_t>(std::lround(r * 255.0 / (kN - 1)));
+				row[x * 4 + 1] = static_cast<uint8_t>(std::lround(g * 255.0 / (kN - 1)));
+				row[x * 4 + 2] = static_cast<uint8_t>(std::lround(b * 255.0 / (kN - 1)));
+				row[x * 4 + 3] = 255;
+			}
+		}
+	}
+	const std::string lutRel = "Assets/Effects/identity_lut16.dds";
+	REQUIRE(SUCCEEDED(DirectX::SaveToDDSFile(*img, DirectX::DDS_FLAGS_NONE, (projRoot / lutRel).wstring().c_str())));
+
+	// Scene with colored cubes
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	GameObject& c1 = s.CreateCube("C1", { -1.5f, 0.0f, 0.0f });
+	c1.isLit = false; c1.materialColor = { 0.8f, 0.2f, 0.3f, 1.0f };
+	GameObject& c2 = s.CreateCube("C2", { 0.0f, 0.0f, 0.0f });
+	c2.isLit = false; c2.materialColor = { 0.2f, 0.7f, 0.4f, 1.0f };
+	GameObject& c3 = s.CreateCube("C3", { 1.5f, 0.0f, 0.0f });
+	c3.isLit = false; c3.materialColor = { 0.3f, 0.4f, 0.9f, 1.0f };
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -6.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	const std::vector<float> refSig = CaptureGameViewSignature(s);
+	REQUIRE(!refSig.empty());
+
+	// Screen graph applying identity LUT (size = 16 -> choice index 0)
+	NodeGraph g;
+	g.kind = GraphKind::Screen;
+	const uint32_t out = g.AddNode("Screen Output", 300.0f, 0.0f, lib);
+	const uint32_t lut = g.AddNode("LUT Sample", 100.0f, 0.0f, lib);
+	g.FindMutable(lut)->texts["LUT Texture"] = lutRel;
+	g.FindMutable(lut)->values["Size"] = { 0.0f, 0.0f, 0.0f, 0.0f }; // 16
+	std::string why;
+	REQUIRE(g.Connect(lut, "RGB", out, "Color", lib, &why));
+	const std::string assetRel = "Assets/Effects/identity_lut.vfxscreen.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetScreenGraphs(s);
+
+	A::AddScreenEffectToScene(s, assetRel);
+	A::ApplySceneScreenEffects(s);
+	const std::vector<float> lutSig = CaptureGameViewSignature(s);
+	REQUIRE(!lutSig.empty());
+	CHECK(LargestSignatureDifference(lutSig, refSig) <= 1.0f);
+}
+
+TEST_CASE(Render, CaptureScreenHoldsFrameForPreviousFrameNode)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "ScreenCaptureProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		~Cleanup() {
+			A::ReleaseCapturedScreen(s);
+			A::SceneScreenEffects(s).clear();
+			A::ApplySceneScreenEffects(s);
+			A::ProjectRoot(s) = root;
+			A::ForgetScreenGraphs(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+
+	NodeGraph g;
+	g.kind = GraphKind::Screen;
+	const uint32_t out = g.AddNode("Screen Output", 300.0f, 0.0f, lib);
+	const uint32_t prev = g.AddNode("Previous Frame", 100.0f, 0.0f, lib);
+	std::string why;
+	REQUIRE(g.Connect(prev, "RGB", out, "Color", lib, &why));
+	const GeneratedGraphCode code = GenerateGraphCode(g, lib, kDomainScreen);
+	REQUIRE(code.ok);
+	CHECK(code.readsHistory);
+
+	const std::string assetRel = "Assets/Effects/prev_frame.vfxscreen.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetScreenGraphs(s);
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	GameObject& wall = s.CreateQuad("ColorWall", { 0.0f, 0.0f, 0.0f });
+	wall.scale = { 16.0f, 12.0f, 1.0f };
+	wall.isLit = false;
+	wall.materialColor = { 0.95f, 0.01f, 0.01f, 1.0f }; // bright RED
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -4.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+
+	// Frame 1: capture the RED frame (screen effect intensity 0 so current scene renders normally)
+	A::AddScreenEffectToScene(s, assetRel);
+	A::SceneScreenEffects(s).front().intensity = 0.0f;
+	A::ApplySceneScreenEffects(s);
+	A::CaptureScreen(s);
+	CHECK(A::IsScreenCaptured(s));
+	s.Update(0.0f, RizeEngine::GetInput());
+	(void)CaptureGameViewSignature(s);
+
+	// Frame 2: change wall to bright BLUE, enable Previous Frame at intensity 1.0 -> must show captured RED
+	wall.materialColor = { 0.05f, 0.05f, 0.95f, 1.0f };
+	A::SceneScreenEffects(s).front().intensity = 1.0f;
+	A::ApplySceneScreenEffects(s);
+	s.Update(0.0f, RizeEngine::GetInput());
+	const std::vector<float> heldSig = CaptureGameViewSignature(s);
+	REQUIRE(!heldSig.empty());
+	CHECK(SignatureCell(heldSig, 8, 4, 0) > 200.0f);
+	CHECK(SignatureCell(heldSig, 8, 4, 2) < 60.0f);
+
+	A::ReleaseCapturedScreen(s);
+	CHECK(!A::IsScreenCaptured(s));
 }
 
 
