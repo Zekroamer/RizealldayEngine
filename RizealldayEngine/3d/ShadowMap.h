@@ -34,6 +34,9 @@ public:
 
 	ID3D12PipelineState* GetPipelineState() const { return pipelineState_.Get(); }
 	ID3D12PipelineState* GetInstancedPipelineState() const { return instancedPipelineState_.Get(); }
+	/// Zero-bias depth-only PSOs sharing Shadow.VS / Shadow.Instanced.VS (used by the character depth prepass).
+	ID3D12PipelineState* GetDepthPrepassPipelineState() const { return depthPrepassPso_.Get(); }
+	ID3D12PipelineState* GetDepthPrepassInstancedPipelineState() const { return depthPrepassInstancedPso_.Get(); }
 	ID3D12RootSignature* GetRootSignature() const { return rootSignature_.Get(); }
 	/// A caster PSO with this vertex shader and a pixel shader that clips (Mesh-domain graphs that cut holes);
 	/// same depth bias, format and input layout as the plain one
@@ -54,6 +57,8 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> pipelineState_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> instancedPipelineState_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> depthPrepassPso_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> depthPrepassInstancedPso_;
 	D3D12_INPUT_ELEMENT_DESC inputElements_[7] = {};
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC casterDesc_{}; // the plain caster's description (InputLayout points at inputElements_)
 

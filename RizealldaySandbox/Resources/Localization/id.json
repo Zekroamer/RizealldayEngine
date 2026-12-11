@@ -2083,5 +2083,13 @@
 	"Anime hair angel-ring highlight lobe along the strand direction (Kajiya-Kay).": "Pita kilau angel-ring rambut anime sepanjang arah helai (Kajiya-Kay).",
 	"Shifts the hair highlight lobe along the normal.": "Menggeser pita kilau rambut sepanjang normal.",
 	"Sharpness of the Kajiya-Kay hair highlight band.": "Ketajaman pita kilau rambut Kajiya-Kay.",
-	"Maps a world-space normal into spherical MatCap texture coordinates in camera view space.": "Memetakan normal ruang dunia ke koordinat tekstur bola MatCap dalam ruang kamera."
+	"Maps a world-space normal into spherical MatCap texture coordinates in camera view space.": "Memetakan normal ruang dunia ke koordinat tekstur bola MatCap dalam ruang kamera.",
+	"Contact Shadow": "Bayangan Kontak",
+	"Contact Shadow Caster": "Pencetak Bayangan Kontak",
+	"Contact Length": "Panjang Kontak",
+	"Contact Thickness": "Ketebalan Kontak",
+	"Marches 8 steps toward the key light against the character depth prepass for fine close-range shadows.": "Menelusuri 8 langkah ke arah key light terhadap prepass kedalaman karakter untuk bayangan jarak dekat yang halus.",
+	"Renders this stylized object into the character depth prepass so it casts contact shadows.": "Merender objek bergaya ini ke prepass kedalaman karakter agar mencetak bayangan kontak.",
+	"World-space distance the contact shadow ray marches toward the key light.": "Jarak ruang dunia penelusuran sinar bayangan kontak menuju key light.",
+	"Maximum depth difference (world units) for a character depth sample to count as an occluder.": "Selisih kedalaman maksimum (satuan dunia) agar sampel kedalaman karakter dianggap penghalang."
 }

@@ -81,4 +81,10 @@ struct StylizedMaterialComponent {
 	Vector3 irisCenter = { 0.5f, 0.5f, 0.0f }; // xy = UV center
 	float irisRadius = 0.25f;
 	float eyeShadowDim = 0.25f;
+
+	// Screen-space contact shadows against the character depth prepass (Ticket 11)
+	bool contactShadow = false;
+	bool contactShadowCaster = true;
+	float contactLength = 0.25f;
+	float contactThickness = 0.05f;
 };

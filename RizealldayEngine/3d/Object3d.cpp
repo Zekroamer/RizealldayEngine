@@ -159,16 +159,11 @@ D3D12_GPU_VIRTUAL_ADDRESS Object3d::UploadGraphConstants() const {
     return sDxCommon_ ? sDxCommon_->UploadConstants(graphConstants_) : 0;
 }
 
-D3D12_GPU_VIRTUAL_ADDRESS Object3d::UploadBonePalette() const {
+D3D12_GPU_VIRTUAL_ADDRESS Object3d::UploadIdentityBonePalette() {
     if (!sDxCommon_ || sDxCommon_->IsDeviceLost()) {
         return 0;
     }
     const size_t paletteBytes = sizeof(Matrix4x4) * kMaxBones;
-    if (model_ && model_->HasBones() && bonePalette_.size() == kMaxBones) {
-        return sDxCommon_->UploadData(bonePalette_.data(), paletteBytes);
-    }
-
-    // Shared identity palette, uploaded once per frame for all static meshes
     static uint64_t sIdentityFrame = ~0ull;
     static D3D12_GPU_VIRTUAL_ADDRESS sIdentityAddress = 0;
     if (sIdentityFrame != sDxCommon_->GetFrameIndex() || sIdentityAddress == 0) {
@@ -183,6 +178,17 @@ D3D12_GPU_VIRTUAL_ADDRESS Object3d::UploadBonePalette() const {
         sIdentityFrame = sDxCommon_->GetFrameIndex();
     }
     return sIdentityAddress;
+}
+
+D3D12_GPU_VIRTUAL_ADDRESS Object3d::UploadBonePalette() const {
+    if (!sDxCommon_ || sDxCommon_->IsDeviceLost()) {
+        return 0;
+    }
+    const size_t paletteBytes = sizeof(Matrix4x4) * kMaxBones;
+    if (model_ && model_->HasBones() && bonePalette_.size() == kMaxBones) {
+        return sDxCommon_->UploadData(bonePalette_.data(), paletteBytes);
+    }
+    return UploadIdentityBonePalette();
 }
 
 void Object3d::Draw(ID3D12GraphicsCommandList* cmdList) {

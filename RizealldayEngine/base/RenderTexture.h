@@ -53,6 +53,13 @@ public:
 	ID3D12Resource* GetOpaqueDepthCopyResource() const { return opaqueDepthCopy_.Get(); }
 	uint64_t GetOpaqueCopyCount() const { return opaqueCopyCount_; }
 
+	/// Lazy R32_TYPELESS depth target sized to this view for the stylized character depth prepass (Ticket 11).
+	/// Allocates on first use, transitions to DEPTH_WRITE, binds DSV and clears to 1.0.
+	bool BeginCharacterDepthPass(ID3D12GraphicsCommandList* cmdList, uint32_t dsvIndex);
+	/// Transitions the character depth target to PIXEL_SHADER_RESOURCE so the opaque stylized pass can sample it.
+	void EndCharacterDepthPass(ID3D12GraphicsCommandList* cmdList);
+	ID3D12Resource* GetCharacterDepthResource() const { return characterDepthResource_.Get(); }
+
 	/// Records a copy of the color target into a new readback buffer (call after EndRender, map it after the frame's fence).
 	/// The buffer holds tightly addressed rows of outRowPitch bytes.
 	bool RecordReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch);
@@ -109,4 +116,10 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12Resource> opaqueColorCopy_ = nullptr;
 	Microsoft::WRL::ComPtr<ID3D12Resource> opaqueDepthCopy_ = nullptr;
 	uint64_t opaqueCopyCount_ = 0;
+
+	// Lazy view-sized R32_TYPELESS depth target for stylized contact shadows (allocated only when used)
+	Microsoft::WRL::ComPtr<ID3D12Resource> characterDepthResource_ = nullptr;
+	D3D12_CPU_DESCRIPTOR_HANDLE characterDepthDsvHandle_{};
+	uint32_t characterDepthDsvIndex_ = 0xFFFFFFFFu;
+	D3D12_RESOURCE_STATES characterDepthState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
 };

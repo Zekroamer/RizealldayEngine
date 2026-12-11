@@ -12324,6 +12324,129 @@ TEST_CASE(Render, AnimeSkinTemplateRendersLitAndShadowSplit)
 	CHECK(rightLuma > leftLuma + 40.0f);
 }
 
+TEST_CASE(Render, StylizedContactShadowDarkensUnderFloatingBox)
+{
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
+	struct Cleanup {
+		EditorSuite& s;
+		float ambient;
+		DirectionalLightData dirLight;
+		~Cleanup() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
+		}
+	} cleanup{ s, savedAmbient, savedDirLight };
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	s.PostSettings().environmentIntensity = 0.0f;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.name == "Ground Plane") obj.isActive = false;
+	}
+	uint32_t dirLightId = 0;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.hasLight && obj.lightType == GameObject::LightType::Directional) { dirLightId = obj.id; break; }
+	}
+	REQUIRE(dirLightId != 0);
+	{
+		GameObject* dl = s.FindGameObjectById(dirLightId, false);
+		dl->rotation = { 1.5707963f, 0.0f, 0.0f }; // sun straight from above (+Y -> -Y)
+		dl->rotationQuat = Quaternion::FromEuler(dl->rotation);
+		dl->lightColor = { 1.0f, 1.0f, 1.0f };
+		dl->lightIntensity = 1.0f;
+		dl->lightCastShadow = false; // regular shadow map off so only contact shadows can darken the plane
+	}
+	if (A::Lights(s)) A::Lights(s)->SetAmbientIntensity(0.0f);
+
+	const uint32_t planeId = s.CreatePlane("ContactPlane", { 0.0f, 0.0f, 0.0f }).id;
+	{
+		GameObject* plane = s.FindGameObjectById(planeId, false);
+		plane->materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+		plane->receiveShadow = false;
+		s.AddComponentByName(*plane, kStylizedMaterialComponent);
+		auto* st = plane->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+		REQUIRE(st != nullptr);
+		st->shadowTint = { 0.30f, 0.30f, 0.40f };
+		st->midTint = { 0.70f, 0.70f, 0.75f };
+		st->litTint = { 1.0f, 1.0f, 1.0f };
+		st->receiveShadow = false;
+		st->terminatorStrength = 0.0f;
+		st->rimStrength = 0.0f;
+		st->ambientStrength = 0.0f;
+		st->contactShadow = true;
+		st->contactShadowCaster = true;
+		st->contactLength = 0.25f;
+		st->contactThickness = 0.08f;
+	}
+
+	// Small 10 x 6 x 6 cm box floating 2 cm (0.02 m) above the plane: y in [0.02, 0.08]
+	const uint32_t boxId = s.CreateCube("FloatingBox", { 0.0f, 0.05f, 0.0f }).id;
+	{
+		GameObject* box = s.FindGameObjectById(boxId, false);
+		box->scale = { 0.10f, 0.06f, 0.06f };
+		box->materialColor = { 0.8f, 0.8f, 0.8f, 1.0f };
+		box->castShadow = false;
+		s.AddComponentByName(*box, kStylizedMaterialComponent);
+		auto* st = box->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+		REQUIRE(st != nullptr);
+		st->contactShadow = false;
+		st->contactShadowCaster = true;
+	}
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.22f, -0.75f };
+	cam->rotation = { 0.2853f, 0.0f, 0.0f }; // aims straight at (0, 0, 0) underneath the 2 cm gap
+	cam->rotationQuat = Quaternion::FromEuler(cam->rotation);
+
+	auto measure = [&](bool enableContact, float& outUnderBox, float& outOpenPlane) {
+		GameObject* plane = s.FindGameObjectById(planeId, false);
+		REQUIRE(plane != nullptr);
+		auto* st = plane->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+		REQUIRE(st != nullptr);
+		st->contactShadow = enableContact;
+		s.Update(0.0f, RizeEngine::GetInput());
+
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool recorded = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		REQUIRE(recorded);
+
+		const uint32_t w = A::GameViewRT(s).GetWidth();
+		const uint32_t h = A::GameViewRT(s).GetHeight();
+		const uint8_t* ptr = nullptr;
+		REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr)))));
+		auto lumaAt = [&](uint32_t x, uint32_t y) {
+			const size_t i = static_cast<size_t>(y) * rowPitch + static_cast<size_t>(x) * 4;
+			return (static_cast<float>(ptr[i]) + static_cast<float>(ptr[i + 1]) + static_cast<float>(ptr[i + 2])) / 3.0f;
+		};
+		outUnderBox = lumaAt(w / 2, h / 2);
+		outOpenPlane = lumaAt(w / 4, h / 2);
+		readback->Unmap(0, nullptr);
+	};
+
+	float underOn = 0.0f, openOn = 0.0f;
+	measure(true, underOn, openOn);
+	float underOff = 0.0f, openOff = 0.0f;
+	measure(false, underOff, openOff);
+
+	CHECK_MSG(openOn > 215.0f, std::format("open plane with contact shadow on should stay lit ({:.1f})", openOn));
+	CHECK_MSG(underOff > 215.0f, std::format("under box with contact shadow off should stay lit ({:.1f})", underOff));
+	CHECK_MSG(underOn < underOff - 40.0f, std::format("under box should darken with contact shadow on ({:.1f} vs {:.1f})", underOn, underOff));
+	CHECK_MSG(underOn > 60.0f, std::format("contact shadow should land on shadowTint, never pure black ({:.1f})", underOn));
+}
+
 
 TEST_CASE(Vfx, TrailFollowsAndAgesAway)
 {

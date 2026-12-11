@@ -57,6 +57,8 @@ public:
 	/// Uploads this frame's bone palette (b1 VS, 128 matrices) and returns its GPU address.
 	/// Meshes without bones share one identity palette per frame instead of uploading 8 KB each.
 	D3D12_GPU_VIRTUAL_ADDRESS UploadBonePalette() const;
+	/// Shared per-frame identity bone palette for static meshes drawn without an Object3d instance.
+	static D3D12_GPU_VIRTUAL_ADDRESS UploadIdentityBonePalette();
 
 	/// Blend mode for rendering (default: Opaque)
 	BlendMode blendMode = BlendMode::Opaque;

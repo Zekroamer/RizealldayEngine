@@ -194,13 +194,22 @@ void EditorSuite::RegisterMaterialComponent()
 		tipField(RIZE_FIELD(StylizedMaterialComponent, irisDepth, ComponentFieldType::Float, 0.0f, 0.5f), "Parallax refraction depth inside the iris circle."),
 		tipField(RIZE_FIELD(StylizedMaterialComponent, irisCenter, ComponentFieldType::Vector3, 0.0f, 1.0f), "UV centre (X, Y) of the iris circle for parallax shift."),
 		tipField(RIZE_FIELD(StylizedMaterialComponent, irisRadius, ComponentFieldType::Float, 0.0f, 1.0f), "UV radius of the iris parallax region."),
-		tipField(RIZE_FIELD(StylizedMaterialComponent, eyeShadowDim, ComponentFieldType::Float, 0.0f, 1.0f), "How much cast shadows gently dim the eye (0 = always full lit tint).")
+		tipField(RIZE_FIELD(StylizedMaterialComponent, eyeShadowDim, ComponentFieldType::Float, 0.0f, 1.0f), "How much cast shadows gently dim the eye (0 = always full lit tint)."),
+
+		// Contact shadows (Ticket 11)
+		tipField(RIZE_FIELD(StylizedMaterialComponent, contactShadow, ComponentFieldType::Bool, 0.0f, 0.0f), "Marches 8 steps toward the key light against the character depth prepass for fine close-range shadows."),
+		tipField(RIZE_FIELD(StylizedMaterialComponent, contactShadowCaster, ComponentFieldType::Bool, 0.0f, 0.0f), "Renders this stylized object into the character depth prepass so it casts contact shadows."),
+		tipField(RIZE_FIELD(StylizedMaterialComponent, contactLength, ComponentFieldType::Float, 0.01f, 2.0f), "World-space distance the contact shadow ray marches toward the key light."),
+		tipField(RIZE_FIELD(StylizedMaterialComponent, contactThickness, ComponentFieldType::Float, 0.005f, 1.0f), "Maximum depth difference (world units) for a character depth sample to count as an occluder.")
 	});
 	stylized.fieldShown = [](const void* data, const ComponentField& field) {
 		const auto* st = static_cast<const StylizedMaterialComponent*>(data);
 		const std::string_view n = field.name;
 		if (n == "keyYaw" || n == "keyPitch" || n == "keyColor" || n == "keyIntensity") {
 			return st->keyLightMode == static_cast<int>(StylizedKeyLightMode::FollowCamera);
+		}
+		if (n == "contactLength" || n == "contactThickness") {
+			return st->contactShadow;
 		}
 		if (n == "sdfTexture" || n == "faceRight" || n == "faceForward" || n == "flipForward" || n == "sdfBias" || n == "sdfSoftness" || n == "headBone") {
 			return st->part == static_cast<int>(StylizedPart::Face);
@@ -545,6 +554,12 @@ bool EditorSuite::ApplyStylizedMaterial(GameObject& obj, Material& material, Mat
 		maps.stylizedRamp != 0 ? 1.0f : 0.0f,
 		std::clamp(st->rampRow, 0.0f, 1.0f),
 		hasPartTex ? 1.0f : 0.0f,
+		0.0f
+	};
+	material.stylizedContactShadow = {
+		st->contactShadow ? 1.0f : 0.0f,
+		(std::max)(st->contactLength, 0.0f),
+		(std::max)(st->contactThickness, 0.001f),
 		0.0f
 	};
 	return true;

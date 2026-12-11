@@ -12,10 +12,15 @@ ShadowMap::~ShadowMap()
 		if (textureResource_) dxCommon_->DeferRelease(textureResource_);
 		if (pipelineState_) dxCommon_->DeferRelease(pipelineState_);
 		if (instancedPipelineState_) dxCommon_->DeferRelease(instancedPipelineState_);
+		if (depthPrepassPso_) dxCommon_->DeferRelease(depthPrepassPso_);
+		if (depthPrepassInstancedPso_) dxCommon_->DeferRelease(depthPrepassInstancedPso_);
 		if (rootSignature_) dxCommon_->DeferRelease(rootSignature_);
 	}
 	textureResource_.Reset();
 	pipelineState_.Reset();
+	instancedPipelineState_.Reset();
+	depthPrepassPso_.Reset();
+	depthPrepassInstancedPso_.Reset();
 	rootSignature_.Reset();
 }
 
@@ -202,6 +207,16 @@ void ShadowMap::CreatePipeline(DXCManager* dxc, ID3D12RootSignature* rootSignatu
 	assert(instancedBlob != nullptr);
 	psoDesc.VS = { instancedBlob->GetBufferPointer(), instancedBlob->GetBufferSize() };
 	hr = device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&instancedPipelineState_));
+	assert(SUCCEEDED(hr));
+
+	// Zero-bias depth-only PSOs for the view-space character depth prepass (contact shadows)
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC prepassDesc = casterDesc_;
+	prepassDesc.RasterizerState.DepthBias = 0;
+	prepassDesc.RasterizerState.SlopeScaledDepthBias = 0.0f;
+	hr = device->CreateGraphicsPipelineState(&prepassDesc, IID_PPV_ARGS(&depthPrepassPso_));
+	assert(SUCCEEDED(hr));
+	prepassDesc.VS = { instancedBlob->GetBufferPointer(), instancedBlob->GetBufferSize() };
+	hr = device->CreateGraphicsPipelineState(&prepassDesc, IID_PPV_ARGS(&depthPrepassInstancedPso_));
 	assert(SUCCEEDED(hr));
 }
 

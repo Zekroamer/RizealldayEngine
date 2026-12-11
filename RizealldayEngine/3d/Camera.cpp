@@ -4,7 +4,7 @@
 #include <algorithm>
 
 DirectXCommon* Camera::sDxCommon_ = nullptr;
-CameraForGPU Camera::sDefaultData_ = { { 0.0f, 0.0f, -10.0f }, 0.0f, Mathematics::MakeIdentity4x4(), 0u, 0.1f, 1000.0f, 0.0f };
+CameraForGPU Camera::sDefaultData_ = { { 0.0f, 0.0f, -10.0f }, 0.0f, Mathematics::MakeIdentity4x4(), 0u, 0.1f, 1000.0f, 0.0f, Mathematics::MakeIdentity4x4(), 0u, { 0u, 0u, 0u } };
 uint64_t Camera::sDefaultUploadFrame_ = UINT64_MAX;
 D3D12_GPU_VIRTUAL_ADDRESS Camera::sDefaultUploadAddress_ = 0;
 
@@ -60,6 +60,8 @@ void Camera::Initialize() {
     data_.nearClip = nearClip;
     data_.farClip = farClip;
     data_.isOrtho = orthographic ? 1.0f : 0.0f;
+    data_.viewProj = matViewProjection_;
+    data_.frameIndex = sDxCommon_ ? static_cast<uint32_t>(sDxCommon_->GetFrameIndex() & 0xFFFFFFFFull) : 0u;
     ++version_;
 }
 
@@ -75,5 +77,7 @@ void Camera::Update() {
     data_.nearClip = nearClip;
     data_.farClip = farClip;
     data_.isOrtho = orthographic ? 1.0f : 0.0f;
+    data_.viewProj = matViewProjection_;
+    data_.frameIndex = sDxCommon_ ? static_cast<uint32_t>(sDxCommon_->GetFrameIndex() & 0xFFFFFFFFull) : 0u;
     ++version_;
 }

@@ -1593,9 +1593,11 @@ private:
 	void ReleaseCapturedScreen();
 	bool IsScreenCaptured() const;
 	bool NeedsReleaseSceneGbuffer() const;
+	D3D12_GPU_DESCRIPTOR_HANDLE RenderCharacterDepthPrepass(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target, uint32_t viewIndex, bool evaluateBones);
 	D3D12_GPU_DESCRIPTOR_HANDLE BindViewTextures(uint32_t viewIndex, const RenderTexture& target, bool includeOpaqueCopy = false, ID3D12Resource* historyRes = nullptr);
 	ViewTextures viewTextures_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE lastViewTables_[ViewTextures::kMaxViews]{};
+	bool viewHasCharacterDepth_[2]{};
 	SceneGbuffer::ViewMode sceneViewMode_ = SceneGbuffer::ViewMode::Lit; // Edit only, not saved
 	PostProcess postProcess_{};
 	PostProcess scenePostProcess_{}; // Scene view preview of the game look (editor only)

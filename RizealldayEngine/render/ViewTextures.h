@@ -13,7 +13,9 @@ class DirectXCommon;
 class ViewTextures {
 public:
 	static constexpr uint32_t kSlotCount = static_cast<uint32_t>(SceneGbuffer::ViewTextureSlot::Count);
-	static constexpr uint32_t kMaxViews = 3; // 0 = Scene view, 1 = Game view, 2 = Preview / fallback
+	static constexpr uint32_t kMaxViews = 5; // 0 = Scene post, 1 = Game post, 2 = Neutral fallback, 3 = Scene opaque, 4 = Game opaque
+	static constexpr uint32_t kNeutralViewIndex = 2;
+	static constexpr uint32_t kOpaqueViewBase = 3;
 
 	struct Bindings {
 		std::array<ID3D12Resource*, kSlotCount> resources{};

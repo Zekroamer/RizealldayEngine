@@ -686,8 +686,8 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	editorCamera_.debugViewMode = static_cast<uint32_t>(activeViewMode);
 	editorCamera_.aspectRatio = sceneViewAspect_;
 	editorCamera_.Update();
-	Object3d::StaticSetViewTextures(neutralViewTable);
 	prepareView(editorCamera_, editSceneRT_);
+	Object3d::StaticSetViewTextures(RenderCharacterDepthPrepass(cmdList, editorCamera_, editSceneRT_, 0, true));
 	editSceneRT_.BeginRender();
 	skybox_.Draw(cmdList, editorCamera_);
 	editSceneRT_.BeginOpaqueMrt(cmdList);
@@ -739,11 +739,15 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	}
 	if (renderGameView) {
 	RIZE_PROFILE_CPU("Record Game View");
-	Object3d::StaticSetViewTextures(neutralViewTable);
+	D3D12_GPU_DESCRIPTOR_HANDLE gameOpaqueViewTable = neutralViewTable;
 	if (gameCamera_) {
 		prepareView(*gameCamera_, gameSceneRT_);
 		setPostCamera(postProcess_, *gameCamera_);
+		gameOpaqueViewTable = RenderCharacterDepthPrepass(cmdList, *gameCamera_, gameSceneRT_, 1, !sceneViewRenderedThisFrame_);
+	} else {
+		viewHasCharacterDepth_[1] = false;
 	}
+	Object3d::StaticSetViewTextures(gameOpaqueViewTable);
 	gameSceneRT_.BeginRender();
 	if (gameCamera_) {
 		skybox_.Draw(cmdList, *gameCamera_);
@@ -849,7 +853,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	} else if (!wantGbuffer && gameSceneRT_.HasSceneGbuffer()) {
 		gameSceneRT_.DisableSceneGbuffer();
 	}
-	Object3d::StaticSetViewTextures(neutralViewTable);
+	D3D12_GPU_DESCRIPTOR_HANDLE releaseOpaqueViewTable = neutralViewTable;
 	if (gameCamera_) {
 		// The game's window decides its shape (any resolution, windowed or full screen)
 		gameCamera_->debugViewMode = 0;
@@ -857,7 +861,11 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		gameCamera_->Update();
 		prepareView(*gameCamera_, gameSceneRT_);
 		setPostCamera(postProcess_, *gameCamera_);
+		releaseOpaqueViewTable = RenderCharacterDepthPrepass(cmdList, *gameCamera_, gameSceneRT_, 1, true);
+	} else {
+		viewHasCharacterDepth_[1] = false;
 	}
+	Object3d::StaticSetViewTextures(releaseOpaqueViewTable);
 	RIZE_PROFILE_GPU(cmdList, "Game View");
 	gameSceneRT_.BeginRender();
 	if (gameCamera_) {
@@ -916,6 +924,107 @@ bool EditorSuite::NeedsReleaseSceneGbuffer() const
 	return postProcess_.AnyEffectReadsNormals();
 }
 
+D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::RenderCharacterDepthPrepass(
+	ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target, uint32_t viewIndex, bool evaluateBones)
+{
+	const D3D12_GPU_DESCRIPTOR_HANDLE neutral = viewTextures_.GetNeutralTable();
+	if (viewIndex < 2) viewHasCharacterDepth_[viewIndex] = false;
+	if (!cmdList || !dxCommon_ || dxCommon_->IsDeviceLost() || !shadowMap_.GetDepthPrepassPipelineState()) return neutral;
+
+	bool anyReceiver = false;
+	struct DepthCaster {
+		GameObject* obj = nullptr;
+		Model* model = nullptr;
+	};
+	std::vector<DepthCaster> casters;
+	const Frustum frustum = Frustum::ExtractFromViewProjection(camera.GetViewProjectionMatrix());
+	for (auto& obj : gameObjects_) {
+		if (!obj.isActive || !obj.hasMesh || !obj.meshEnabled || EffectLayerHidden(obj.id)) continue;
+		const auto* st = obj.components.Empty() ? nullptr : obj.components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+		if (!st) continue;
+		if (st->contactShadow) anyReceiver = true;
+		if (!st->contactShadowCaster) continue;
+		Model* model = ResolveMeshModel(obj);
+		if (!model) continue;
+		if (enableFrustumCulling_ && !frustum.IsAABBVisible(CullingBounds(obj, *model, obj.worldMatrix, model->GetAnimationCount() > 0))) {
+			continue;
+		}
+		casters.push_back({ &obj, model });
+	}
+	if (!anyReceiver || casters.empty()) return neutral;
+
+	const uint32_t dsvIndex = DirectXCommon::kCharacterDepthDsvBaseIndex + viewIndex;
+	if (!target.BeginCharacterDepthPass(cmdList, dsvIndex)) return neutral;
+
+	{
+		RIZE_PROFILE_GPU(cmdList, "Character Depth");
+		cmdList->SetGraphicsRootSignature(shadowMap_.GetRootSignature());
+		cmdList->SetPipelineState(shadowMap_.GetDepthPrepassPipelineState());
+
+		const Matrix4x4& viewProj = camera.GetViewProjectionMatrix();
+		std::unordered_map<Model*, std::vector<Matrix4x4>> instances;
+		WorldTransform depthTransform;
+		depthTransform.Initialize();
+
+		for (const DepthCaster& caster : casters) {
+			if (enableInstancing_ && !caster.model->HasBones()) {
+				instances[caster.model].push_back(Mathematics::Multiply(caster.obj->worldMatrix, viewProj));
+				continue;
+			}
+			GameObject& obj = *caster.obj;
+			Vector3 wPos{};
+			Quaternion wRot = Quaternion::Identity();
+			Vector3 wScale{};
+			GetWorldTRS(obj, wPos, wRot, wScale);
+			depthTransform.translation = wPos;
+			depthTransform.rotation = (obj.parentId == -1) ? obj.rotation : wRot.ToEuler();
+			depthTransform.scale = wScale;
+			depthTransform.rotationQuat = wRot;
+			depthTransform.UpdateMatrix(viewProj);
+
+			const D3D12_GPU_VIRTUAL_ADDRESS transformAddr = depthTransform.Upload();
+			if (transformAddr == 0) continue;
+			cmdList->SetGraphicsRootConstantBufferView(1, transformAddr);
+
+			D3D12_GPU_VIRTUAL_ADDRESS boneAddr = 0;
+			if (caster.model->HasBones()) {
+				const bool fresh = !obj.editObject3d || obj.editObject3d->GetModel() != caster.model;
+				Object3d* obj3d = EnsureEditObject3d(obj);
+				if (obj3d && (evaluateBones || fresh)) {
+					obj3d->SetCamera(const_cast<Camera*>(&camera));
+					obj3d->Update(0.0f);
+				}
+				boneAddr = obj3d ? obj3d->UploadBonePalette() : Object3d::UploadIdentityBonePalette();
+			} else {
+				boneAddr = Object3d::UploadIdentityBonePalette();
+			}
+			if (boneAddr == 0) continue;
+			cmdList->SetGraphicsRootConstantBufferView(4, boneAddr);
+			caster.model->DrawGeometry(cmdList);
+		}
+
+		if (!instances.empty()) {
+			cmdList->SetPipelineState(shadowMap_.GetDepthPrepassInstancedPipelineState());
+			for (const auto& [model, matrices] : instances) {
+				if (matrices.empty()) continue;
+				const D3D12_GPU_VIRTUAL_ADDRESS address = dxCommon_->UploadData(matrices.data(), matrices.size() * sizeof(Matrix4x4));
+				if (address == 0) continue;
+				cmdList->SetGraphicsRootShaderResourceView(14, address);
+				model->DrawGeometry(cmdList, static_cast<UINT>(matrices.size()));
+			}
+		}
+	}
+
+	target.EndCharacterDepthPass(cmdList);
+	if (viewIndex < 2) viewHasCharacterDepth_[viewIndex] = true;
+
+	ViewTextures::Bindings opaqueBindings{};
+	if (ID3D12Resource* charDepth = target.GetCharacterDepthResource()) {
+		opaqueBindings.Set(SceneGbuffer::ViewTextureSlot::CharacterDepth, charDepth, DXGI_FORMAT_R32_FLOAT);
+	}
+	return viewTextures_.Bind(ViewTextures::kOpaqueViewBase + viewIndex, opaqueBindings);
+}
+
 D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::BindViewTextures(uint32_t viewIndex, const RenderTexture& target, bool includeOpaqueCopy, ID3D12Resource* historyRes)
 {
 	ViewTextures::Bindings bindings{};
@@ -929,6 +1038,11 @@ D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::BindViewTextures(uint32_t viewIndex, co
 		}
 		if (ID3D12Resource* opaqueDepth = target.GetOpaqueDepthCopyResource()) {
 			bindings.Set(SceneGbuffer::ViewTextureSlot::OpaqueDepth, opaqueDepth, DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
+		}
+	}
+	if (viewIndex < 2 && viewHasCharacterDepth_[viewIndex]) {
+		if (ID3D12Resource* charDepth = target.GetCharacterDepthResource()) {
+			bindings.Set(SceneGbuffer::ViewTextureSlot::CharacterDepth, charDepth, DXGI_FORMAT_R32_FLOAT);
 		}
 	}
 	if (historyRes) {

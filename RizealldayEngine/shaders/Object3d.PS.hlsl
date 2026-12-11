@@ -38,6 +38,7 @@ struct Material
     float32_t4 stylizedPartColor;
     float32_t4 stylizedPartParamsA;
     float32_t4 stylizedPartParamsB;
+    float32_t4 stylizedContactShadow;
 };
 
 struct DirectionalLightData
@@ -96,6 +97,9 @@ struct CameraForGPU
     float32_t nearClip;
     float32_t farClip;
     float32_t isOrtho;
+    float32_t4x4 viewProj;
+    uint frameIndex;
+    uint3 pad;
 };
 
 ConstantBuffer<CameraForGPU> gCamera : register(b2);
@@ -629,7 +633,8 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
 
         const float32_t3 keyL = normalize(gMaterial.stylizedKeyDirAndFlags.xyz + float32_t3(0.0f, 1e-6f, 0.0f));
         const float32_t3 keyColor = gMaterial.stylizedKeyColorAndPart.xyz;
-        float32_t ndotl = dot(N, keyL);
+        const float32_t geomNdotL = dot(N, keyL);
+        float32_t ndotl = geomNdotL;
 
         // Ticket 07: Face SDF shadow (replaces N.L with art-directed SDF threshold when part == Face and SDF texture is set)
         if (stylizedPart == 1 && gMaterial.stylizedRampFlags.z > 0.5f)
@@ -654,6 +659,68 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
             if (stylizedPart != 3)
             {
                 ndotl = lerp(-1.0f, ndotl, castShadowFactor);
+            }
+        }
+
+        // Ticket 11: Screen-space contact shadow raymarch against the per-view character depth prepass (8 steps)
+        if (stylizedPart != 3 && gMaterial.stylizedContactShadow.x > 0.5f && geomNdotL > 0.05f && gMaterial.stylizedContactShadow.y > 1e-4f)
+        {
+            const float32_t contactLength = gMaterial.stylizedContactShadow.y;
+            const float32_t contactThickness = max(gMaterial.stylizedContactShadow.z, 1e-3f);
+            const float32_t3 rayStart = worldPos + N * 0.002f;
+            const float32_t3 rayEnd = rayStart + keyL * contactLength;
+            const float32_t4 startClip = mul(float32_t4(rayStart, 1.0f), gCamera.viewProj);
+            const float32_t4 endClip = mul(float32_t4(rayEnd, 1.0f), gCamera.viewProj);
+            if (startClip.w > 1e-4f)
+            {
+                const float32_t2 startUv = float32_t2((startClip.x / startClip.w) * 0.5f + 0.5f, 0.5f - (startClip.y / startClip.w) * 0.5f);
+                float32_t rayPxFade = 1.0f;
+                if (endClip.w > 1e-4f)
+                {
+                    const float32_t2 endUv = float32_t2((endClip.x / endClip.w) * 0.5f + 0.5f, 0.5f - (endClip.y / endClip.w) * 0.5f);
+                    const float32_t rayPxLen = length((endUv - startUv) * screenSize);
+                    rayPxFade = smoothstep(1.0f, 2.5f, rayPxLen);
+                }
+                if (rayPxFade > 1e-4f)
+                {
+                    const uint frameMod = gCamera.frameIndex & 63u;
+                    const float32_t2 jitterCoord = input.position.xy + float32_t2(float32_t(frameMod) * 5.588238f, float32_t(frameMod) * 7.131917f);
+                    const float32_t jitter = frac(52.9829189f * frac(dot(jitterCoord, float32_t2(0.06711056f, 0.00583715f))));
+                    const float32_t selfBias = max(0.002f, abs(viewDepth) * 0.001f);
+                    float32_t occluded = 0.0f;
+                    [unroll]
+                    for (int stepIdx = 0; stepIdx < 8; ++stepIdx)
+                    {
+                        const float32_t t = (float32_t(stepIdx) + 0.25f + 0.75f * jitter) * 0.125f;
+                        const float32_t3 stepPos = rayStart + keyL * (t * contactLength);
+                        const float32_t4 stepClip = mul(float32_t4(stepPos, 1.0f), gCamera.viewProj);
+                        if (stepClip.w > 1e-4f)
+                        {
+                            const float32_t3 stepNdc = stepClip.xyz / stepClip.w;
+                            const float32_t2 stepUv = float32_t2(stepNdc.x * 0.5f + 0.5f, 0.5f - stepNdc.y * 0.5f);
+                            if (stepUv.x >= 0.0f && stepUv.x <= 1.0f && stepUv.y >= 0.0f && stepUv.y <= 1.0f
+                                && stepNdc.z >= 0.0f && stepNdc.z <= 1.0f)
+                            {
+                                const float32_t2 safeUv = clamp(stepUv, float32_t2(0.0f, 0.0f), float32_t2(1.0f, 1.0f));
+                                const float32_t rawCharDepth = gViewCharacterDepth.SampleLevel(gPointClampSampler, safeUv, 0.0f);
+                                if (rawCharDepth < 0.99999f)
+                                {
+                                    const float32_t stepLinearZ = MeshLinearizeDepth(stepNdc.z);
+                                    const float32_t charLinearZ = MeshLinearizeDepth(rawCharDepth);
+                                    const float32_t depthDiff = stepLinearZ - charLinearZ;
+                                    if (depthDiff > selfBias && depthDiff < contactThickness)
+                                    {
+                                        const float32_t distFade = 1.0f - smoothstep(0.75f, 1.0f, t);
+                                        occluded = max(occluded, distFade);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    const float32_t ndotlFade = smoothstep(0.05f, 0.15f, geomNdotL);
+                    const float32_t contactVisibility = 1.0f - occluded * ndotlFade * rayPxFade;
+                    ndotl = lerp(-1.0f, ndotl, contactVisibility);
+                }
             }
         }
 

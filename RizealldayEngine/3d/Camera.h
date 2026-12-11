@@ -16,6 +16,9 @@ struct CameraForGPU {
 	float nearClip = 0.1f;
 	float farClip = 1000.0f;
 	float isOrtho = 0.0f; // 1.0 = orthographic projection, 0.0 = perspective
+	Matrix4x4 viewProj = {};
+	uint32_t frameIndex = 0;
+	uint32_t pad[3] = {};
 };
 
 class Camera {

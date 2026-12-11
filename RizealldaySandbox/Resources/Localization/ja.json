@@ -2083,5 +2083,13 @@
 	"Anime hair angel-ring highlight lobe along the strand direction (Kajiya-Kay).": "毛束方向に沿ったアニメ髪の天使の輪ハイライト（Kajiya-Kay）。",
 	"Shifts the hair highlight lobe along the normal.": "髪ハイライトの帯を法線方向へずらします。",
 	"Sharpness of the Kajiya-Kay hair highlight band.": "Kajiya-Kay 髪ハイライト帯の鋭さ。",
-	"Maps a world-space normal into spherical MatCap texture coordinates in camera view space.": "ワールド空間の法線をカメラビュー空間の球面 MatCap テクスチャ座標に変換します。"
+	"Maps a world-space normal into spherical MatCap texture coordinates in camera view space.": "ワールド空間の法線をカメラビュー空間の球面 MatCap テクスチャ座標に変換します。",
+	"Contact Shadow": "コンタクトシャドウ",
+	"Contact Shadow Caster": "コンタクトシャドウ投影",
+	"Contact Length": "コンタクト長さ",
+	"Contact Thickness": "コンタクト厚み",
+	"Marches 8 steps toward the key light against the character depth prepass for fine close-range shadows.": "キャラクター深度プリパスに対してキーライト方向へ 8 ステップ探索し、細かな近接影を描きます。",
+	"Renders this stylized object into the character depth prepass so it casts contact shadows.": "この Stylized オブジェクトをキャラクター深度プリパスへ描画し、コンタクトシャドウを落とします。",
+	"World-space distance the contact shadow ray marches toward the key light.": "コンタクトシャドウのレイがキーライト方向へ進むワールド距離。",
+	"Maximum depth difference (world units) for a character depth sample to count as an occluder.": "キャラクター深度サンプルを遮蔽物とみなす最大の深度差（ワールド単位）。"
 }

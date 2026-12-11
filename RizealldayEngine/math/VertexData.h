@@ -53,8 +53,9 @@ struct Material {
 	Vector4 stylizedPartColor{ 1.0f, 0.95f, 0.90f, 1.0f };              // Ticket 08 Hair highlightColor (w = strandAxis) / Ticket 09 Eye (w = matcapBlend)
 	Vector4 stylizedPartParamsA{ 64.0f, 0.6f, 24.0f, 0.25f };           // Ticket 08 Hair / Ticket 09 Eye params
 	Vector4 stylizedPartParamsB{ 0.0f, 0.15f, 0.7f, 0.0f };             // Ticket 08 Hair / Ticket 09 Eye params
+	Vector4 stylizedContactShadow{ 0.0f, 0.25f, 0.05f, 0.0f };          // Ticket 11 Contact shadow: x = enabled, y = length, z = thickness, w = pad
 };
-static_assert(sizeof(Material) == 352, "Keep Material size in sync with Object3d.PS.hlsl");
+static_assert(sizeof(Material) == 368, "Keep Material size in sync with Object3d.PS.hlsl");
 
 // Texture handles of the PBR maps; 0 = what the mesh brought along, else the neutral default
 /// Root parameter 15 (b4) of a Mesh-domain graph draw: Graph parameter values (slot = parameter index) and VAT playback.

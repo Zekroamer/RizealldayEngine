@@ -184,5 +184,5 @@ D3D12_GPU_DESCRIPTOR_HANDLE ViewTextures::GetNeutralTable()
 {
 	if (!dxCommon_ || dxCommon_->IsDeviceLost()) return {};
 	const Bindings empty{};
-	return Bind(kMaxViews - 1, empty);
+	return Bind(kNeutralViewIndex, empty);
 }
