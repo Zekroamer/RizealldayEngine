@@ -301,6 +301,49 @@ float32_t3 TiltNormalWithTangent(
     return TiltNormal(N, dp1, dp2, duv1, duv2, tilt, z);
 }
 
+// World-space orthonormal tangent and bitangent for Mesh-domain graph nodes:
+// prefers vertex tangent (Gram-Schmidt against N), falls back to UV screen-space derivatives,
+// and finally to an arbitrary basis perpendicular to N if UVs are degenerate.
+void MeshWorldTangentFrame(
+    float32_t3 N, float32_t4 tangent, float32_t3 worldPos, float32_t2 uv,
+    out float32_t3 outT, out float32_t3 outB)
+{
+    if (dot(tangent.xyz, tangent.xyz) > 1e-6f)
+    {
+        float32_t3 T = tangent.xyz - N * dot(tangent.xyz, N);
+        const float32_t lenT = length(T);
+        if (lenT > 1e-4f)
+        {
+            outT = T / lenT;
+            outB = cross(N, outT) * (tangent.w < 0.0f ? -1.0f : 1.0f);
+            return;
+        }
+    }
+    const float32_t3 dp1 = ddx(worldPos);
+    const float32_t3 dp2 = ddy(worldPos);
+    const float32_t2 duv1 = ddx(uv);
+    const float32_t2 duv2 = ddy(uv);
+    const float32_t3 perp2 = cross(dp2, N);
+    const float32_t3 perp1 = cross(N, dp1);
+    const float32_t det = dot(dp1, perp2);
+    if (abs(det) > 1e-8f)
+    {
+        const float32_t3 T = (perp2 * duv1.x + perp1 * duv2.x) / det;
+        const float32_t3 B = (perp2 * duv1.y + perp1 * duv2.y) / det;
+        const float32_t lenT = length(T);
+        const float32_t lenB = length(B);
+        if (lenT > 1e-5f && lenB > 1e-5f)
+        {
+            outT = T / lenT;
+            outB = B / lenB;
+            return;
+        }
+    }
+    const float32_t3 helper = abs(N.y) < 0.99f ? float32_t3(0.0f, 1.0f, 0.0f) : float32_t3(1.0f, 0.0f, 0.0f);
+    outT = normalize(cross(helper, N));
+    outB = cross(N, outT);
+}
+
 float32_t3 ApplyNormalMap(float32_t3 N, float32_t4 tangent, float32_t3 worldPos, float32_t2 uv, float32_t cosRot, float32_t sinRot)
 {
     const float32_t3 dp1 = ddx(worldPos);

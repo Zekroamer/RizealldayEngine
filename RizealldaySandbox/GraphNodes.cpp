@@ -2,6 +2,7 @@
 #include <format>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 
 // The node types of the effect graphs. Names are stable ids (saved in graph files) and the English labels.
 // Every node: one sentence of tooltip, inputs with useful defaults, outputs that say what they give.
@@ -1033,8 +1034,197 @@ namespace {
 			lib.Register(def);
 		}
 		input("World Normal", "Which way the surface faces, in the world (length 1).", PinType::Float3, "worldNormal");
+		input("Tangent", "World-space unit tangent (+U) from the mesh's vertex tangents, falling back to screen-space derivatives when zero.", PinType::Float3, "worldTangent");
+		input("Bitangent", "World-space unit bitangent (+V) orthogonal to the normal and tangent, falling back to screen-space derivatives when zero.", PinType::Float3, "worldBitangent");
 		input("View Direction", "From the surface towards the camera (length 1).", PinType::Float3, "viewDirection");
 		input("Object Position", "Where the object itself is in the world (its pivot).", PinType::Float3, "objectPosition");
+		{
+			NodeDef def;
+			def.type = "Vertex Color";
+			def.category = "Mesh";
+			def.tooltip = "Per-vertex colour. Meshes currently carry no vertex colour channel, so this returns white (1, 1, 1, 1); use Object Height or UV Y for foliage wind masks.";
+			def.domains = kDomainMesh | kDomainMeshVertex;
+			def.outputs = { Out("RGB", PinType::Float3), Out("A", PinType::Float), Out("RGBA", PinType::Float4) };
+			def.emit = [](const NodeEmitContext& c) {
+				return c.Declare(2) + "vertexColor;\n" + c.Declare(0) + c.Out(2) + ".rgb;\n" + c.Declare(1) + c.Out(2) + ".a;";
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Camera Distance";
+			def.category = "Mesh";
+			def.tooltip = "Distance in world units from the active camera to this point on the mesh.";
+			def.domains = kDomainMesh | kDomainMeshVertex;
+			def.outputs = { Out("Distance", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				const char* cam = c.domain == kDomainMeshVertex ? "gMeshCamera.worldPosition" : "gCamera.worldPosition";
+				return c.Declare(0) + std::format("length({} - worldPosition);", cam);
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Object Random";
+			def.category = "Mesh";
+			def.tooltip = "A fixed number from 0 to 1 unique to each object ID, so copies of the same material can vary without moving.";
+			def.domains = kDomainMesh | kDomainMeshVertex;
+			def.usesObjectRandom = true;
+			def.outputs = { Out("Random", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) { return c.Declare(0) + "objectRandom;"; };
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Camera Occlusion Fade";
+			def.category = "Mesh";
+			def.tooltip = "Outputs 1 while this point sits between the camera and Target within Radius (world units), and 0 outside. Connect Visibility to Dither Fade for top-down wall fade.";
+			def.domains = kDomainMesh | kDomainMeshVertex;
+			def.inputs = {
+				In("Target", PinType::Float3, { 0.0f, 0.0f, 0.0f, 0.0f }, "World position to keep visible (e.g. a Float3 Parameter updated by script via SetEffectParameter)."),
+				In("Radius", PinType::Float, F(1.5f), "Radius around the camera-to-target ray that fades out (world units)."),
+				In("Softness", PinType::Float, F(0.5f), "Width of the smooth transition band outside Radius (world units).")
+			};
+			def.outputs = { Out("Occlusion", PinType::Float), Out("Visibility", PinType::Float) };
+			def.emit = [](const NodeEmitContext& c) {
+				const char* cam = c.domain == kDomainMeshVertex ? "gMeshCamera.worldPosition" : "gCamera.worldPosition";
+				return c.Declare(0) + std::format("GraphCameraOcclusion({}, {}, worldPosition, {}, {});\n", cam, c.in[0], c.in[1], c.in[2]) +
+					c.Declare(1) + "1.0 - " + c.Out(0) + ";";
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Triplanar Sample";
+			def.category = "Texture";
+			def.tooltip = "Projects a texture from X, Y and Z in world space and blends by the surface normal: avoids UV stretching on cliffs, rocks and terrain.";
+			def.domains = kDomainMesh;
+			def.params = {
+				{ "Texture", ParamKind::Texture, {}, 0.0f, 0.0f, {}, "The texture to project. Empty = the object's own texture." },
+				{ "Wrap", ParamKind::Choice, { 1.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Clamp", "Repeat" }, "Repeat tiles the projection cleanly across world space." }
+			};
+			def.inputs = {
+				In("Scale", PinType::Float, F(1.0f), "Texture repeats per world unit."),
+				In("Sharpness", PinType::Float, F(4.0f), "Higher = tighter blend between the X, Y and Z projections."),
+				Auto("Position", PinType::Float3, "worldPosition", "World Position"),
+				Auto("Normal", PinType::Float3, "worldNormal", "World Normal")
+			};
+			def.outputs = { Out("RGB", PinType::Float3), Out("A", PinType::Float), Out("RGBA", PinType::Float4) };
+			def.emit = [](const NodeEmitContext& c) {
+				const int slot = (std::min)(c.AddTexture(c.Text("Texture")), 3);
+				const bool wrap = c.Value("Wrap").x >= 0.5f;
+				const char* sampler = wrap ? "gSampler" : "gMeshClampSampler";
+				const std::string p = c.Out(2) + "_";
+				return std::format(
+					"float3 {0}w = pow(abs(GraphSafeNormalize({1}, float3(0, 1, 0))), max({2}, 0.01));\n"
+					"{0}w /= max({0}w.x + {0}w.y + {0}w.z, 1e-5);\n"
+					"const float3 {0}p = ({3}) * ({4});\n",
+					p, c.in[3], c.in[1], c.in[2], c.in[0]) +
+					c.Declare(2) + std::format("gTexture{0}.Sample({1}, {2}p.zy) * {2}w.x + gTexture{0}.Sample({1}, {2}p.xz) * {2}w.y + gTexture{0}.Sample({1}, {2}p.xy) * {2}w.z;\n", slot, sampler, p) +
+					c.Declare(0) + c.Out(2) + ".rgb;\n" + c.Declare(1) + c.Out(2) + ".a;";
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Foliage Wind";
+			def.category = "Mesh";
+			def.tooltip = "Procedural 3-layer wind sway (trunk, branch, leaf) for plants and grass. Connect Vertex Offset to Mesh Output; shadows and outlines sway together.";
+			def.domains = kDomainMeshVertex;
+			def.params = {
+				{ "Height Source", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Object Height", "1 - UV Y", "UV Y", "Vertex Color R" },
+					"Masks how strongly each vertex sways (0 at the root, rising toward the tip)." }
+			};
+			def.inputs = {
+				In("Strength", PinType::Float, F(0.3f), "Overall sway distance."),
+				In("Speed", PinType::Float, F(1.5f), "Wind speed multiplier."),
+				In("Direction", PinType::Float3, { 1.0f, 0.0f, 0.3f, 0.0f }, "Wind direction vector."),
+				In("Trunk Weight", PinType::Float, F(1.0f), "Slow whole-plant bend weight."),
+				In("Branch Weight", PinType::Float, F(0.35f), "Medium secondary sway weight."),
+				In("Leaf Weight", PinType::Float, F(0.15f), "High-frequency tip flutter weight.")
+			};
+			def.outputs = { Out("Vertex Offset", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) {
+				const int mode = std::clamp(static_cast<int>(std::round(c.Value("Height Source").x)), 0, 3);
+				const char* hExpr = mode == 0 ? "max(v.position.y, 0.0)"
+					: mode == 1 ? "saturate(1.0 - uv.y)"
+					: mode == 2 ? "saturate(uv.y)"
+					: "vertexColor.r";
+				return c.Declare(0) + std::format("GraphFoliageWind(worldPosition, objectPosition, {}, {}, {}, {}, {}, {}, {}, gTime);",
+					c.in[2], c.in[0], c.in[1], c.in[3], c.in[4], c.in[5], hExpr);
+			};
+			lib.Register(def);
+		}
+		{
+			NodeDef def;
+			def.type = "Gerstner Waves";
+			def.category = "Mesh";
+			def.tooltip = "Sums up to 4 directional Gerstner water waves with matching analytic normals. Connect Vertex Offset and Vertex Normal to Mesh Output.";
+			def.domains = kDomainMeshVertex;
+			def.params = {
+				{ "Wave Count", ParamKind::Choice, { 2.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "1", "2", "3", "4" }, "Number of waves summed together (1 to 4)." },
+				{ "Wave 1 Angle", ParamKind::Float, F(0.0f), -360.0f, 360.0f, {}, "Travel direction of wave 1 in degrees on the XZ plane." },
+				{ "Wave 1 Wavelength", ParamKind::Float, F(6.0f), 0.1f, 200.0f, {}, "Crest-to-crest wavelength of wave 1 (world units)." },
+				{ "Wave 1 Steepness", ParamKind::Float, F(0.25f), 0.0f, 1.0f, {}, "Steepness of wave 1 (0 = flat)." },
+				{ "Wave 1 Speed", ParamKind::Float, F(1.0f), 0.0f, 10.0f, {}, "Phase speed multiplier of wave 1." },
+				{ "Wave 2 Angle", ParamKind::Float, F(35.0f), -360.0f, 360.0f, {}, "Travel direction of wave 2 in degrees on the XZ plane." },
+				{ "Wave 2 Wavelength", ParamKind::Float, F(3.7f), 0.1f, 200.0f, {}, "Crest-to-crest wavelength of wave 2 (world units)." },
+				{ "Wave 2 Steepness", ParamKind::Float, F(0.20f), 0.0f, 1.0f, {}, "Steepness of wave 2 (0 = flat)." },
+				{ "Wave 2 Speed", ParamKind::Float, F(1.15f), 0.0f, 10.0f, {}, "Phase speed multiplier of wave 2." },
+				{ "Wave 3 Angle", ParamKind::Float, F(-40.0f), -360.0f, 360.0f, {}, "Travel direction of wave 3 in degrees on the XZ plane." },
+				{ "Wave 3 Wavelength", ParamKind::Float, F(2.1f), 0.1f, 200.0f, {}, "Crest-to-crest wavelength of wave 3 (world units)." },
+				{ "Wave 3 Steepness", ParamKind::Float, F(0.15f), 0.0f, 1.0f, {}, "Steepness of wave 3 (0 = flat)." },
+				{ "Wave 3 Speed", ParamKind::Float, F(1.3f), 0.0f, 10.0f, {}, "Phase speed multiplier of wave 3." },
+				{ "Wave 4 Angle", ParamKind::Float, F(110.0f), -360.0f, 360.0f, {}, "Travel direction of wave 4 in degrees on the XZ plane." },
+				{ "Wave 4 Wavelength", ParamKind::Float, F(1.3f), 0.1f, 200.0f, {}, "Crest-to-crest wavelength of wave 4 (world units)." },
+				{ "Wave 4 Steepness", ParamKind::Float, F(0.10f), 0.0f, 1.0f, {}, "Steepness of wave 4 (0 = flat)." },
+				{ "Wave 4 Speed", ParamKind::Float, F(1.5f), 0.0f, 10.0f, {}, "Phase speed multiplier of wave 4." }
+			};
+			def.inputs = {
+				Auto("Position", PinType::Float3, "worldPosition", "World Position"),
+				In("Steepness", PinType::Float, F(1.0f), "Overall wave steepness multiplier (0 = flat surface)."),
+				In("Speed", PinType::Float, F(1.0f), "Overall wave speed multiplier."),
+				Auto("Time", PinType::Float, "gTime", "Game Time")
+			};
+			def.outputs = { Out("Vertex Offset", PinType::Float3), Out("Vertex Normal", PinType::Float3) };
+			def.emit = [](const NodeEmitContext& c) {
+				const int count = std::clamp(static_cast<int>(std::round(c.Value("Wave Count").x)) + 1, 1, 4);
+				const std::string p = c.Out(0) + "_";
+				std::string code = std::format(
+					"float3 {0}off = float3(0.0, 0.0, 0.0);\n"
+					"float3 {0}tan = float3(1.0, 0.0, 0.0);\n"
+					"float3 {0}bit = float3(0.0, 0.0, 1.0);\n"
+					"const float {0}sScale = max({1}, 0.0);\n"
+					"const float {0}vScale = {2};\n"
+					"float {0}sumQ = 0.0;\n",
+					p, c.in[1], c.in[2]);
+				float dirX[4]{}, dirZ[4]{}, wl[4]{}, steep[4]{}, spd[4]{};
+				for (int i = 0; i < count; ++i) {
+					const int idx = i + 1;
+					const float rad = c.Value(std::format("Wave {} Angle", idx)).x * 0.01745329252f;
+					dirX[i] = std::cos(rad);
+					dirZ[i] = std::sin(rad);
+					wl[i] = (std::max)(c.Value(std::format("Wave {} Wavelength", idx)).x, 0.01f);
+					steep[i] = std::clamp(c.Value(std::format("Wave {} Steepness", idx)).x, 0.0f, 1.0f);
+					spd[i] = c.Value(std::format("Wave {} Speed", idx)).x;
+					code += std::format("const float {0}q{1} = clamp({2} * {0}sScale, 0.0, 1.0);\n{0}sumQ += {0}q{1};\n",
+						p, i, HlslLiteral(F(steep[i]), PinType::Float));
+				}
+				code += std::format("const float {0}normQ = {0}sumQ > 0.95 ? (0.95 / {0}sumQ) : 1.0;\n", p);
+				for (int i = 0; i < count; ++i) {
+					code += std::format("GraphGerstnerWave({0}, {1}, {2}, {3}, {4}q{5} * {4}normQ, {6} * {4}vScale, {4}off, {4}tan, {4}bit);\n",
+						c.in[0], c.in[3],
+						HlslLiteral({ dirX[i], dirZ[i], 0.0f, 0.0f }, PinType::Float2),
+						HlslLiteral(F(wl[i]), PinType::Float),
+						p, i,
+						HlslLiteral(F(spd[i]), PinType::Float));
+				}
+				code += c.Declare(0) + p + "off;\n";
+				code += c.Declare(1) + std::format("GraphSafeNormalize(cross({0}bit, {0}tan), float3(0.0, 1.0, 0.0));", p);
+				return code;
+			};
+			lib.Register(def);
+		}
 		{
 			NodeDef def;
 			def.type = "Fresnel";

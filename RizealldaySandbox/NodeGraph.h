@@ -174,6 +174,7 @@ struct NodeDef {
 	bool isOutput = false;
 	bool independentAny = false; // each Any input keeps the shape it gets (NodeEmitContext::inTypes); they need not agree
 	bool readsScene = false;     // true when the node samples the scene color/depth copy (Mesh graphs trigger opaque copy)
+	bool usesObjectRandom = false; // true when the node reads per-object deterministic random (gVat.w)
 	std::vector<PinDef> inputs;
 	std::vector<PinDef> outputs;
 	std::vector<ParamDef> params;
@@ -223,6 +224,7 @@ struct GeneratedGraphCode {
 	bool readsScene = false;           // true when any node reaching the output reads the opaque scene copy
 	bool readsNormals = false;         // true when any Screen node reaching the output reads the scene normal target
 	bool readsHistory = false;         // true when any Screen node reaching the output reads Previous Frame
+	bool usesObjectRandom = false;     // true when any Mesh node reaching the output reads Object Random
 };
 
 /// True when any node in `graph` reads the opaque scene copy (used for editor hints on opaque Mesh graphs).

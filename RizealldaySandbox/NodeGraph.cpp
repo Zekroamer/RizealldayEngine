@@ -634,6 +634,7 @@ GeneratedGraphCode GenerateGraphCode(const NodeGraph& graph, const NodeLibrary& 
 		}
 		if (!inputsOk) continue;
 		if (def->readsScene) code.readsScene = true;
+		if (def->usesObjectRandom) code.usesObjectRandom = true;
 		code.body += std::format("// {} {}\n", node->id, node->type);
 		code.body += def->emit ? def->emit(ctx) : std::string();
 		if (!problem.empty()) error(node->id, problem);

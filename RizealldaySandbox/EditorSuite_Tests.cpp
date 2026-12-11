@@ -39,6 +39,7 @@
 #include "render/GraphPreamble.h"
 #include "EffectParamTabs.h"
 #include "Terrain.h"
+#include "math/GerstnerWave.h"
 #include "base/DXCManager.h"
 #include <random>
 #include <set>
@@ -61,6 +62,7 @@ struct EditorSuiteTestAccess {
 	static std::vector<std::string> ProjectSceneList(EditorSuite& s) { return s.ProjectScenes(); }
 	static void GoHistory(EditorSuite& s, int direction) { s.GoSceneHistory(direction); }
 	static double& GameTime(EditorSuite& s) { return s.gameTime_; }
+	static float& GraphShaderTime(EditorSuite& s) { return s.graphShaderTime_; }
 	static std::string& ScenePath(EditorSuite& s) { return s.currentScenePath_; }
 	static std::string& SceneName(EditorSuite& s) { return s.currentSceneName_; }
 	static bool ScriptsLoaded(EditorSuite& s) { return s.scriptModule_.IsLoaded() && s.scriptModule_.IsRegistered("SurvivorsGameManager"); }
@@ -10756,6 +10758,428 @@ TEST_CASE(Render, CaptureScreenHoldsFrameForPreviousFrameNode)
 
 	A::ReleaseCapturedScreen(s);
 	CHECK(!A::IsScreenCaptured(s));
+}
+
+TEST_CASE(Math, GerstnerWavesFlatAndAnalyticNormal)
+{
+	// 1. Flat waves (steepness = 0) must yield zero offset and (0, 1, 0) normal everywhere
+	const GerstnerWaveParams flatWave{ 1.0f, 0.5f, 5.0f, 0.0f, 1.2f };
+	const GerstnerWaveSample flat = EvaluateGerstnerWaves({ 3.2f, 0.0f, -1.7f }, 4.5f, 1.0f, 1.0f, &flatWave, 1);
+	CHECK(std::abs(flat.offset.x) < 1e-6f);
+	CHECK(std::abs(flat.offset.y) < 1e-6f);
+	CHECK(std::abs(flat.offset.z) < 1e-6f);
+	CHECK(std::abs(flat.normal.x) < 1e-6f);
+	CHECK(std::abs(flat.normal.y - 1.0f) < 1e-6f);
+	CHECK(std::abs(flat.normal.z) < 1e-6f);
+
+	// Overall steepnessScale = 0 must also flatten non-zero waves
+	const GerstnerWaveParams waves[4] = {
+		{ 1.0f, 0.0f, 6.0f, 0.25f, 1.0f },
+		{ 0.8f, 0.6f, 3.7f, 0.20f, 1.15f },
+		{ -0.7f, 0.7f, 2.1f, 0.15f, 1.3f },
+		{ -0.34f, 0.94f, 1.3f, 0.10f, 1.5f }
+	};
+	const GerstnerWaveSample zeroScale = EvaluateGerstnerWaves({ 1.5f, 0.0f, 2.3f }, 2.0f, 0.0f, 1.0f, waves, 4);
+	CHECK(std::abs(zeroScale.offset.x) < 1e-6f && std::abs(zeroScale.offset.y) < 1e-6f && std::abs(zeroScale.offset.z) < 1e-6f);
+	CHECK(std::abs(zeroScale.normal.x) < 1e-6f && std::abs(zeroScale.normal.y - 1.0f) < 1e-6f && std::abs(zeroScale.normal.z) < 1e-6f);
+
+	// 2. Analytic normal must match central finite-difference normal (< 1e-3) for single and 4-wave sums
+	auto checkAgainstFiniteDiff = [&](const GerstnerWaveParams* w, int count, float steepScale) {
+		const float eps = 1.0e-3f;
+		const Vector3 pts[3] = { { 0.0f, 0.0f, 0.0f }, { 2.7f, 0.0f, -1.4f }, { -4.1f, 0.0f, 3.8f } };
+		for (const Vector3& p : pts) {
+			const GerstnerWaveSample center = EvaluateGerstnerWaves(p, 1.75f, steepScale, 1.0f, w, count);
+			const float nLen = std::sqrt(center.normal.x * center.normal.x + center.normal.y * center.normal.y + center.normal.z * center.normal.z);
+			CHECK(std::abs(nLen - 1.0f) < 1e-5f);
+
+			const Vector3 pxp = EvaluateGerstnerWaves({ p.x + eps, p.y, p.z }, 1.75f, steepScale, 1.0f, w, count).offset;
+			const Vector3 pxm = EvaluateGerstnerWaves({ p.x - eps, p.y, p.z }, 1.75f, steepScale, 1.0f, w, count).offset;
+			const Vector3 pzp = EvaluateGerstnerWaves({ p.x, p.y, p.z + eps }, 1.75f, steepScale, 1.0f, w, count).offset;
+			const Vector3 pzm = EvaluateGerstnerWaves({ p.x, p.y, p.z - eps }, 1.75f, steepScale, 1.0f, w, count).offset;
+			const Vector3 T{ 1.0f + (pxp.x - pxm.x) / (2.0f * eps), (pxp.y - pxm.y) / (2.0f * eps), (pxp.z - pxm.z) / (2.0f * eps) };
+			const Vector3 B{ (pzp.x - pzm.x) / (2.0f * eps), (pzp.y - pzm.y) / (2.0f * eps), 1.0f + (pzp.z - pzm.z) / (2.0f * eps) };
+			Vector3 fd{ B.y * T.z - B.z * T.y, B.z * T.x - B.x * T.z, B.x * T.y - B.y * T.x };
+			const float fdLen = std::sqrt(fd.x * fd.x + fd.y * fd.y + fd.z * fd.z);
+			REQUIRE(fdLen > 1e-5f);
+			fd = { fd.x / fdLen, fd.y / fdLen, fd.z / fdLen };
+			const float err = (std::max)({ std::abs(center.normal.x - fd.x), std::abs(center.normal.y - fd.y), std::abs(center.normal.z - fd.z) });
+			CHECK(err < 1.0e-3f);
+		}
+	};
+	checkAgainstFiniteDiff(waves, 1, 1.0f);
+	checkAgainstFiniteDiff(waves, 4, 1.0f);
+	checkAgainstFiniteDiff(waves, 4, 3.0f); // exercises sumQ > 0.95 normalization
+}
+
+TEST_CASE(Render, FoliageWindMovesTipNotRoot)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "FoliageWindTestProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		~Cleanup() {
+			A::State(s) = EditorSceneState::Edit;
+			A::ProjectRoot(s) = root;
+			A::ForgetMeshMaterials(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+
+	// Unlit bright green mesh graph with Foliage Wind (Object Height: y <= 0 stays fixed, y > 0 sways along +X/-X)
+	NodeGraph g;
+	g.kind = GraphKind::Mesh;
+	const uint32_t out = g.AddNode("Mesh Output", 300.0f, 0.0f, lib);
+	const uint32_t col = g.AddNode("Color", 100.0f, -80.0f, lib);
+	const uint32_t wind = g.AddNode("Foliage Wind", 100.0f, 80.0f, lib);
+	g.FindMutable(col)->values["Color"] = { 0.05f, 0.95f, 0.05f, 1.0f };
+	g.FindMutable(wind)->values["Height Source"] = { 0.0f, 0.0f, 0.0f, 0.0f }; // Object Height
+	g.FindMutable(wind)->values["Strength"] = { 6.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(wind)->values["Speed"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(wind)->values["Direction"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(wind)->values["Trunk Weight"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(wind)->values["Branch Weight"] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(wind)->values["Leaf Weight"] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(out)->values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f }; // Unlit
+	g.FindMutable(out)->values["Offset Bounds"] = { 8.0f, 0.0f, 0.0f, 0.0f };
+	std::string why;
+	REQUIRE(g.Connect(col, "RGB", out, "Base Color", lib, &why));
+	REQUIRE(g.Connect(wind, "Vertex Offset", out, "Vertex Offset", lib, &why));
+
+	const std::string assetRel = "Assets/Effects/foliage_wind_test.vfxmesh.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetMeshMaterials(s);
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	// Dark opaque backdrop behind the stalk
+	GameObject& bg = s.CreateQuad("Backdrop", { 0.0f, 2.0f, 2.0f });
+	bg.scale = { 20.0f, 12.0f, 1.0f };
+	bg.isLit = false;
+	bg.materialColor = { 0.01f, 0.01f, 0.01f, 1.0f };
+
+	// Tall narrow quad: bottom at world y = 0 (local y = -0.5 -> height 0), top at world y = 4 (local y = +0.5 -> height 0.5)
+	GameObject& stalk = s.CreateQuad("Stalk", { 0.0f, 2.0f, 0.0f });
+	stalk.scale = { 0.5f, 4.0f, 1.0f };
+	REQUIRE(s.AssignMeshGraph(stalk.id, assetRel));
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 2.0f, -7.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	auto captureAtTime = [&](float shaderTime, std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH) {
+		A::State(s) = EditorSceneState::Play;
+		A::GameTime(s) = static_cast<double>(shaderTime);
+		A::GraphShaderTime(s) = shaderTime;
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool ok = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		CHECK(ok);
+		if (!ok) return;
+		outW = A::GameViewRT(s).GetWidth();
+		outH = A::GameViewRT(s).GetHeight();
+		const uint8_t* ptr = nullptr;
+		if (SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr))))) {
+			outRgba.resize(static_cast<size_t>(outW) * outH * 4);
+			for (uint32_t y = 0; y < outH; ++y) {
+				std::memcpy(outRgba.data() + static_cast<size_t>(y) * outW * 4, ptr + static_cast<size_t>(y) * rowPitch, static_cast<size_t>(outW) * 4);
+			}
+			readback->Unmap(0, nullptr);
+		}
+	};
+
+	std::vector<uint8_t> frame1, frame2;
+	uint32_t w = 0, h = 0;
+	captureAtTime(1.0f, frame1, w, h); // sin(1.1) > 0 -> tip sways +X (right)
+	captureAtTime(4.0f, frame2, w, h); // sin(4.4) < 0 -> tip sways -X (left)
+	REQUIRE(w > 0 && h > 0 && frame1.size() == frame2.size());
+
+	// Project world point into pixel coords on GameCamera
+	const Matrix4x4& vp = A::GameCamera(s).GetViewProjectionMatrix();
+	auto sampleGreen = [&](const std::vector<uint8_t>& img, const Vector3& wp) -> float {
+		const float cx = wp.x * vp.m[0][0] + wp.y * vp.m[1][0] + wp.z * vp.m[2][0] + vp.m[3][0];
+		const float cy = wp.x * vp.m[0][1] + wp.y * vp.m[1][1] + wp.z * vp.m[2][1] + vp.m[3][1];
+		const float cw = wp.x * vp.m[0][3] + wp.y * vp.m[1][3] + wp.z * vp.m[2][3] + vp.m[3][3];
+		const float u = (cx / cw) * 0.5f + 0.5f;
+		const float v = 0.5f - (cy / cw) * 0.5f;
+		const uint32_t px = std::clamp(static_cast<uint32_t>(u * static_cast<float>(w)), 0u, w - 1u);
+		const uint32_t py = std::clamp(static_cast<uint32_t>(v * static_cast<float>(h)), 0u, h - 1u);
+		return static_cast<float>(img[(static_cast<size_t>(py) * w + px) * 4 + 1]);
+	};
+
+	// Root pixel at (0, 0.35, 0) stays green in both frames (does not move)
+	const float rootG1 = sampleGreen(frame1, { 0.0f, 0.35f, 0.0f });
+	const float rootG2 = sampleGreen(frame2, { 0.0f, 0.35f, 0.0f });
+	CHECK(rootG1 > 180.0f);
+	CHECK(rootG2 > 180.0f);
+
+	// Tip pixel at right (+0.55, 3.85, 0) is green at t=1.0 and dark at t=4.0;
+	// tip pixel at left (-0.85, 3.85, 0) is dark at t=1.0 and green at t=4.0
+	const float tipRight1 = sampleGreen(frame1, { 0.55f, 3.85f, 0.0f });
+	const float tipRight2 = sampleGreen(frame2, { 0.55f, 3.85f, 0.0f });
+	const float tipLeft1 = sampleGreen(frame1, { -0.85f, 3.85f, 0.0f });
+	const float tipLeft2 = sampleGreen(frame2, { -0.85f, 3.85f, 0.0f });
+	CHECK(tipRight1 > 180.0f);
+	CHECK(tipRight2 < 60.0f);
+	CHECK(tipLeft1 < 60.0f);
+	CHECK(tipLeft2 > 180.0f);
+}
+
+TEST_CASE(Render, FoliageWindShadowMovesWithPlant)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "FoliageShadowTestProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		~Cleanup() {
+			A::State(s) = EditorSceneState::Edit;
+			A::ProjectRoot(s) = root;
+			A::ForgetMeshMaterials(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+
+	NodeGraph g;
+	g.kind = GraphKind::Mesh;
+	const uint32_t out = g.AddNode("Mesh Output", 300.0f, 0.0f, lib);
+	const uint32_t wind = g.AddNode("Foliage Wind", 100.0f, 80.0f, lib);
+	g.FindMutable(wind)->values["Height Source"] = { 0.0f, 0.0f, 0.0f, 0.0f }; // Object Height
+	g.FindMutable(wind)->values["Strength"] = { 6.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(wind)->values["Speed"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(wind)->values["Direction"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(wind)->values["Trunk Weight"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(wind)->values["Branch Weight"] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(wind)->values["Leaf Weight"] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(out)->values["Offset Bounds"] = { 10.0f, 0.0f, 0.0f, 0.0f };
+	std::string why;
+	REQUIRE(g.Connect(wind, "Vertex Offset", out, "Vertex Offset", lib, &why));
+
+	const std::string assetRel = "Assets/Effects/foliage_shadow_test.vfxmesh.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetMeshMaterials(s);
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	s.PostSettings().environmentIntensity = 0.0f;
+
+	// Remove default Ground Plane if present so our white ground sits cleanly at y = 0
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.name == "Ground Plane") obj.isActive = false;
+	}
+	GameObject* dirLight = nullptr;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.hasLight && obj.lightType == GameObject::LightType::Directional) { dirLight = &obj; break; }
+	}
+	REQUIRE(dirLight != nullptr);
+	// Shine down and toward +Z so the stalk at z=0 casts a shadow onto the ground at z > 0
+	dirLight->rotation = { 1.05f, 0.0f, 0.0f };
+	dirLight->rotationQuat = Quaternion::FromEuler(dirLight->rotation);
+	dirLight->lightIntensity = 2.0f;
+	dirLight->lightCastShadow = true;
+	dirLight->lightShadowStrength = 1.0f;
+	if (A::Lights(s)) {
+		A::Lights(s)->SetAmbientIntensity(0.05f);
+	}
+
+	GameObject& ground = s.CreatePlane("ShadowGround", { 0.0f, 0.0f, 0.0f });
+	ground.scale = { 4.0f, 1.0f, 4.0f };
+	ground.isLit = true;
+	ground.receiveShadow = true;
+	ground.castShadow = false;
+	ground.materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+	// Wide-enough tall swaying plank at z = 0 casting a clear shadow onto z = +2.2
+	GameObject& stalk = s.CreateQuad("SwayCaster", { 0.0f, 2.0f, 0.0f });
+	stalk.scale = { 0.8f, 4.0f, 1.0f };
+	stalk.castShadow = true;
+	REQUIRE(s.AssignMeshGraph(stalk.id, assetRel));
+
+	// Camera looking straight down at the shadow landing zone (z = +2.0)
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 7.0f, 2.0f };
+	cam->rotation = { 1.57f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::FromEuler(cam->rotation);
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	auto captureAtTime = [&](float shaderTime, std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH) {
+		A::State(s) = EditorSceneState::Play;
+		A::GameTime(s) = static_cast<double>(shaderTime);
+		A::GraphShaderTime(s) = shaderTime;
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool ok = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		CHECK(ok);
+		if (!ok) return;
+		outW = A::GameViewRT(s).GetWidth();
+		outH = A::GameViewRT(s).GetHeight();
+		const uint8_t* ptr = nullptr;
+		if (SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr))))) {
+			outRgba.resize(static_cast<size_t>(outW) * outH * 4);
+			for (uint32_t y = 0; y < outH; ++y) {
+				std::memcpy(outRgba.data() + static_cast<size_t>(y) * outW * 4, ptr + static_cast<size_t>(y) * rowPitch, static_cast<size_t>(outW) * 4);
+			}
+			readback->Unmap(0, nullptr);
+		}
+	};
+
+	std::vector<uint8_t> frame1, frame2;
+	uint32_t w = 0, h = 0;
+	captureAtTime(1.0f, frame1, w, h); // tip sways +X -> shadow on right side of ground
+	captureAtTime(4.0f, frame2, w, h); // tip sways -X -> shadow moves to left side of ground
+	REQUIRE(w > 0 && h > 0 && frame1.size() == frame2.size());
+
+	// Measure average brightness across the left half vs right half of the shadow landing band (y = 0, z around +2.0)
+	// Because the shadow moves from +X (frame1) to -X (frame2), pixels on the right brighten while pixels on the left darken.
+	const Matrix4x4& vp = A::GameCamera(s).GetViewProjectionMatrix();
+	auto sampleLuma = [&](const std::vector<uint8_t>& img, const Vector3& wp) -> float {
+		const float cx = wp.x * vp.m[0][0] + wp.y * vp.m[1][0] + wp.z * vp.m[2][0] + vp.m[3][0];
+		const float cy = wp.x * vp.m[0][1] + wp.y * vp.m[1][1] + wp.z * vp.m[2][1] + vp.m[3][1];
+		const float cw = wp.x * vp.m[0][3] + wp.y * vp.m[1][3] + wp.z * vp.m[2][3] + vp.m[3][3];
+		const float u = (cx / cw) * 0.5f + 0.5f;
+		const float v = 0.5f - (cy / cw) * 0.5f;
+		const uint32_t px = std::clamp(static_cast<uint32_t>(u * static_cast<float>(w)), 0u, w - 1u);
+		const uint32_t py = std::clamp(static_cast<uint32_t>(v * static_cast<float>(h)), 0u, h - 1u);
+		const size_t idx = (static_cast<size_t>(py) * w + px) * 4;
+		return (static_cast<float>(img[idx]) + static_cast<float>(img[idx + 1]) + static_cast<float>(img[idx + 2])) / 3.0f;
+	};
+
+	// With light direction (0, d.y < 0, d.z), the stalk tip at y = 3.8 projects onto y = 0 at z = 3.8 * d.z / (-d.y).
+	const Vector3 ldir = dirLight->lightDirection;
+	const float shadowZ = (std::abs(ldir.y) > 0.1f) ? (3.8f * ldir.z / (-ldir.y)) : 2.15f;
+	const float rightF1 = sampleLuma(frame1, { 0.85f, 0.0f, shadowZ });
+	const float rightF2 = sampleLuma(frame2, { 0.85f, 0.0f, shadowZ });
+	const float leftF1 = sampleLuma(frame1, { -1.25f, 0.0f, shadowZ });
+	const float leftF2 = sampleLuma(frame2, { -1.25f, 0.0f, shadowZ });
+	// At t=1.0 right spot is shadowed (dark) while left is lit (bright); at t=4.0 right is lit and left is shadowed
+	CHECK(rightF2 - rightF1 > 80.0f);
+	CHECK(leftF1 - leftF2 > 80.0f);
+}
+
+TEST_CASE(Render, DitherFadeHalfKeepsAboutHalfOfPixels)
+{
+	namespace fs = std::filesystem;
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "DitherFadeTestProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		~Cleanup() {
+			A::State(s) = EditorSceneState::Edit;
+			A::ProjectRoot(s) = root;
+			A::ForgetMeshMaterials(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+
+	// Masked unlit white quad with Dither Fade(0.5) -> Opacity
+	NodeGraph g;
+	g.kind = GraphKind::Mesh;
+	const uint32_t out = g.AddNode("Mesh Output", 300.0f, 0.0f, lib);
+	const uint32_t df = g.AddNode("Dither Fade", 100.0f, 0.0f, lib);
+	g.FindMutable(df)->values["Fade"] = { 0.5f, 0.0f, 0.0f, 0.0f };
+	g.FindMutable(out)->values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };   // Unlit
+	g.FindMutable(out)->values["Blend Mode"] = { 1.0f, 0.0f, 0.0f, 0.0f }; // Masked
+	g.FindMutable(out)->values["Alpha Clip"] = { 0.5f, 0.0f, 0.0f, 0.0f };
+	std::string why;
+	REQUIRE(g.Connect(df, "Opacity", out, "Opacity", lib, &why));
+
+	const std::string assetRel = "Assets/Effects/dither_fade_half.vfxmesh.json";
+	{
+		std::ofstream f(projRoot / assetRel, std::ios::binary | std::ios::trunc);
+		f << g.ToJson();
+	}
+	A::ForgetMeshMaterials(s);
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	GameObject& bg = s.CreateQuad("DarkBg", { 0.0f, 0.0f, 1.0f });
+	bg.scale = { 16.0f, 12.0f, 1.0f };
+	bg.isLit = false;
+	bg.materialColor = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+	GameObject& quad = s.CreateQuad("DitherQuad", { 0.0f, 0.0f, 0.0f });
+	quad.scale = { 8.0f, 6.0f, 1.0f };
+	REQUIRE(s.AssignMeshGraph(quad.id, assetRel));
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -4.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+	uint32_t rowPitch = 0;
+	RizeEngine::EndFrame();
+	RizeEngine::BeginFrame();
+	ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+	s.RenderViewports(cmdList);
+	const bool recorded = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+	RizeEngine::EndFrame();
+	A::Dx(s)->SignalAndWaitFence();
+	RizeEngine::BeginFrame();
+	REQUIRE(recorded);
+
+	const uint32_t w = A::GameViewRT(s).GetWidth();
+	const uint32_t h = A::GameViewRT(s).GetHeight();
+	const uint8_t* ptr = nullptr;
+	REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr)))));
+
+	const uint32_t cropSize = 64;
+	const uint32_t startX = w / 2 - cropSize / 2;
+	const uint32_t startY = h / 2 - cropSize / 2;
+	uint32_t kept = 0;
+	for (uint32_t y = startY; y < startY + cropSize; ++y) {
+		for (uint32_t x = startX; x < startX + cropSize; ++x) {
+			const uint8_t r = ptr[static_cast<size_t>(y) * rowPitch + static_cast<size_t>(x) * 4];
+			if (r > 180) ++kept;
+		}
+	}
+	readback->Unmap(0, nullptr);
+	const float ratio = static_cast<float>(kept) / static_cast<float>(cropSize * cropSize);
+	CHECK(ratio >= 0.40f && ratio <= 0.60f);
 }
 
 

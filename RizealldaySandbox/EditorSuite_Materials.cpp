@@ -230,7 +230,14 @@ MeshGraphConstants EditorSuite::MeshMaterialConstants(uint32_t objectId, MeshMat
 	const auto values = ResolveGraphParameterValues(graph.parameters, meshMaterial.parsedParameters.Get(meshMaterial.parameters),
 		GraphParameterOverrides(objectId, kMeshMaterialComponent));
 	for (size_t i = 0; i < values.size() && i < std::size(constants.params); ++i) constants.params[i] = values[i];
-	constants.vat = { static_cast<float>(meshMaterial.vatTime), meshMaterial.loop ? 1.0f : 0.0f, 1.0f, 0.0f };
+	float objectRandom = 0.0f;
+	if (graph.usesObjectRandom) {
+		uint32_t h = objectId * 747796405u + 2891336453u;
+		h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+		h = (h >> 22u) ^ h;
+		objectRandom = static_cast<float>(h >> 8u) / 16777215.0f;
+	}
+	constants.vat = { static_cast<float>(meshMaterial.vatTime), meshMaterial.loop ? 1.0f : 0.0f, 1.0f, objectRandom };
 	return constants;
 }
 

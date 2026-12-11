@@ -197,3 +197,88 @@ float GraphHatching(float2 uv, float value, float density, float angle, float la
     }
     return mask;
 }
+
+// ---- Mesh graph helpers (Ticket 05) ----
+
+// 0..1 occlusion mask: 1 when `worldPos` lies between `cameraPos` and `targetPos` within `radius` (world units).
+// Pair `1 - occlusion` (Visibility) with Dither Fade for top-down wall fade.
+float GraphCameraOcclusion(float3 cameraPos, float3 targetPos, float3 worldPos, float radius, float softness)
+{
+    const float3 seg = targetPos - cameraPos;
+    const float segLen = length(seg);
+    if (segLen <= 1.0e-4f)
+    {
+        return 0.0f;
+    }
+    const float3 dir = seg / segLen;
+    const float3 rel = worldPos - cameraPos;
+    const float proj = dot(rel, dir);
+    const float soft = max(softness, 1.0e-4f);
+    const float inFrontOfCam = smoothstep(0.0f, max(soft * 0.25f, 0.02f), proj);
+    const float inFrontOfTarget = 1.0f - smoothstep(max(segLen - max(soft, 0.05f), 0.0f), segLen, proj);
+    const float perp = length(rel - dir * proj);
+    const float r = max(radius, 0.0f);
+    const float radial = 1.0f - smoothstep(r, r + soft, perp);
+    return saturate(inFrontOfCam * inFrontOfTarget * radial);
+}
+
+// Three-layer procedural foliage wind (trunk sway + branch flutter + leaf ripple).
+// Depends only on world/object position, time, and heightWeight so main, outline, and shadow passes agree.
+float3 GraphFoliageWind(
+    float3 worldPos, float3 objectPos, float3 windDir,
+    float strength, float speed,
+    float trunkWeight, float branchWeight, float leafWeight,
+    float heightWeight, float time)
+{
+    const float h = max(heightWeight, 0.0f);
+    if (h <= 0.0f || abs(strength) <= 1.0e-6f)
+    {
+        return float3(0.0f, 0.0f, 0.0f);
+    }
+    const float3 dir = GraphSafeNormalize(windDir, float3(1.0f, 0.0f, 0.0f));
+    const float3 side = GraphSafeNormalize(cross(float3(0.0f, 1.0f, 0.0f), dir), float3(0.0f, 0.0f, 1.0f));
+    const float t = time * speed;
+
+    const float trunkPhase = t * 1.1f + dot(objectPos.xz, float2(0.37f, 0.23f));
+    const float trunk = (sin(trunkPhase) + 0.35f * sin(trunkPhase * 2.1f + 1.3f)) * (h * h);
+
+    const float branchPhase = t * 2.7f + dot(worldPos, float3(0.9f, 0.6f, 0.7f));
+    const float3 branch = (dir * sin(branchPhase) + side * cos(branchPhase * 1.3f)) * (0.5f * h);
+
+    const float leafPhase = t * 6.3f + dot(worldPos, float3(3.1f, 2.7f, 3.7f));
+    const float3 leaf = float3(sin(leafPhase), cos(leafPhase * 1.17f) * 0.5f, sin(leafPhase * 0.89f + 1.1f)) * (0.2f * h);
+
+    return (dir * (trunk * trunkWeight) + branch * branchWeight + leaf * leafWeight) * strength;
+}
+
+// Accumulates one directional Gerstner wave into offset, tangent (dP/dx), and bitangent (dP/dz).
+// Matches EvaluateGerstnerWaves in math/GerstnerWave.h.
+void GraphGerstnerWave(
+    float3 worldPos, float time, float2 dir, float wavelength, float steepness, float speed,
+    inout float3 offset, inout float3 tangent, inout float3 bitangent)
+{
+    const float dLen = length(dir);
+    if (dLen <= 1.0e-5f || steepness <= 0.0f)
+    {
+        return;
+    }
+    const float2 d = dir / dLen;
+    const float k = 6.28318530718f / max(wavelength, 0.01f);
+    const float c = sqrt(9.8f / k) * speed;
+    const float phase = k * (d.x * worldPos.x + d.y * worldPos.z - c * time);
+    const float s = sin(phase);
+    const float co = cos(phase);
+    const float amp = steepness / k;
+
+    offset.x += d.x * amp * co;
+    offset.y += amp * s;
+    offset.z += d.y * amp * co;
+
+    tangent.x -= d.x * d.x * steepness * s;
+    tangent.y += d.x * steepness * co;
+    tangent.z -= d.x * d.y * steepness * s;
+
+    bitangent.x -= d.x * d.y * steepness * s;
+    bitangent.y += d.y * steepness * co;
+    bitangent.z -= d.y * d.y * steepness * s;
+}

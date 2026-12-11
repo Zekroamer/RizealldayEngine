@@ -363,7 +363,14 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 			if (lights_) lights_->Draw(cmdList, 3);
 			cmdList->SetGraphicsRootConstantBufferView(5, cameraAddr);
 			cmdList->SetGraphicsRootDescriptorTable(16, viewTextures_.GetNeutralTable());
-			const D3D12_GPU_VIRTUAL_ADDRESS graphAddr = look ? look->UploadGraphConstants() : dxCommon_->UploadConstants(MeshGraphConstants{});
+			D3D12_GPU_VIRTUAL_ADDRESS graphAddr = 0;
+			if (auto* meshMat = obj.components.Empty() ? nullptr : obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); meshMat && caster.holes) {
+				const MeshGraphConstants fresh = MeshMaterialConstants(obj.id, *meshMat, *caster.holes);
+				if (look) look->SetGraphConstants(fresh);
+				graphAddr = dxCommon_->UploadConstants(fresh);
+			} else {
+				graphAddr = look ? look->UploadGraphConstants() : dxCommon_->UploadConstants(MeshGraphConstants{});
+			}
 			if (graphAddr == 0) continue;
 			cmdList->SetGraphicsRootConstantBufferView(15, graphAddr);
 			MaterialMaps maps = look ? look->GetMaterialMaps() : MaterialMaps{};
@@ -590,8 +597,12 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	if (lights_) lights_->SetEnvironment(postSettings_.environmentIntensity, environmentProbe_.GetMaxMip());
 	if (previewLights_) previewLights_->SetEnvironment(1.0f, environmentProbe_.GetMaxMip());
 
-	// Shadows and light clusters depend on the camera, so each view prepares its own
-	const auto prepareView = [&](const Camera& camera, const RenderTexture& target) {
+	// Shadows and light clusters depend on the camera, so each view prepares its own.
+	// Upload current graphShaderTime_ before RenderShadowPass so animated vertex graphs (Foliage Wind, Gerstner Waves)
+	// match their shadows on the very same frame.
+	const auto prepareView = [&](Camera& camera, const RenderTexture& target) {
+		camera.shaderTime = graphShaderTime_;
+		camera.Update();
 		RIZE_PROFILE_GPU(cmdList, "Shadow Pass");
 		RenderShadowPass(cmdList, camera);
 		if (lights_) lights_->SetView(camera, target.GetWidth(), target.GetHeight());

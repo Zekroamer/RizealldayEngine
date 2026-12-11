@@ -333,6 +333,7 @@ struct EffectMaterialEntry {
 	MeshBlend blend = MeshBlend::Opaque; // mesh graphs: Alpha Blend / Additive draw in the see-through pass
 	bool castsShadow = true;             // mesh graphs: see-through ones may cast nothing
 	bool readsScene = false;             // mesh graphs: samples opaque scene color/depth copy (triggers copy when translucent & visible)
+	bool usesObjectRandom = false;       // mesh graphs: reads Object Random (fills MeshGraphConstants::vat.w per object id)
 	float offsetBounds = 0.0f;           // mesh graphs with a Vertex offset: how far it may move the mesh (culling)
 	float vatDuration = 0.0f;            // mesh graphs with a VAT Sample: seconds of one pass (0 = no VAT)
 	int screenPasses = 1;                // screen graphs: Screen Output "Passes"
