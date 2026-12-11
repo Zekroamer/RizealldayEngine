@@ -312,11 +312,20 @@ bool EditorSuite::CreateEffectGraphSample()
 		AssetDb().Refresh();
 	}
 	if (!addParticles("Shader File Particles", { 0.0f, 1.0f, -1.5f }, "Assets/Effects/Waves.vfxmat.json", "")) return false;
-	// Mesh graphs: one that cuts holes (its shadow runs the graph) and one that is see-through
-	for (const auto& [name, templateName, at] : { std::tuple{ "Dissolve Cube", "Dissolve", Vector3{ -1.5f, 0.5f, 2.0f } }, std::tuple{ "Glass Cube", "Glass", Vector3{ 1.5f, 0.5f, 2.0f } } }) {
+	// Mesh graphs: Dissolve (masked), Glass (translucent), Water (Gerstner + depth/foam/refraction) and Foliage (wind sway)
+	for (const auto& [name, templateName, at] : {
+		std::tuple{ "Dissolve Cube", "Dissolve", Vector3{ -1.5f, 0.5f, 2.0f } },
+		std::tuple{ "Glass Cube", "Glass", Vector3{ 1.5f, 0.5f, 2.0f } },
+		std::tuple{ "Foliage Bush", "Foliage", Vector3{ -3.0f, 0.5f, 2.0f } } }) {
 		const std::string meshGraph = CreateGraphFile(GraphKind::Mesh, name, templateName);
 		const uint32_t id = CreateCube(name, at).id;
 		if (meshGraph.empty() || !AssignMeshGraph(id, meshGraph)) return false;
+	}
+	{
+		const std::string waterGraph = CreateGraphFile(GraphKind::Mesh, "Water Surface", "Water");
+		const uint32_t waterId = CreatePlane("Water Surface", { 0.0f, 0.25f, 4.0f }).id;
+		if (GameObject* w = FindGameObjectById(waterId, false)) w->scale = { 0.4f, 1.0f, 0.4f };
+		if (waterGraph.empty() || !AssignMeshGraph(waterId, waterGraph)) return false;
 	}
 	// Screen effects: one for the whole scene (the stack), one area that fades with the camera's distance, one inside an effect
 	{
@@ -353,6 +362,22 @@ bool EditorSuite::CreateEffectGraphSample()
 		auto* pulse = layer->components.Get<ScreenEffectComponent>(kScreenEffectComponent);
 		if (!pulse) return false;
 		strncpy_s(pulse->effect, blur.c_str(), _TRUNCATE);
+
+		// Extra area screen effects from the template pack (Ink Outline + Lens) so CI exports & validates them
+		for (const auto& [zoneName, templateName, at] : {
+			std::tuple{ "Ink Outline Zone", "Ink Outline", Vector3{ -8.0f, 1.0f, 6.0f } },
+			std::tuple{ "Lens Zone", "Lens", Vector3{ 8.0f, 1.0f, 6.0f } } }) {
+			const std::string fx = CreateGraphFile(GraphKind::Screen, zoneName, templateName);
+			if (fx.empty()) return false;
+			const uint32_t zId = CreateGameObject(zoneName, GameObjectType::Empty).id;
+			GameObject* z = FindGameObjectById(zId, false);
+			if (!z || !AddComponentByName(*z, kScreenEffectComponent)) return false;
+			z->translation = at;
+			auto* comp = z->components.Get<ScreenEffectComponent>(kScreenEffectComponent);
+			strncpy_s(comp->effect, fx.c_str(), _TRUNCATE);
+			comp->innerRadius = 3.0f;
+			comp->falloffRadius = 6.0f;
+		}
 	}
 	RebuildHierarchyLinks();
 	UpdateWorldMatrices();

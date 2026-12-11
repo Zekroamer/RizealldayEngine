@@ -573,6 +573,245 @@ NodeGraph MakeMeshTemplate(const std::string& name)
 		g.Connect(opacity, "Result", out, "Opacity", lib, nullptr);
 		g.Connect(fresnel, "Rim", rim, "A", lib, nullptr);
 		g.Connect(rim, "Result", out, "Emissive", lib, nullptr);
+	} else if (name == "Water") {
+		// Gerstner waves in vertex stage; depth-based shallow->deep colour, shore foam, safe refraction (rejects
+		// foreground objects via Linear Scene Depth < Pixel Depth), and Fresnel toward sky reflection.
+		const auto add = [&](const char* type, float x, float y) { return g.AddNode(type, x, y, lib); };
+		const auto set = [&](uint32_t id, const char* key, Vector4 v) { g.FindMutable(id)->values[key] = v; };
+		const auto link = [&](uint32_t from, const char* pin, uint32_t to, const char* input) { g.Connect(from, pin, to, input, lib, nullptr); };
+		GraphNode& o = *g.FindMutable(out);
+		o.values["Blend Mode"] = { 2.0f, 0.0f, 0.0f, 0.0f }; // Alpha Blend
+		o.values["Shadow"] = { 1.0f, 0.0f, 0.0f, 0.0f };     // None
+		o.values["Roughness"] = { 0.08f, 0.0f, 0.0f, 0.0f };
+		o.values["Offset Bounds"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+
+		// Vertex stage: gentle 3-wave Gerstner displacement + analytic normal
+		const uint32_t waves = add("Gerstner Waves", -260.0f, 440.0f);
+		set(waves, "Wave Count", { 2.0f, 0.0f, 0.0f, 0.0f }); // 3 waves
+		set(waves, "Wave 1 Steepness", { 0.14f, 0.0f, 0.0f, 0.0f });
+		set(waves, "Wave 2 Steepness", { 0.11f, 0.0f, 0.0f, 0.0f });
+		set(waves, "Wave 3 Steepness", { 0.08f, 0.0f, 0.0f, 0.0f });
+		link(waves, "Vertex Offset", out, "Vertex Offset");
+		link(waves, "Vertex Normal", out, "Vertex Normal");
+
+		// Refraction with foreground rejection (Ticket 03): fall back to unoffset Screen UV if refracted sample is in front
+		const uint32_t screenUv = add("Screen UV", -1160.0f, -240.0f);
+		const uint32_t wNorm = add("World Normal", -1160.0f, -80.0f);
+		const uint32_t splitN = add("Split", -960.0f, -80.0f);
+		const uint32_t normXZ = add("Combine", -780.0f, -80.0f);
+		const uint32_t refrDelta = add("Multiply", -600.0f, -80.0f);
+		set(refrDelta, "B", { 0.025f, 0.025f, 0.0f, 0.0f });
+		const uint32_t refrUv = add("Add", -420.0f, -140.0f);
+		const uint32_t refrDepth = add("Linear Scene Depth", -240.0f, -240.0f);
+		const uint32_t pixDepth = add("Pixel Depth", -240.0f, -120.0f);
+		const uint32_t validRefr = add("Step", -60.0f, -200.0f); // 1 when refrDepth >= pixDepth (behind water)
+		const uint32_t safeUv = add("Lerp", 100.0f, -240.0f);
+		const uint32_t refrScene = add("Scene Color", 260.0f, -240.0f);
+		link(wNorm, "World Normal", splitN, "Value");
+		link(splitN, "R", normXZ, "R");
+		link(splitN, "B", normXZ, "G");
+		link(normXZ, "RG", refrDelta, "A");
+		link(screenUv, "UV", refrUv, "A");
+		link(refrDelta, "Result", refrUv, "B");
+		link(refrUv, "Result", refrDepth, "UV");
+		link(pixDepth, "Depth", validRefr, "Edge");
+		link(refrDepth, "Depth", validRefr, "Value");
+		link(screenUv, "UV", safeUv, "A");
+		link(refrUv, "Result", safeUv, "B");
+		link(validRefr, "Result", safeUv, "Alpha");
+		link(safeUv, "Result", refrScene, "UV");
+
+		// Shallow -> deep water colour from Depth Fade
+		const uint32_t depthTintFade = add("Depth Fade", -780.0f, 100.0f);
+		set(depthTintFade, "Distance", { 2.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t shallow = add("Color", -780.0f, 220.0f);
+		set(shallow, "Color", { 0.14f, 0.62f, 0.68f, 1.0f });
+		const uint32_t deep = add("Color", -780.0f, 340.0f);
+		set(deep, "Color", { 0.02f, 0.12f, 0.28f, 1.0f });
+		const uint32_t waterTint = add("Lerp", -520.0f, 160.0f);
+		link(shallow, "RGB", waterTint, "A");
+		link(deep, "RGB", waterTint, "B");
+		link(depthTintFade, "Fade", waterTint, "Alpha");
+
+		// Mix refracted underwater colour with water absorption tint
+		const uint32_t bodyMix = add("Lerp", -240.0f, 80.0f);
+		link(refrScene, "RGB", bodyMix, "A");
+		link(waterTint, "Result", bodyMix, "B");
+		link(depthTintFade, "Fade", bodyMix, "Alpha");
+
+		// Shore foam: Depth Fade near intersection + scrolling Noise
+		const uint32_t foamFade = add("Depth Fade", -1020.0f, 520.0f);
+		set(foamFade, "Distance", { 0.65f, 0.0f, 0.0f, 0.0f });
+		const uint32_t nearShore = add("One Minus", -820.0f, 520.0f);
+		const uint32_t pan = add("Panner", -1020.0f, 660.0f);
+		set(pan, "Speed", { 0.05f, 0.04f, 0.0f, 0.0f });
+		const uint32_t foamNoise = add("Noise", -820.0f, 660.0f);
+		set(foamNoise, "Scale", { 8.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t foamRaw = add("Multiply", -600.0f, 560.0f);
+		const uint32_t foamMask = add("Smoothstep", -400.0f, 560.0f);
+		set(foamMask, "Min", { 0.12f, 0.0f, 0.0f, 0.0f });
+		set(foamMask, "Max", { 0.45f, 0.0f, 0.0f, 0.0f });
+		const uint32_t foamCol = add("Color", -400.0f, 700.0f);
+		set(foamCol, "Color", { 0.95f, 0.98f, 1.0f, 1.0f });
+		const uint32_t withFoam = add("Lerp", -140.0f, 220.0f);
+		link(foamFade, "Fade", nearShore, "Value");
+		link(pan, "UV", foamNoise, "UV");
+		link(nearShore, "Result", foamRaw, "A");
+		link(foamNoise, "Noise", foamRaw, "B");
+		link(foamRaw, "Result", foamMask, "Value");
+		link(bodyMix, "Result", withFoam, "A");
+		link(foamCol, "RGB", withFoam, "B");
+		link(foamMask, "Result", withFoam, "Alpha");
+
+		// Fresnel reflection toward sky colour
+		const uint32_t fresnel = add("Fresnel", -400.0f, 340.0f);
+		set(fresnel, "Power", { 3.5f, 0.0f, 0.0f, 0.0f });
+		const uint32_t skyCol = add("Color", -400.0f, 440.0f);
+		set(skyCol, "Color", { 0.55f, 0.78f, 0.96f, 1.0f });
+		const uint32_t finalColor = add("Lerp", 60.0f, 180.0f);
+		link(withFoam, "Result", finalColor, "A");
+		link(skyCol, "RGB", finalColor, "B");
+		link(fresnel, "Rim", finalColor, "Alpha");
+		link(finalColor, "Result", out, "Base Color");
+
+		const uint32_t opaqueDrive = add("Max", -140.0f, 400.0f);
+		const uint32_t opacity = add("Lerp", 60.0f, 360.0f);
+		set(opacity, "A", { 0.72f, 0.0f, 0.0f, 0.0f });
+		set(opacity, "B", { 0.96f, 0.0f, 0.0f, 0.0f });
+		link(depthTintFade, "Fade", opaqueDrive, "A");
+		link(foamMask, "Result", opaqueDrive, "B");
+		link(opaqueDrive, "Result", opacity, "Alpha");
+		link(opacity, "Result", out, "Opacity");
+	} else if (name == "Foliage") {
+		// Masked foliage with 3-layer vertex wind sway (shadows and outlines sway together).
+		// Note: Mesh Material PSOs currently use back-face culling (single-sided).
+		const auto add = [&](const char* type, float x, float y) { return g.AddNode(type, x, y, lib); };
+		const auto set = [&](uint32_t id, const char* key, Vector4 v) { g.FindMutable(id)->values[key] = v; };
+		const auto link = [&](uint32_t from, const char* pin, uint32_t to, const char* input) { g.Connect(from, pin, to, input, lib, nullptr); };
+		GraphNode& o = *g.FindMutable(out);
+		o.values["Blend Mode"] = { 1.0f, 0.0f, 0.0f, 0.0f }; // Masked
+		o.values["Alpha Clip"] = { 0.45f, 0.0f, 0.0f, 0.0f };
+		o.values["Roughness"] = { 0.75f, 0.0f, 0.0f, 0.0f };
+		o.values["Offset Bounds"] = { 0.6f, 0.0f, 0.0f, 0.0f };
+
+		const uint32_t tex = add("Texture Sample", -440.0f, -40.0f);
+		const uint32_t leafTint = add("Color", -440.0f, 160.0f);
+		set(leafTint, "Color", { 0.42f, 0.74f, 0.26f, 1.0f });
+		const uint32_t tinted = add("Multiply", -160.0f, 0.0f);
+		const uint32_t wind = add("Foliage Wind", -220.0f, 300.0f);
+		set(wind, "Strength", { 0.25f, 0.0f, 0.0f, 0.0f });
+		set(wind, "Speed", { 1.6f, 0.0f, 0.0f, 0.0f });
+		link(tex, "RGB", tinted, "A");
+		link(leafTint, "RGB", tinted, "B");
+		link(tinted, "Result", out, "Base Color");
+		link(tex, "A", out, "Opacity");
+		link(wind, "Vertex Offset", out, "Vertex Offset");
+	} else if (name == "Dither Wall") {
+		// Top-down camera occlusion fade: update PlayerPos from script via SetEffectParameter("PlayerPos", ...).
+		const auto add = [&](const char* type, float x, float y) { return g.AddNode(type, x, y, lib); };
+		const auto set = [&](uint32_t id, const char* key, Vector4 v) { g.FindMutable(id)->values[key] = v; };
+		const auto link = [&](uint32_t from, const char* pin, uint32_t to, const char* input) { g.Connect(from, pin, to, input, lib, nullptr); };
+		GraphNode& o = *g.FindMutable(out);
+		o.values["Blend Mode"] = { 1.0f, 0.0f, 0.0f, 0.0f }; // Masked
+		o.values["Alpha Clip"] = { 0.5f, 0.0f, 0.0f, 0.0f };
+
+		g.parameters.push_back({ "PlayerPos", PinType::Float3, { 0.0f, 0.0f, 0.0f, 0.0f } });
+		const uint32_t target = add("Parameter", -720.0f, 140.0f);
+		g.FindMutable(target)->texts["Name"] = "PlayerPos";
+		const uint32_t occ = add("Camera Occlusion Fade", -460.0f, 140.0f);
+		set(occ, "Radius", { 1.5f, 0.0f, 0.0f, 0.0f });
+		set(occ, "Softness", { 0.5f, 0.0f, 0.0f, 0.0f });
+		const uint32_t dither = add("Dither Fade", -180.0f, 140.0f);
+		const uint32_t tex = add("Texture Sample", -180.0f, -60.0f);
+		link(target, "Value", occ, "Target");
+		link(occ, "Visibility", dither, "Fade");
+		link(dither, "Opacity", out, "Opacity");
+		link(tex, "RGB", out, "Base Color");
+	} else if (name == "Hologram / Force Field") {
+		// Unlit additive energy shield: Fresnel rim + Depth Fade intersection glow + scrolling scanlines.
+		const auto add = [&](const char* type, float x, float y) { return g.AddNode(type, x, y, lib); };
+		const auto set = [&](uint32_t id, const char* key, Vector4 v) { g.FindMutable(id)->values[key] = v; };
+		const auto link = [&](uint32_t from, const char* pin, uint32_t to, const char* input) { g.Connect(from, pin, to, input, lib, nullptr); };
+		GraphNode& o = *g.FindMutable(out);
+		o.values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };   // Unlit
+		o.values["Blend Mode"] = { 3.0f, 0.0f, 0.0f, 0.0f }; // Additive
+		o.values["Shadow"] = { 1.0f, 0.0f, 0.0f, 0.0f };     // None
+		o.values["Base Color"] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+		const uint32_t fresnel = add("Fresnel", -760.0f, -120.0f);
+		set(fresnel, "Power", { 2.5f, 0.0f, 0.0f, 0.0f });
+		const uint32_t depthFade = add("Depth Fade", -960.0f, 40.0f);
+		set(depthFade, "Distance", { 0.6f, 0.0f, 0.0f, 0.0f });
+		const uint32_t intersect = add("One Minus", -760.0f, 40.0f);
+		const uint32_t edgeGlow = add("Max", -520.0f, -40.0f);
+
+		const uint32_t pan = add("Panner", -960.0f, 220.0f);
+		set(pan, "Speed", { 0.0f, 0.35f, 0.0f, 0.0f });
+		const uint32_t splitUv = add("Split", -760.0f, 220.0f);
+		const uint32_t freq = add("Multiply", -580.0f, 220.0f);
+		set(freq, "B", { 60.0f, 60.0f, 60.0f, 60.0f });
+		const uint32_t wave = add("Sin", -420.0f, 220.0f);
+		const uint32_t scanline = add("Remap", -240.0f, 220.0f);
+		set(scanline, "In Min", { -1.0f, 0.0f, 0.0f, 0.0f });
+		set(scanline, "In Max", { 1.0f, 0.0f, 0.0f, 0.0f });
+		set(scanline, "Out Min", { 0.55f, 0.0f, 0.0f, 0.0f });
+		set(scanline, "Out Max", { 1.0f, 0.0f, 0.0f, 0.0f });
+
+		const uint32_t mask = add("Multiply", -40.0f, 60.0f);
+		const uint32_t col = add("Color", -240.0f, 400.0f);
+		set(col, "Color", { 0.25f, 2.2f, 3.5f, 1.0f });
+		const uint32_t emissive = add("Multiply", 100.0f, 220.0f);
+
+		link(depthFade, "Fade", intersect, "Value");
+		link(fresnel, "Rim", edgeGlow, "A");
+		link(intersect, "Result", edgeGlow, "B");
+		link(pan, "UV", splitUv, "Value");
+		link(splitUv, "G", freq, "A");
+		link(freq, "Result", wave, "Value");
+		link(wave, "Result", scanline, "Value");
+		link(edgeGlow, "Result", mask, "A");
+		link(scanline, "Result", mask, "B");
+		link(mask, "Result", out, "Opacity");
+		link(col, "RGB", emissive, "A");
+		link(mask, "Result", emissive, "B");
+		link(emissive, "Result", out, "Emissive");
+	} else if (name == "Triplanar Terrain") {
+		// Two world-space triplanar projections (cliff vs. grass top) blended by World Normal Y.
+		const auto add = [&](const char* type, float x, float y) { return g.AddNode(type, x, y, lib); };
+		const auto set = [&](uint32_t id, const char* key, Vector4 v) { g.FindMutable(id)->values[key] = v; };
+		const auto link = [&](uint32_t from, const char* pin, uint32_t to, const char* input) { g.Connect(from, pin, to, input, lib, nullptr); };
+		GraphNode& o = *g.FindMutable(out);
+		o.values["Roughness"] = { 0.85f, 0.0f, 0.0f, 0.0f };
+
+		const uint32_t cliffTex = add("Triplanar Sample", -680.0f, -180.0f);
+		set(cliffTex, "Scale", { 0.5f, 0.0f, 0.0f, 0.0f });
+		const uint32_t cliffTint = add("Color", -680.0f, -40.0f);
+		set(cliffTint, "Color", { 0.44f, 0.40f, 0.36f, 1.0f });
+		const uint32_t cliffCol = add("Multiply", -420.0f, -120.0f);
+
+		const uint32_t topTex = add("Triplanar Sample", -680.0f, 120.0f);
+		set(topTex, "Scale", { 0.5f, 0.0f, 0.0f, 0.0f });
+		const uint32_t topTint = add("Color", -680.0f, 260.0f);
+		set(topTint, "Color", { 0.34f, 0.58f, 0.24f, 1.0f });
+		const uint32_t topCol = add("Multiply", -420.0f, 180.0f);
+
+		const uint32_t wNorm = add("World Normal", -680.0f, 400.0f);
+		const uint32_t splitN = add("Split", -480.0f, 400.0f);
+		const uint32_t slopeMask = add("Smoothstep", -280.0f, 400.0f);
+		set(slopeMask, "Min", { 0.55f, 0.0f, 0.0f, 0.0f });
+		set(slopeMask, "Max", { 0.82f, 0.0f, 0.0f, 0.0f });
+
+		const uint32_t blend = add("Lerp", -40.0f, 40.0f);
+		link(cliffTex, "RGB", cliffCol, "A");
+		link(cliffTint, "RGB", cliffCol, "B");
+		link(topTex, "RGB", topCol, "A");
+		link(topTint, "RGB", topCol, "B");
+		link(wNorm, "World Normal", splitN, "Value");
+		link(splitN, "G", slopeMask, "Value");
+		link(cliffCol, "Result", blend, "A");
+		link(topCol, "Result", blend, "B");
+		link(slopeMask, "Result", blend, "Alpha");
+		link(blend, "Result", out, "Base Color");
 	}
 	return g;
 }
@@ -780,6 +1019,438 @@ NodeGraph MakeScreenTemplate(const std::string& name)
 		link(shift, "Result", moved, "B");
 		link(moved, "Result", scene, "UV");
 		link(scene, "RGB", out, "Color");
+	} else if (name == "Ink Outline") {
+		// Depth + Normal Sobel ink outlines with user-adjustable Line Width and Line Color parameters.
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f }); // After Tone Mapping
+		g.parameters.push_back({ "Line Width", PinType::Float, { 1.2f, 1.2f, 1.2f, 1.2f } });
+		g.parameters.push_back({ "Line Color", PinType::Float3, { 0.03f, 0.03f, 0.05f, 1.0f } });
+		const uint32_t width = add("Parameter", -760.0f, 120.0f);
+		g.FindMutable(width)->texts["Name"] = "Line Width";
+		const uint32_t lineCol = add("Parameter", -540.0f, 340.0f);
+		g.FindMutable(lineCol)->texts["Name"] = "Line Color";
+		const uint32_t splitCol = add("Split", -340.0f, 340.0f);
+		const uint32_t lineRgb = add("Combine", -140.0f, 340.0f);
+
+		const uint32_t sobelD = add("Sobel Edge", -540.0f, 40.0f);
+		set(sobelD, "Source", { 0.0f, 0.0f, 0.0f, 0.0f }); // Depth
+		const uint32_t depthMask = add("Smoothstep", -340.0f, 40.0f);
+		set(depthMask, "Min", { 0.08f, 0.0f, 0.0f, 0.0f });
+		set(depthMask, "Max", { 0.28f, 0.0f, 0.0f, 0.0f });
+
+		const uint32_t sobelN = add("Sobel Edge", -540.0f, 200.0f);
+		set(sobelN, "Source", { 1.0f, 0.0f, 0.0f, 0.0f }); // Normal
+		const uint32_t normMask = add("Smoothstep", -340.0f, 200.0f);
+		set(normMask, "Min", { 0.25f, 0.0f, 0.0f, 0.0f });
+		set(normMask, "Max", { 0.60f, 0.0f, 0.0f, 0.0f });
+
+		const uint32_t edge = add("Max", -140.0f, 120.0f);
+		const uint32_t scene = add("Scene Color", -140.0f, -80.0f);
+		const uint32_t mix = add("Lerp", 80.0f, 0.0f);
+
+		link(width, "Value", sobelD, "Thickness");
+		link(width, "Value", sobelN, "Thickness");
+		link(lineCol, "Value", splitCol, "Value");
+		link(splitCol, "R", lineRgb, "R");
+		link(splitCol, "G", lineRgb, "G");
+		link(splitCol, "B", lineRgb, "B");
+		link(sobelD, "Edge", depthMask, "Value");
+		link(sobelN, "Edge", normMask, "Value");
+		link(depthMask, "Result", edge, "A");
+		link(normMask, "Result", edge, "B");
+		link(scene, "RGB", mix, "A");
+		link(lineRgb, "RGB", mix, "B");
+		link(edge, "Result", mix, "Alpha");
+		link(mix, "Result", out, "Color");
+	} else if (name == "Manga") {
+		// Luminance -> Halftone screentone dots combined with depth + normal ink outlines on warm paper.
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t uv = add("Screen UV", -860.0f, -140.0f);
+		const uint32_t scene = add("Scene Color", -860.0f, -20.0f);
+		const uint32_t luma = add("Luminance", -640.0f, -20.0f);
+		const uint32_t dots = add("Halftone", -420.0f, -60.0f);
+		set(dots, "Cell Size", { 6.0f, 0.0f, 0.0f, 0.0f });
+
+		const uint32_t sobelD = add("Sobel Edge", -640.0f, 120.0f);
+		set(sobelD, "Source", { 0.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t dEdge = add("Smoothstep", -420.0f, 120.0f);
+		set(dEdge, "Min", { 0.10f, 0.0f, 0.0f, 0.0f });
+		set(dEdge, "Max", { 0.30f, 0.0f, 0.0f, 0.0f });
+
+		const uint32_t sobelN = add("Sobel Edge", -640.0f, 260.0f);
+		set(sobelN, "Source", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t nEdge = add("Smoothstep", -420.0f, 260.0f);
+		set(nEdge, "Min", { 0.28f, 0.0f, 0.0f, 0.0f });
+		set(nEdge, "Max", { 0.65f, 0.0f, 0.0f, 0.0f });
+
+		const uint32_t outline = add("Max", -220.0f, 180.0f);
+		const uint32_t keep = add("One Minus", -60.0f, 180.0f);
+		const uint32_t paperMask = add("Multiply", 60.0f, 40.0f);
+		const uint32_t ink = add("Color", -220.0f, -200.0f);
+		set(ink, "Color", { 0.04f, 0.04f, 0.05f, 1.0f });
+		const uint32_t paper = add("Color", -220.0f, -80.0f);
+		set(paper, "Color", { 0.95f, 0.93f, 0.88f, 1.0f });
+		const uint32_t finalCol = add("Lerp", 180.0f, 0.0f);
+
+		link(uv, "UV", dots, "UV");
+		link(scene, "RGB", luma, "Color");
+		link(luma, "Luma", dots, "Value");
+		link(sobelD, "Edge", dEdge, "Value");
+		link(sobelN, "Edge", nEdge, "Value");
+		link(dEdge, "Result", outline, "A");
+		link(nEdge, "Result", outline, "B");
+		link(outline, "Result", keep, "Value");
+		link(dots, "Mask", paperMask, "A");
+		link(keep, "Result", paperMask, "B");
+		link(ink, "RGB", finalCol, "A");
+		link(paper, "RGB", finalCol, "B");
+		link(paperMask, "Result", finalCol, "Alpha");
+		link(finalCol, "Result", out, "Color");
+	} else if (name == "Sketch") {
+		// Cross-hatching strokes driven by luminance + normal outline on textured sketch paper.
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t uv = add("Screen UV", -820.0f, -120.0f);
+		const uint32_t scene = add("Scene Color", -820.0f, 20.0f);
+		const uint32_t luma = add("Luminance", -600.0f, 20.0f);
+		const uint32_t hatch = add("Hatching", -380.0f, -40.0f);
+		set(hatch, "Density", { 65.0f, 0.0f, 0.0f, 0.0f });
+		set(hatch, "Layers", { 3.0f, 0.0f, 0.0f, 0.0f });
+
+		const uint32_t sobelN = add("Sobel Edge", -600.0f, 180.0f);
+		set(sobelN, "Source", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t edge = add("Smoothstep", -380.0f, 180.0f);
+		set(edge, "Min", { 0.25f, 0.0f, 0.0f, 0.0f });
+		set(edge, "Max", { 0.60f, 0.0f, 0.0f, 0.0f });
+		const uint32_t keep = add("One Minus", -180.0f, 180.0f);
+		const uint32_t mask = add("Multiply", -20.0f, 60.0f);
+
+		const uint32_t graphite = add("Color", -240.0f, -200.0f);
+		set(graphite, "Color", { 0.10f, 0.10f, 0.12f, 1.0f });
+		const uint32_t paper = add("Color", -240.0f, -80.0f);
+		set(paper, "Color", { 0.94f, 0.91f, 0.85f, 1.0f });
+		const uint32_t mix = add("Lerp", 140.0f, 0.0f);
+
+		link(uv, "UV", hatch, "UV");
+		link(scene, "RGB", luma, "Color");
+		link(luma, "Luma", hatch, "Value");
+		link(sobelN, "Edge", edge, "Value");
+		link(edge, "Result", keep, "Value");
+		link(hatch, "Mask", mask, "A");
+		link(keep, "Result", mask, "B");
+		link(graphite, "RGB", mix, "A");
+		link(paper, "RGB", mix, "B");
+		link(mask, "Result", mix, "Alpha");
+		link(mix, "Result", out, "Color");
+	} else if (name == "Painterly") {
+		// 4-sector Kuwahara brush smoothing + subtle colour-gradient darkening + canvas noise texture.
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t kuwahara = add("Kuwahara", -420.0f, -100.0f);
+		set(kuwahara, "Radius", { 3.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t grad = add("Sobel Edge", -620.0f, 80.0f);
+		set(grad, "Source", { 2.0f, 0.0f, 0.0f, 0.0f }); // Color
+		const uint32_t gradScale = add("Multiply", -420.0f, 80.0f);
+		set(gradScale, "B", { 0.35f, 0.35f, 0.35f, 0.35f });
+		const uint32_t darkInv = add("One Minus", -240.0f, 80.0f);
+		const uint32_t darkClamp = add("Saturate", -80.0f, 80.0f);
+		const uint32_t shaded = add("Multiply", 60.0f, -40.0f);
+
+		const uint32_t uv = add("Screen UV", -620.0f, 240.0f);
+		const uint32_t canvas = add("Noise", -420.0f, 240.0f);
+		set(canvas, "Scale", { 45.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t grain = add("Remap", -200.0f, 240.0f);
+		set(grain, "Out Min", { 0.93f, 0.0f, 0.0f, 0.0f });
+		set(grain, "Out Max", { 1.05f, 0.0f, 0.0f, 0.0f });
+		const uint32_t finalCol = add("Multiply", 180.0f, 40.0f);
+
+		link(grad, "Edge", gradScale, "A");
+		link(gradScale, "Result", darkInv, "Value");
+		link(darkInv, "Result", darkClamp, "Value");
+		link(kuwahara, "RGB", shaded, "A");
+		link(darkClamp, "Result", shaded, "B");
+		link(uv, "UV", canvas, "UV");
+		link(canvas, "Noise", grain, "Value");
+		link(shaded, "Result", finalCol, "A");
+		link(grain, "Result", finalCol, "B");
+		link(finalCol, "Result", out, "Color");
+	} else if (name == "Pixel Art") {
+		// Low-res Pixelate + Posterize palette + 1-px Sobel depth outline.
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t pixel = add("Pixelate", -660.0f, -60.0f);
+		set(pixel, "Pixels Across", { 240.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t scene = add("Scene Color", -440.0f, -60.0f);
+		const uint32_t poster = add("Posterize", -220.0f, -60.0f);
+		set(poster, "Steps", { 6.0f, 0.0f, 0.0f, 0.0f });
+
+		const uint32_t sobel = add("Sobel Edge", -440.0f, 140.0f);
+		set(sobel, "Source", { 0.0f, 0.0f, 0.0f, 0.0f });
+		set(sobel, "Thickness", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t edge = add("Smoothstep", -220.0f, 140.0f);
+		set(edge, "Min", { 0.15f, 0.0f, 0.0f, 0.0f });
+		set(edge, "Max", { 0.35f, 0.0f, 0.0f, 0.0f });
+		const uint32_t ink = add("Color", -220.0f, 280.0f);
+		set(ink, "Color", { 0.05f, 0.05f, 0.08f, 1.0f });
+		const uint32_t mix = add("Lerp", 80.0f, 0.0f);
+
+		link(pixel, "UV", scene, "UV");
+		link(scene, "RGB", poster, "Color");
+		link(sobel, "Edge", edge, "Value");
+		link(poster, "RGB", mix, "A");
+		link(ink, "RGB", mix, "B");
+		link(edge, "Result", mix, "Alpha");
+		link(mix, "Result", out, "Color");
+	} else if (name == "CRT") {
+		// Barrel curvature, rolling scanlines, RGB subpixel aperture mask and bezel vignette.
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t uv = add("Screen UV", -960.0f, 0.0f);
+		const uint32_t texel = add("Texel Size", -960.0f, 280.0f);
+		const uint32_t curve = add("Custom Code", -740.0f, 0.0f);
+		g.FindMutable(curve)->texts["Code"] = "float2 p = A.xy * 2.0 - 1.0;\np *= 1.0 + dot(p, p) * 0.10;\nfloat2 c = p * 0.5 + 0.5;\nfloat inside = (c.x >= 0.0 && c.x <= 1.0 && c.y >= 0.0 && c.y <= 1.0) ? 1.0 : 0.0;\nOut = float4(saturate(c), inside, 0.0);";
+		const uint32_t splitC = add("Split", -540.0f, 0.0f);
+		const uint32_t curvedUv = add("Combine", -360.0f, -40.0f);
+		const uint32_t scene = add("Scene Color", -160.0f, -120.0f);
+		const uint32_t scan = add("Scanlines", -160.0f, 40.0f);
+		set(scan, "Lines", { 270.0f, 0.0f, 0.0f, 0.0f });
+		set(scan, "Strength", { 0.32f, 0.0f, 0.0f, 0.0f });
+		const uint32_t vig = add("Vignette Mask", -160.0f, 180.0f);
+		set(vig, "Radius", { 0.92f, 0.0f, 0.0f, 0.0f });
+		set(vig, "Softness", { 0.45f, 0.0f, 0.0f, 0.0f });
+		const uint32_t rgbMask = add("Custom Code", -540.0f, 260.0f);
+		g.FindMutable(rgbMask)->texts["Code"] = "float px = floor(A.x / max(B.x, 1e-6));\nint m = (int)fmod(px, 3.0);\nfloat3 mask = m == 0 ? float3(1.06, 0.90, 0.90) : (m == 1 ? float3(0.90, 1.06, 0.90) : float3(0.90, 0.90, 1.06));\nOut = float4(mask, 1.0);";
+		const uint32_t splitM = add("Split", -340.0f, 260.0f);
+		const uint32_t maskRgb = add("Combine", -140.0f, 260.0f);
+
+		const uint32_t m1 = add("Multiply", 20.0f, -60.0f);
+		const uint32_t m2 = add("Multiply", 20.0f, 120.0f);
+		const uint32_t m3 = add("Multiply", 140.0f, 20.0f);
+		const uint32_t m4 = add("Multiply", 220.0f, 20.0f);
+
+		link(uv, "UV", curve, "A");
+		link(curve, "Out", splitC, "Value");
+		link(splitC, "R", curvedUv, "R");
+		link(splitC, "G", curvedUv, "G");
+		link(curvedUv, "RG", scene, "UV");
+		link(curvedUv, "RG", scan, "UV");
+		link(curvedUv, "RG", vig, "UV");
+		link(uv, "UV", rgbMask, "A");
+		link(texel, "Size", rgbMask, "B");
+		link(rgbMask, "Out", splitM, "Value");
+		link(splitM, "R", maskRgb, "R");
+		link(splitM, "G", maskRgb, "G");
+		link(splitM, "B", maskRgb, "B");
+		link(scene, "RGB", m1, "A");
+		link(scan, "Mask", m1, "B");
+		link(vig, "Mask", m2, "A");
+		link(splitC, "B", m2, "B");
+		link(m1, "Result", m3, "A");
+		link(m2, "Result", m3, "B");
+		link(m3, "Result", m4, "A");
+		link(maskRgb, "RGB", m4, "B");
+		link(m4, "Result", out, "Color");
+	} else if (name == "Cyber") {
+		// Chromatic split + horizontal glitch blocks driven by Hash + scanlines.
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t uv = add("Screen UV", -960.0f, -40.0f);
+		const uint32_t time = add("Time", -960.0f, 100.0f);
+		const uint32_t hashScale = add("Multiply", -780.0f, 200.0f);
+		set(hashScale, "B", { 64.0f, 64.0f, 64.0f, 64.0f });
+		const uint32_t hash = add("Hash / Dither", -580.0f, 200.0f);
+		set(hash, "Mode", { 1.0f, 0.0f, 0.0f, 0.0f }); // Hash
+		const uint32_t glitch = add("Custom Code", -380.0f, 20.0f);
+		g.FindMutable(glitch)->texts["Code"] = "float slice = floor(A.y * 28.0);\nfloat tick = floor(B.x * 10.0);\nfloat r = frac(sin(slice * 127.1 + tick * 311.7) * 43758.5453);\nfloat shift = step(0.86, r) * (r - 0.86) * 0.22 * (C.x - 0.5);\nOut = float4(saturate(A.x + shift), A.y, 0.0, 0.0);";
+		const uint32_t splitG = add("Split", -200.0f, 20.0f);
+		const uint32_t glitchUv = add("Combine", -40.0f, 20.0f);
+		const uint32_t ca = add("Chromatic Aberration", 100.0f, -40.0f);
+		set(ca, "Amount", { 0.016f, 0.0f, 0.0f, 0.0f });
+		const uint32_t scan = add("Scanlines", 100.0f, 140.0f);
+		set(scan, "Lines", { 320.0f, 0.0f, 0.0f, 0.0f });
+		set(scan, "Strength", { 0.24f, 0.0f, 0.0f, 0.0f });
+		const uint32_t mul = add("Multiply", 220.0f, 20.0f);
+
+		link(uv, "UV", hashScale, "A");
+		link(hashScale, "Result", hash, "Position");
+		link(uv, "UV", glitch, "A");
+		link(time, "Time", glitch, "B");
+		link(hash, "Value", glitch, "C");
+		link(glitch, "Out", splitG, "Value");
+		link(splitG, "R", glitchUv, "R");
+		link(splitG, "G", glitchUv, "G");
+		link(glitchUv, "RG", ca, "UV");
+		link(glitchUv, "RG", scan, "UV");
+		link(ca, "RGB", mul, "A");
+		link(scan, "Mask", mul, "B");
+		link(mul, "Result", out, "Color");
+	} else if (name == "Lens") {
+		// Vignette toward tint colour, quadratic radial chromatic aberration (r^2), and multiplicative film grain.
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t uv = add("Screen UV", -960.0f, -80.0f);
+		const uint32_t polar = add("Polar Coordinates", -740.0f, -80.0f);
+		const uint32_t r2 = add("Power", -540.0f, -80.0f);
+		set(r2, "Exponent", { 2.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t caAmt = add("Multiply", -360.0f, -80.0f);
+		set(caAmt, "B", { 0.025f, 0.025f, 0.025f, 0.025f });
+		const uint32_t ca = add("Chromatic Aberration", -160.0f, -80.0f);
+
+		const uint32_t time = add("Time", -960.0f, 180.0f);
+		const uint32_t timeShift = add("Multiply", -760.0f, 180.0f);
+		set(timeShift, "B", { 37.0f, 53.0f, 0.0f, 0.0f });
+		const uint32_t uvPx = add("Multiply", -760.0f, 60.0f);
+		set(uvPx, "B", { 512.0f, 512.0f, 0.0f, 0.0f });
+		const uint32_t grainPos = add("Add", -560.0f, 120.0f);
+		const uint32_t hash = add("Hash / Dither", -380.0f, 120.0f);
+		set(hash, "Mode", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t grain = add("Remap", -200.0f, 120.0f);
+		set(grain, "Out Min", { 0.94f, 0.0f, 0.0f, 0.0f });
+		set(grain, "Out Max", { 1.06f, 0.0f, 0.0f, 0.0f });
+		const uint32_t grained = add("Multiply", 20.0f, 0.0f);
+
+		const uint32_t vig = add("Vignette Mask", -380.0f, 300.0f);
+		set(vig, "Radius", { 0.88f, 0.0f, 0.0f, 0.0f });
+		set(vig, "Softness", { 0.55f, 0.0f, 0.0f, 0.0f });
+		const uint32_t edge = add("One Minus", -180.0f, 300.0f);
+		const uint32_t tint = add("Color", -180.0f, 420.0f);
+		set(tint, "Color", { 0.03f, 0.02f, 0.06f, 1.0f });
+		const uint32_t mix = add("Lerp", 160.0f, 60.0f);
+
+		link(uv, "UV", polar, "UV");
+		link(polar, "Distance", r2, "Base");
+		link(r2, "Result", caAmt, "A");
+		link(uv, "UV", ca, "UV");
+		link(caAmt, "Result", ca, "Amount");
+		link(uv, "UV", uvPx, "A");
+		link(time, "Time", timeShift, "A");
+		link(uvPx, "Result", grainPos, "A");
+		link(timeShift, "Result", grainPos, "B");
+		link(grainPos, "Result", hash, "Position");
+		link(hash, "Value", grain, "Value");
+		link(ca, "RGB", grained, "A");
+		link(grain, "Result", grained, "B");
+		link(vig, "Mask", edge, "Value");
+		link(grained, "Result", mix, "A");
+		link(tint, "RGB", mix, "B");
+		link(edge, "Result", mix, "Alpha");
+		link(mix, "Result", out, "Color");
+	} else if (name == "Sun Glare") {
+		// HDR radial streaks emerging from Sun Screen Position, gated by Sun Visible.
+		set(out, "Stage", { 0.0f, 0.0f, 0.0f, 0.0f }); // Before Tone Mapping (HDR)
+		const uint32_t uv = add("Screen UV", -760.0f, 60.0f);
+		const uint32_t sunUv = add("Sun Screen Position", -760.0f, -80.0f);
+		const uint32_t sunVis = add("Sun Visible", -560.0f, 220.0f);
+		const uint32_t streaks = add("Radial Blur", -440.0f, -120.0f);
+		set(streaks, "Strength", { 0.25f, 0.0f, 0.0f, 0.0f });
+		const uint32_t dist = add("Distance", -540.0f, 60.0f);
+		const uint32_t falloff = add("Smoothstep", -360.0f, 60.0f);
+		set(falloff, "Min", { 0.0f, 0.0f, 0.0f, 0.0f });
+		set(falloff, "Max", { 0.65f, 0.0f, 0.0f, 0.0f });
+		const uint32_t nearSun = add("One Minus", -180.0f, 60.0f);
+		const uint32_t gate = add("Multiply", -20.0f, 120.0f);
+		const uint32_t warm = add("Color", -200.0f, 260.0f);
+		set(warm, "Color", { 1.1f, 0.85f, 0.50f, 1.0f });
+		const uint32_t glareCol = add("Multiply", 60.0f, -20.0f);
+		const uint32_t glareScaled = add("Multiply", 140.0f, 80.0f);
+		const uint32_t scene = add("Scene Color", -180.0f, -240.0f);
+		const uint32_t combined = add("Add", 220.0f, -40.0f);
+
+		link(sunUv, "UV", streaks, "Center");
+		link(uv, "UV", dist, "A");
+		link(sunUv, "UV", dist, "B");
+		link(dist, "Result", falloff, "Value");
+		link(falloff, "Result", nearSun, "Value");
+		link(nearSun, "Result", gate, "A");
+		link(sunVis, "Visible", gate, "B");
+		link(streaks, "RGB", glareCol, "A");
+		link(warm, "RGB", glareCol, "B");
+		link(glareCol, "Result", glareScaled, "A");
+		link(gate, "Result", glareScaled, "B");
+		link(scene, "RGB", combined, "A");
+		link(glareScaled, "Result", combined, "B");
+		link(combined, "Result", out, "Color");
+	} else if (name == "LUT Grade") {
+		// Colour grading via a 2D horizontal strip 3D LUT (ships with a neutral 16x16x16 identity LUT).
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t scene = add("Scene Color", -260.0f, 0.0f);
+		const uint32_t lut = add("LUT Sample", 0.0f, 0.0f);
+		g.FindMutable(lut)->texts["LUT Texture"] = "Resources/Texture/identity_lut_16.png";
+		set(lut, "Size", { 0.0f, 0.0f, 0.0f, 0.0f }); // 16
+		link(scene, "RGB", lut, "Color");
+		link(lut, "RGB", out, "Color");
+	} else if (name == "Burn Transition") {
+		// Dissolves from Previous Frame (or CaptureScreen()) into Scene Color with a glowing ember edge as Progress goes 0 -> 1.
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f });
+		g.parameters.push_back({ "Progress", PinType::Float, { 0.0f, 0.0f, 0.0f, 0.0f } });
+		const uint32_t uv = add("Screen UV", -760.0f, 120.0f);
+		const uint32_t noise = add("Noise", -540.0f, 120.0f);
+		set(noise, "Scale", { 8.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t progress = add("Parameter", -540.0f, 260.0f);
+		g.FindMutable(progress)->texts["Name"] = "Progress";
+		const uint32_t dissolve = add("Dissolve", -300.0f, 140.0f);
+		set(dissolve, "Edge Width", { 0.08f, 0.0f, 0.0f, 0.0f });
+		const uint32_t scene = add("Scene Color", -300.0f, -160.0f);
+		const uint32_t prev = add("Previous Frame", -300.0f, -20.0f);
+		const uint32_t blend = add("Lerp", -40.0f, -60.0f);
+		const uint32_t emberCol = add("Color", -300.0f, 320.0f);
+		set(emberCol, "Color", { 2.5f, 0.75f, 0.15f, 1.0f });
+		const uint32_t ember = add("Multiply", -40.0f, 220.0f);
+		const uint32_t finalCol = add("Add", 140.0f, 20.0f);
+
+		link(uv, "UV", noise, "UV");
+		link(noise, "Noise", dissolve, "Mask");
+		link(progress, "Value", dissolve, "Amount");
+		link(scene, "RGB", blend, "A");
+		link(prev, "RGB", blend, "B");
+		link(dissolve, "Opacity", blend, "Alpha");
+		link(emberCol, "RGB", ember, "A");
+		link(dissolve, "Edge", ember, "B");
+		link(blend, "Result", finalCol, "A");
+		link(ember, "Result", finalCol, "B");
+		link(finalCol, "Result", out, "Color");
+	} else if (name == "Wipe Transition") {
+		// Soft horizontal wipe from Previous Frame (or CaptureScreen()) into Scene Color as Progress goes 0 -> 1.
+		set(out, "Stage", { 1.0f, 0.0f, 0.0f, 0.0f });
+		g.parameters.push_back({ "Progress", PinType::Float, { 0.0f, 0.0f, 0.0f, 0.0f } });
+		const uint32_t uv = add("Screen UV", -720.0f, 120.0f);
+		const uint32_t splitUv = add("Split", -520.0f, 120.0f);
+		const uint32_t progress = add("Parameter", -520.0f, 260.0f);
+		g.FindMutable(progress)->texts["Name"] = "Progress";
+		const uint32_t diff = add("Subtract", -320.0f, 160.0f);
+		const uint32_t mask = add("Smoothstep", -140.0f, 160.0f);
+		set(mask, "Min", { -0.02f, 0.0f, 0.0f, 0.0f });
+		set(mask, "Max", { 0.02f, 0.0f, 0.0f, 0.0f });
+		const uint32_t scene = add("Scene Color", -140.0f, -120.0f);
+		const uint32_t prev = add("Previous Frame", -140.0f, 10.0f);
+		const uint32_t mix = add("Lerp", 100.0f, 0.0f);
+
+		link(uv, "UV", splitUv, "Value");
+		link(splitUv, "R", diff, "A");
+		link(progress, "Value", diff, "B");
+		link(diff, "Result", mask, "Value");
+		link(scene, "RGB", mix, "A");
+		link(prev, "RGB", mix, "B");
+		link(mask, "Result", mix, "Alpha");
+		link(mix, "Result", out, "Color");
+	} else if (name == "Hit Invert") {
+		// Impact flash: HDR colour invert around mid-grey + radial blur toward the centre, driven by Pulse (0..1).
+		set(out, "Stage", { 0.0f, 0.0f, 0.0f, 0.0f }); // Before Tone Mapping (HDR)
+		g.parameters.push_back({ "Pulse", PinType::Float, { 1.0f, 1.0f, 1.0f, 1.0f } });
+		const uint32_t pulse = add("Parameter", -680.0f, 160.0f);
+		g.FindMutable(pulse)->texts["Name"] = "Pulse";
+		const uint32_t blurStr = add("Multiply", -480.0f, 80.0f);
+		set(blurStr, "B", { 0.14f, 0.14f, 0.14f, 0.14f });
+		const uint32_t blur = add("Radial Blur", -280.0f, -20.0f);
+		const uint32_t inv = add("One Minus", -80.0f, -20.0f);
+		const uint32_t invSafe = add("Max", 60.0f, -20.0f);
+		set(invSafe, "B", { 0.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t pulseSat = add("Saturate", -80.0f, 180.0f);
+		const uint32_t scene = add("Scene Color", -80.0f, -180.0f);
+		const uint32_t mix = add("Lerp", 180.0f, 0.0f);
+
+		link(pulse, "Value", blurStr, "A");
+		link(blurStr, "Result", blur, "Strength");
+		link(blur, "RGB", inv, "Value");
+		link(inv, "Result", invSafe, "A");
+		link(pulse, "Value", pulseSat, "Value");
+		link(scene, "RGB", mix, "A");
+		link(invSafe, "Result", mix, "B");
+		link(pulseSat, "Result", mix, "Alpha");
+		link(mix, "Result", out, "Color");
 	}
 	// "Blank" (and unknown names): Scene Color straight into the output, a starting point that changes nothing
 	if (g.nodes.size() == 1) {

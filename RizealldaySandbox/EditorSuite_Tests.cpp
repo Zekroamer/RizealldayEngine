@@ -12447,6 +12447,252 @@ TEST_CASE(Render, StylizedContactShadowDarkensUnderFloatingBox)
 	CHECK_MSG(underOn > 60.0f, std::format("contact shadow should land on shadowTint, never pure black ({:.1f})", underOn));
 }
 
+TEST_CASE(MeshGraph, EveryTemplateCompiles)
+{
+	const NodeLibrary& lib = NodeLibrary::Effects();
+	DXCManager* dxc = RizeEngine::GetDXCManager();
+	REQUIRE(dxc != nullptr);
+	for (const char* name : kMeshTemplates) {
+		const NodeGraph g = MakeMeshTemplate(name);
+		CHECK(g.kind == GraphKind::Mesh);
+		const auto out = std::find_if(g.nodes.begin(), g.nodes.end(), [](const GraphNode& n) { return n.type == "Mesh Output"; });
+		REQUIRE(out != g.nodes.end());
+		if (std::string_view(name) != "Blank") {
+			CHECK_MSG(g.links.size() + 1 >= g.nodes.size(), std::string(name) + ": a node of the template is not connected");
+		}
+		const GeneratedGraphCode psCode = GenerateGraphCode(g, lib, kDomainMesh);
+		CHECK_MSG(psCode.ok, std::string(name) + " (PS): " + (psCode.errors.empty() ? std::string() : psCode.errors.front().message));
+		std::string error;
+		CHECK_MSG(dxc->TryCompileShaderSource(GraphicPipeline::MeshGraphShaderSource(psCode.body), L"MeshTemplateTest.PS.hlsl", L"ps_6_0", &error) != nullptr,
+			std::string(name) + " (PS): " + error);
+		if (g.LinkInto(out->id, "Vertex Offset") || g.LinkInto(out->id, "Vertex Normal")) {
+			const GeneratedGraphCode vsCode = GenerateGraphCode(g, lib, kDomainMeshVertex);
+			CHECK_MSG(vsCode.ok, std::string(name) + " (VS): " + (vsCode.errors.empty() ? std::string() : vsCode.errors.front().message));
+			error.clear();
+			CHECK_MSG(dxc->TryCompileShaderSource(GraphicPipeline::MeshGraphVertexSource(vsCode.body, "Object3d.VS.hlsl"), L"MeshTemplateTest.VS.hlsl", L"vs_6_0", &error) != nullptr,
+				std::string(name) + " (VS): " + error);
+		}
+	}
+}
+
+TEST_CASE(Render, WaterTemplateDiffersNearTouchingBox)
+{
+	namespace fs = std::filesystem;
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "WaterTemplateProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		float ambient;
+		DirectionalLightData dirLight;
+		~Cleanup() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
+			A::ProjectRoot(s) = root;
+			A::ForgetMeshMaterials(s);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot, savedAmbient, savedDirLight };
+	A::ProjectRoot(s) = projRoot;
+
+	const std::string waterRel = "Assets/Effects/water_test.vfxmesh.json";
+	{
+		std::ofstream f(projRoot / waterRel, std::ios::binary | std::ios::trunc);
+		f << MakeMeshTemplate("Water").ToJson();
+	}
+	A::ForgetMeshMaterials(s);
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	s.PostSettings().environmentIntensity = 0.0f;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.name == "Ground Plane") obj.isActive = false;
+	}
+	if (A::Lights(s)) A::Lights(s)->SetAmbientIntensity(0.4f);
+
+	// Deep floor 4 m below the water surface
+	GameObject& floor = s.CreatePlane("DeepFloor", { 0.0f, -4.0f, 0.0f });
+	floor.scale = { 4.0f, 1.0f, 4.0f };
+	floor.materialColor = { 0.08f, 0.10f, 0.14f, 1.0f };
+
+	// Submerged/touching box on the left side: top sits 2 cm below the water (y = -0.02)
+	GameObject& box = s.CreateCube("TouchingBox", { -1.5f, -0.52f, 0.0f });
+	box.scale = { 2.4f, 1.0f, 2.4f };
+	box.materialColor = { 0.9f, 0.85f, 0.75f, 1.0f };
+
+	// Water plane at y = 0 covering both the touching box (left) and the deep floor (right)
+	const uint32_t waterId = s.CreatePlane("WaterPlane", { 0.0f, 0.0f, 0.0f }).id;
+	if (GameObject* w = s.FindGameObjectById(waterId, false)) w->scale = { 3.0f, 1.0f, 3.0f };
+	REQUIRE(s.AssignMeshGraph(waterId, waterRel));
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 6.0f, -0.5f };
+	cam->rotation = { 1.48f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::FromEuler(cam->rotation);
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+	uint32_t rowPitch = 0;
+	RizeEngine::EndFrame();
+	RizeEngine::BeginFrame();
+	ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+	s.RenderViewports(cmdList);
+	const bool recorded = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+	RizeEngine::EndFrame();
+	A::Dx(s)->SignalAndWaitFence();
+	RizeEngine::BeginFrame();
+	REQUIRE(recorded);
+
+	const uint32_t w = A::GameViewRT(s).GetWidth();
+	const uint32_t h = A::GameViewRT(s).GetHeight();
+	const uint8_t* ptr = nullptr;
+	REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr)))));
+	auto patchRgb = [&](uint32_t cx, uint32_t cy) {
+		Vector3 sum{};
+		int count = 0;
+		for (int dy = -6; dy <= 6; ++dy) {
+			for (int dx = -6; dx <= 6; ++dx) {
+				const uint32_t x = static_cast<uint32_t>(std::clamp(static_cast<int>(cx) + dx, 0, static_cast<int>(w) - 1));
+				const uint32_t y = static_cast<uint32_t>(std::clamp(static_cast<int>(cy) + dy, 0, static_cast<int>(h) - 1));
+				const size_t i = static_cast<size_t>(y) * rowPitch + static_cast<size_t>(x) * 4;
+				sum.x += static_cast<float>(ptr[i]);
+				sum.y += static_cast<float>(ptr[i + 1]);
+				sum.z += static_cast<float>(ptr[i + 2]);
+				++count;
+			}
+		}
+		return Vector3{ sum.x / count, sum.y / count, sum.z / count };
+	};
+	const Vector3 nearBox = patchRgb(w / 4, h / 2);
+	const Vector3 farDeep = patchRgb(3 * w / 4, h / 2);
+	readback->Unmap(0, nullptr);
+	const float diff = std::sqrt(
+		(nearBox.x - farDeep.x) * (nearBox.x - farDeep.x) +
+		(nearBox.y - farDeep.y) * (nearBox.y - farDeep.y) +
+		(nearBox.z - farDeep.z) * (nearBox.z - farDeep.z));
+	CHECK_MSG(diff > 35.0f, std::format("Water near box ({:.1f},{:.1f},{:.1f}) vs deep ({:.1f},{:.1f},{:.1f}), diff={:.1f}",
+		nearBox.x, nearBox.y, nearBox.z, farDeep.x, farDeep.y, farDeep.z, diff));
+}
+
+TEST_CASE(Render, InkOutlineTemplateDarkensCubeSilhouette)
+{
+	namespace fs = std::filesystem;
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "InkOutlineTemplateProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		float ambient;
+		DirectionalLightData dirLight;
+		~Cleanup() {
+			A::SceneScreenEffects(s).clear();
+			A::ApplySceneScreenEffects(s);
+			A::State(s) = EditorSceneState::Edit;
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
+			A::ProjectRoot(s) = root;
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot, savedAmbient, savedDirLight };
+	A::ProjectRoot(s) = projRoot;
+
+	const std::string inkRel = "Assets/Effects/ink_outline.vfxscreen.json";
+	{
+		std::ofstream f(projRoot / inkRel, std::ios::binary | std::ios::trunc);
+		f << MakeScreenTemplate("Ink Outline").ToJson();
+	}
+	const EffectMaterialEntry* entry = A::ScreenGraph(s, inkRel);
+	REQUIRE(entry && entry->ok);
+
+	s.NewScene();
+	UIRenderer::GetInstance()->Clear();
+	s.PostSettings() = PostProcessSettings{};
+	s.PostSettings().environmentIntensity = 0.0f;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.name == "Ground Plane") obj.isActive = false;
+	}
+	if (A::Lights(s)) A::Lights(s)->SetAmbientIntensity(1.0f);
+
+	// Bright white backdrop behind a bright cube so only Ink Outline creates dark pixels on the cube's silhouette
+	GameObject& backdrop = s.CreateCube("BrightBackdrop", { 0.0f, 0.0f, 4.0f });
+	backdrop.scale = { 16.0f, 10.0f, 0.2f };
+	backdrop.isLit = false;
+	backdrop.materialColor = { 0.92f, 0.92f, 0.92f, 1.0f };
+
+	GameObject& cube = s.CreateCube("SilhouetteCube", { 0.0f, 0.0f, 0.0f });
+	cube.scale = { 1.6f, 1.6f, 1.6f };
+	cube.isLit = false;
+	cube.materialColor = { 0.88f, 0.88f, 0.88f, 1.0f };
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -5.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	s.Update(0.0f, RizeEngine::GetInput());
+	A::State(s) = EditorSceneState::Play;
+
+	auto captureRow = [&](std::vector<float>& outLuma) {
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool recorded = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		REQUIRE(recorded);
+
+		const uint32_t w = A::GameViewRT(s).GetWidth();
+		const uint32_t h = A::GameViewRT(s).GetHeight();
+		const uint8_t* ptr = nullptr;
+		REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr)))));
+		outLuma.resize(w);
+		const size_t rowBase = static_cast<size_t>(h / 2) * rowPitch;
+		for (uint32_t x = 0; x < w; ++x) {
+			const size_t i = rowBase + static_cast<size_t>(x) * 4;
+			outLuma[x] = (static_cast<float>(ptr[i]) + static_cast<float>(ptr[i + 1]) + static_cast<float>(ptr[i + 2])) / 3.0f;
+		}
+		readback->Unmap(0, nullptr);
+	};
+
+	std::vector<float> plainRow, outlinedRow;
+	captureRow(plainRow);
+
+	REQUIRE(A::AddScreenEffectToScene(s, inkRel) >= 0);
+	A::ApplySceneScreenEffects(s);
+	captureRow(outlinedRow);
+
+	const uint32_t w = static_cast<uint32_t>(plainRow.size());
+	float minPlainEdge = 255.0f, minOutlineEdge = 255.0f;
+	for (uint32_t x = w / 2 + 10; x < 3 * w / 4; ++x) {
+		minPlainEdge = (std::min)(minPlainEdge, plainRow[x]);
+		minOutlineEdge = (std::min)(minOutlineEdge, outlinedRow[x]);
+	}
+	CHECK_MSG(minPlainEdge > 170.0f, std::format("without Ink Outline, edge region should stay bright ({:.1f})", minPlainEdge));
+	CHECK_MSG(minOutlineEdge < 90.0f, std::format("with Ink Outline, silhouette pixels should darken ({:.1f})", minOutlineEdge));
+	CHECK_MSG(outlinedRow[w / 2] > 170.0f, std::format("cube interior should remain bright ({:.1f})", outlinedRow[w / 2]));
+}
+
 
 TEST_CASE(Vfx, TrailFollowsAndAgesAway)
 {
