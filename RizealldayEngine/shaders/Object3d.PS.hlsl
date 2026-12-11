@@ -22,6 +22,21 @@ struct Material
     float32_t emissiveStrength;
     float32_t3 emissiveColor;
     float32_t pad2;
+    // Stylized Material (lightingType 7, Tickets 06-09); keep math/VertexData.h in sync
+    float32_t4 stylizedKeyDirAndFlags;
+    float32_t4 stylizedKeyColorAndPart;
+    float32_t4 stylizedShadowTint;
+    float32_t4 stylizedMidTint;
+    float32_t4 stylizedLitTint;
+    float32_t4 stylizedTerminator;
+    float32_t4 stylizedRimColorAndWidth;
+    float32_t4 stylizedRimParams;
+    float32_t4 stylizedRampFlags;
+    float32_t4 stylizedHeadRight;
+    float32_t4 stylizedHeadForward;
+    float32_t4 stylizedPartColor;
+    float32_t4 stylizedPartParamsA;
+    float32_t4 stylizedPartParamsB;
 };
 
 struct DirectionalLightData
@@ -98,6 +113,10 @@ TextureCube<float32_t4> gEnvironment : register(t5); // mip = roughness * enviro
 StructuredBuffer<LightData> gLights : register(t6);
 StructuredBuffer<uint> gClusters : register(t7);       // offset | count << 24, see render/LightClusters.h
 StructuredBuffer<uint> gClusterLights : register(t8);
+
+Texture2D<float32_t4> gStylizedRamp : register(t9);
+Texture2D<float32_t4> gStylizedPartTex : register(t10);
+SamplerState gClampSampler : register(s2);
 
 // Contiguous per-view textures table (root parameter 16, ViewTextures)
 Texture2D<float32_t4> gViewNormals : register(t0, space2);
@@ -469,7 +488,7 @@ PixelShaderOutput main(VertexShaderOutput input)
 #endif
 #ifdef RIZE_SCENE_MRT
     uint materialFlags = 0u;
-    if (gMaterial.lightingType == 5)
+    if (gMaterial.lightingType == 5 || gMaterial.lightingType == 7)
     {
         materialFlags |= kMaterialFlagStylized;
     }
@@ -491,6 +510,93 @@ PixelShaderOutput main(VertexShaderOutput input)
 
     float32_t3 toEye = normalize(gCamera.worldPosition - worldPos);
     const float32_t viewDepth = dot(float32_t4(worldPos, 1.0f), viewDepthRow);
+
+    // Stylized Material (lightingType 7): anime cel body shading (Tickets 07-09 extend Face/Hair/Eye parts)
+    if (gMaterial.lightingType == 7)
+    {
+        float32_t3 stylizedAlbedo = albedo;
+        const float32_t flatten = saturate(gMaterial.stylizedRimParams.w);
+        if (flatten > 0.001f)
+        {
+            uint texW = 0u, texH = 0u, mipCount = 0u;
+            gTexture.GetDimensions(0u, texW, texH, mipCount);
+            if (mipCount > 1u)
+            {
+                const float32_t maxDim = float32_t(max(texW, texH));
+                const float32_t lowMip = clamp(log2(max(maxDim / 64.0f, 1.0f)), 0.0f, float32_t(mipCount - 1u));
+                const float32_t3 lowRgb = (gMaterial.color * gTexture.SampleLevel(gSampler, uv, lowMip)).rgb;
+                const float32_t luma = dot(stylizedAlbedo, float32_t3(0.2126f, 0.7152f, 0.0722f));
+                const float32_t lowLuma = dot(lowRgb, float32_t3(0.2126f, 0.7152f, 0.0722f));
+                if (luma > lowLuma && luma > 1e-4f)
+                {
+                    const float32_t targetLuma = lerp(luma, lowLuma, flatten);
+                    stylizedAlbedo *= (targetLuma / luma);
+                }
+            }
+        }
+
+        const float32_t3 keyL = normalize(gMaterial.stylizedKeyDirAndFlags.xyz + float32_t3(0.0f, 1e-6f, 0.0f));
+        const float32_t3 keyColor = gMaterial.stylizedKeyColorAndPart.xyz;
+        float32_t ndotl = dot(N, keyL);
+
+        // Shadow pushes N.L toward the shadow side before the ramp (never multiplies the colour to black)
+        if (gMaterial.stylizedKeyDirAndFlags.w > 0.5f && gMaterial.receiveShadows != 0 && dirLight.active != 0)
+        {
+            const float32_t shadow = CalculateShadow(worldPos, N, normalize(dirLight.direction), viewDepth);
+            const float32_t shadowFactor = 1.0f - (1.0f - shadow) * shadowStrength;
+            ndotl = lerp(-1.0f, ndotl, shadowFactor);
+        }
+
+        const float32_t shadowToMid = gMaterial.stylizedShadowTint.w;
+        const float32_t midToLit = gMaterial.stylizedMidTint.w;
+        const float32_t soft = max(gMaterial.stylizedLitTint.w, 1e-4f);
+        float32_t3 rampColor;
+        if (gMaterial.stylizedRampFlags.x > 0.5f)
+        {
+            const float32_t rampU = saturate(ndotl * 0.5f + 0.5f);
+            rampColor = gStylizedRamp.SampleLevel(gClampSampler, float32_t2(rampU, saturate(gMaterial.stylizedRampFlags.y)), 0.0f).rgb;
+        }
+        else
+        {
+            const float32_t tMid = smoothstep(shadowToMid - soft, shadowToMid + soft, ndotl);
+            const float32_t tLit = smoothstep(midToLit - soft, midToLit + soft, ndotl);
+            rampColor = lerp(lerp(gMaterial.stylizedShadowTint.rgb, gMaterial.stylizedMidTint.rgb, tMid), gMaterial.stylizedLitTint.rgb, tLit);
+        }
+
+        // Warm terminator band around shadowToMid (added, never multiplied)
+        float32_t3 terminatorAdd = float32_t3(0.0f, 0.0f, 0.0f);
+        if (gMaterial.stylizedTerminator.w > 1e-5f)
+        {
+            const float32_t halfW = max(gMaterial.stylizedTerminator.w * 0.5f, 1e-4f);
+            const float32_t termBand = 1.0f - smoothstep(0.0f, halfW, abs(ndotl - shadowToMid));
+            terminatorAdd = gMaterial.stylizedTerminator.rgb * termBand;
+        }
+
+        // Rim band: smoothstep(1 - width, 1, 1 - N.V) ^ power * lerp(1, saturate(N.L), align)
+        float32_t3 rimAdd = float32_t3(0.0f, 0.0f, 0.0f);
+        const float32_t rimWidth = saturate(gMaterial.stylizedRimColorAndWidth.w);
+        if (rimWidth > 1e-4f)
+        {
+            const float32_t NdotV = saturate(dot(N, toEye));
+            const float32_t rimBand = smoothstep(1.0f - rimWidth, 1.0f, 1.0f - NdotV);
+            const float32_t rimPower = max(gMaterial.stylizedRimParams.x, 0.01f);
+            const float32_t rimAlign = saturate(gMaterial.stylizedRimParams.y);
+            const float32_t rimFactor = pow(saturate(rimBand), rimPower) * lerp(1.0f, saturate(ndotl), rimAlign);
+            rimAdd = gMaterial.stylizedRimColorAndWidth.rgb * rimFactor;
+        }
+
+        // Small flat scene ambient / environment term so characters fit the scene
+        const float32_t3 envIrradiance = gEnvironment.SampleLevel(gSampler, N, environmentMaxMip).rgb * environmentIntensity;
+        const float32_t3 ambientTerm = (ambientColor * ambientIntensity + envIrradiance) * max(gMaterial.stylizedRimParams.z, 0.0f) * stylizedAlbedo;
+
+        const float32_t3 stylizedColor = stylizedAlbedo * rampColor * keyColor + terminatorAdd + rimAdd + ambientTerm + surfaceEmissive;
+        output.color = float32_t4(stylizedColor, surfaceColor.a);
+#ifdef RIZE_SCENE_MRT
+        output.ambient = float32_t4(max(ambientTerm, 0.0f), 1.0f);
+#endif
+        return output;
+    }
+
     const float32_t3 diffuseColor = albedo * (1.0f - metallic);
     const float32_t3 F0 = lerp(float32_t3(0.04f, 0.04f, 0.04f), albedo, metallic);
 

@@ -441,6 +441,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 
 		Material* mat = obj3d->GetMaterial();
 		if (mat) {
+			*mat = Material{};
 			mat->color = obj.materialColor;
 			mat->enableLighting = (obj.isLit && enableLighting_) ? 1 : 0;
 			mat->lightingType = obj.lightingType; // Unlit, Lambert, Half-Lambert, Phong, Blinn-Phong
@@ -457,7 +458,10 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 
 		MaterialMaps maps;
 		uint32_t albedoHandle = obj.textureHandle;
-		if (mat) ApplyPbrMaterial(obj, *mat, maps, albedoHandle);
+		if (mat) {
+			ApplyPbrMaterial(obj, *mat, maps, albedoHandle);
+			ApplyStylizedMaterial(obj, *mat, maps, camera);
+		}
 		// A Mesh Material that compiles replaces the look (Mesh Renderer / PBR values stay as they are)
 		uint64_t meshGraph = 0;
 		bool meshGraphInstanced = true; // Object Position reads the object's own transform, which instanced draws do not bind

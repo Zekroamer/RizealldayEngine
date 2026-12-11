@@ -58,6 +58,11 @@ void Object3d::BindSceneData(ID3D12GraphicsCommandList* cmdList, Camera* camera)
     if (sViewTextures_.ptr != 0) {
         cmdList->SetGraphicsRootDescriptorTable(16, sViewTextures_);
     }
+    const D3D12_GPU_DESCRIPTOR_HANDLE white = textures->GetGPUHandle(textures->GetDefaultWhiteTexture());
+    if (white.ptr != 0) {
+        cmdList->SetGraphicsRootDescriptorTable(17, white);
+        cmdList->SetGraphicsRootDescriptorTable(18, white);
+    }
 }
 
 Object3d::~Object3d() = default;

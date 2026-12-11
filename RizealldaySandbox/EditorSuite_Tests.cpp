@@ -10819,17 +10819,26 @@ TEST_CASE(Render, FoliageWindMovesTipNotRoot)
 	const fs::path projRoot = A::TempRoot() / "FoliageWindTestProj";
 	std::error_code ec;
 	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
 	struct Cleanup {
 		EditorSuite& s;
 		fs::path root, dir;
+		float ambient;
+		DirectionalLightData dirLight;
 		~Cleanup() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
 			A::State(s) = EditorSceneState::Edit;
 			A::ProjectRoot(s) = root;
 			A::ForgetMeshMaterials(s);
 			std::error_code e;
 			fs::remove_all(dir, e);
 		}
-	} cleanup{ s, savedRoot, projRoot };
+	} cleanup{ s, savedRoot, projRoot, savedAmbient, savedDirLight };
 	A::ProjectRoot(s) = projRoot;
 
 	// Unlit bright green mesh graph with Foliage Wind (Object Height: y <= 0 stays fixed, y > 0 sways along +X/-X)
@@ -10952,17 +10961,26 @@ TEST_CASE(Render, FoliageWindShadowMovesWithPlant)
 	const fs::path projRoot = A::TempRoot() / "FoliageShadowTestProj";
 	std::error_code ec;
 	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
 	struct Cleanup {
 		EditorSuite& s;
 		fs::path root, dir;
+		float ambient;
+		DirectionalLightData dirLight;
 		~Cleanup() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
 			A::State(s) = EditorSceneState::Edit;
 			A::ProjectRoot(s) = root;
 			A::ForgetMeshMaterials(s);
 			std::error_code e;
 			fs::remove_all(dir, e);
 		}
-	} cleanup{ s, savedRoot, projRoot };
+	} cleanup{ s, savedRoot, projRoot, savedAmbient, savedDirLight };
 	A::ProjectRoot(s) = projRoot;
 
 	NodeGraph g;
@@ -11100,17 +11118,26 @@ TEST_CASE(Render, DitherFadeHalfKeepsAboutHalfOfPixels)
 	const fs::path projRoot = A::TempRoot() / "DitherFadeTestProj";
 	std::error_code ec;
 	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
 	struct Cleanup {
 		EditorSuite& s;
 		fs::path root, dir;
+		float ambient;
+		DirectionalLightData dirLight;
 		~Cleanup() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
 			A::State(s) = EditorSceneState::Edit;
 			A::ProjectRoot(s) = root;
 			A::ForgetMeshMaterials(s);
 			std::error_code e;
 			fs::remove_all(dir, e);
 		}
-	} cleanup{ s, savedRoot, projRoot };
+	} cleanup{ s, savedRoot, projRoot, savedAmbient, savedDirLight };
 	A::ProjectRoot(s) = projRoot;
 
 	// Masked unlit white quad with Dither Fade(0.5) -> Opacity
@@ -11180,6 +11207,422 @@ TEST_CASE(Render, DitherFadeHalfKeepsAboutHalfOfPixels)
 	readback->Unmap(0, nullptr);
 	const float ratio = static_cast<float>(kept) / static_cast<float>(cropSize * cropSize);
 	CHECK(ratio >= 0.40f && ratio <= 0.60f);
+}
+
+TEST_CASE(Render, StylizedMaterialRampAndRim)
+{
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
+	struct RestoreLights {
+		EditorSuite& s;
+		float ambient;
+		DirectionalLightData dirLight;
+		~RestoreLights() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
+		}
+	} restoreLights{ s, savedAmbient, savedDirLight };
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	s.PostSettings().environmentIntensity = 0.0f;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.name == "Ground Plane") obj.isActive = false;
+	}
+
+	GameObject* dirLight = nullptr;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.hasLight && obj.lightType == GameObject::LightType::Directional) { dirLight = &obj; break; }
+	}
+	REQUIRE(dirLight != nullptr);
+	// Light travels along -X -> key light direction (toward light) is +X
+	dirLight->rotation = { 0.0f, -1.5707963f, 0.0f };
+	dirLight->rotationQuat = Quaternion::FromEuler(dirLight->rotation);
+	dirLight->lightColor = { 1.0f, 1.0f, 1.0f };
+	dirLight->lightIntensity = 1.0f;
+	dirLight->lightCastShadow = false;
+	const uint32_t dirLightId = dirLight->id;
+	if (A::Lights(s)) A::Lights(s)->SetAmbientIntensity(0.0f);
+
+	GameObject& sphere = s.CreateSphere("StylizedSphere", { 0.0f, 0.0f, 0.0f });
+	sphere.scale = { 2.0f, 2.0f, 2.0f }; // radius 1.0 sphere (primitive diameter 1 -> scale 2 = radius 1)
+	sphere.materialColor = { 0.9f, 0.9f, 0.9f, 1.0f };
+	sphere.isLit = true;
+	REQUIRE(s.AddComponentByName(sphere, kStylizedMaterialComponent));
+	auto* st = sphere.components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+	REQUIRE(st != nullptr);
+	st->part = static_cast<int>(StylizedPart::Body);
+	st->keyLightMode = static_cast<int>(StylizedKeyLightMode::SceneSun);
+	st->shadowTint = { 0.20f, 0.25f, 0.60f }; // blue-tinted shadow, never black
+	st->midTint = { 0.65f, 0.65f, 0.65f };
+	st->litTint = { 1.00f, 1.00f, 1.00f };
+	st->shadowToMid = 0.0f;
+	st->midToLit = 0.45f;
+	st->softness = 0.04f;
+	st->receiveShadow = false;
+	st->terminatorColor = { 1.0f, 0.20f, 0.05f }; // warm orange-red terminator
+	st->terminatorStrength = 0.85f;
+	st->terminatorWidth = 0.35f;
+	st->rimStrength = 0.0f;
+	st->ambientStrength = 0.0f;
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -4.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+
+	auto captureRgba = [&](std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH) {
+		s.Update(0.0f, RizeEngine::GetInput());
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool ok = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		CHECK(ok);
+		if (!ok) return;
+		outW = A::GameViewRT(s).GetWidth();
+		outH = A::GameViewRT(s).GetHeight();
+		const uint8_t* ptr = nullptr;
+		if (SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr))))) {
+			outRgba.resize(static_cast<size_t>(outW) * outH * 4);
+			for (uint32_t y = 0; y < outH; ++y) {
+				std::memcpy(outRgba.data() + static_cast<size_t>(y) * outW * 4, ptr + static_cast<size_t>(y) * rowPitch, static_cast<size_t>(outW) * 4);
+			}
+			readback->Unmap(0, nullptr);
+		}
+	};
+
+	auto sampleRgb = [&](const std::vector<uint8_t>& img, uint32_t w, uint32_t h, const Vector3& wp) -> Vector3 {
+		const Matrix4x4& vp = A::GameCamera(s).GetViewProjectionMatrix();
+		const float cx = wp.x * vp.m[0][0] + wp.y * vp.m[1][0] + wp.z * vp.m[2][0] + vp.m[3][0];
+		const float cy = wp.x * vp.m[0][1] + wp.y * vp.m[1][1] + wp.z * vp.m[2][1] + vp.m[3][1];
+		const float cw = wp.x * vp.m[0][3] + wp.y * vp.m[1][3] + wp.z * vp.m[2][3] + vp.m[3][3];
+		const float u = (cx / cw) * 0.5f + 0.5f;
+		const float v = 0.5f - (cy / cw) * 0.5f;
+		const uint32_t px = std::clamp(static_cast<uint32_t>(u * static_cast<float>(w)), 0u, w - 1u);
+		const uint32_t py = std::clamp(static_cast<uint32_t>(v * static_cast<float>(h)), 0u, h - 1u);
+		const size_t idx = (static_cast<size_t>(py) * w + px) * 4;
+		return { static_cast<float>(img[idx]), static_cast<float>(img[idx + 1]), static_cast<float>(img[idx + 2]) };
+	};
+
+	// Pass 1: Ramp + warm terminator (rim off)
+	std::vector<uint8_t> img1;
+	uint32_t w = 0, h = 0;
+	captureRgba(img1, w, h);
+	REQUIRE(w > 0 && h > 0);
+	const GameObject* dirCheck = s.FindGameObjectById(dirLightId, false);
+	REQUIRE(dirCheck != nullptr);
+	CHECK(dirCheck->lightDirection.x < -0.95f);
+
+	// Lit side (+X on sphere front): normal has x > 0.7 -> N.L > midToLit -> ~litTint * albedo (~0.9 linear -> ~243 sRGB)
+	const Vector3 litPx = sampleRgb(img1, w, h, { 0.70f, 0.0f, -0.71f });
+	CHECK(litPx.x > 210.0f && litPx.y > 210.0f && litPx.z > 210.0f);
+
+	// Far / shadow side (-X on sphere front): ~shadowTint * albedo -> blue > red, never black
+	const Vector3 shadowPx = sampleRgb(img1, w, h, { -0.70f, 0.0f, -0.71f });
+	CHECK(shadowPx.z > 140.0f); // linear ~0.54 -> sRGB ~192
+	CHECK(shadowPx.z > shadowPx.x + 30.0f);
+	CHECK(shadowPx.x > 40.0f); // never crushed to black
+
+	// Center pixel (normal = (0, 0, -1), N.L = 0 == shadowToMid): warm terminator adds red > blue
+	const Vector3 termPx = sampleRgb(img1, w, h, { 0.0f, 0.0f, -1.0f });
+	CHECK(termPx.x > termPx.z + 40.0f);
+
+	// Pass 2: Rim highlight makes silhouette clearly brighter than center
+	st->shadowTint = { 0.30f, 0.30f, 0.30f };
+	st->midTint = { 0.30f, 0.30f, 0.30f };
+	st->litTint = { 0.30f, 0.30f, 0.30f };
+	st->terminatorStrength = 0.0f;
+	st->rimColor = { 1.0f, 1.0f, 1.0f };
+	st->rimStrength = 1.0f;
+	st->rimWidth = 0.50f;
+	st->rimPower = 1.5f;
+	st->rimLightAlign = 0.0f;
+	std::vector<uint8_t> img2;
+	captureRgba(img2, w, h);
+	const Vector3 centerPx = sampleRgb(img2, w, h, { 0.0f, 0.0f, -1.0f });
+	const Vector3 edgePx = sampleRgb(img2, w, h, { 0.0f, 0.90f, -0.43f });
+	const float centerLuma = (centerPx.x + centerPx.y + centerPx.z) / 3.0f;
+	const float edgeLuma = (edgePx.x + edgePx.y + edgePx.z) / 3.0f;
+	CHECK(edgeLuma > centerLuma + 45.0f);
+}
+
+TEST_CASE(Render, StylizedMaterialFollowCameraAndRampTexture)
+{
+	namespace fs = std::filesystem;
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "StylizedRampTestProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		float ambient;
+		DirectionalLightData dirLight;
+		~Cleanup() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
+			A::MaterialTextures(s).clear();
+			A::ProjectRoot(s) = root;
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot, savedAmbient, savedDirLight };
+	A::ProjectRoot(s) = projRoot;
+
+	// Write a 64x4 2-colour hard-step BMP ramp: left half (shadow) = pure BLUE, right half (lit) = pure RED
+	const std::string rampRel = "Assets/Effects/step_ramp.bmp";
+	{
+		const uint32_t rw = 64, rh = 4;
+		const uint32_t dataBytes = rw * rh * 3;
+		const uint32_t fileBytes = 54 + dataBytes;
+		std::vector<uint8_t> bmp(fileBytes, 0);
+		bmp[0] = 'B'; bmp[1] = 'M';
+		std::memcpy(&bmp[2], &fileBytes, 4);
+		uint32_t off = 54; std::memcpy(&bmp[10], &off, 4);
+		uint32_t dib = 40; std::memcpy(&bmp[14], &dib, 4);
+		std::memcpy(&bmp[18], &rw, 4);
+		std::memcpy(&bmp[22], &rh, 4);
+		uint16_t planes = 1; std::memcpy(&bmp[26], &planes, 2);
+		uint16_t bpp = 24; std::memcpy(&bmp[28], &bpp, 2);
+		std::memcpy(&bmp[34], &dataBytes, 4);
+		for (uint32_t y = 0; y < rh; ++y) {
+			for (uint32_t x = 0; x < rw; ++x) {
+				const size_t i = 54 + (static_cast<size_t>(y) * rw + x) * 3;
+				if (x < rw / 2) { bmp[i + 0] = 255; bmp[i + 1] = 0; bmp[i + 2] = 0; }   // BGR -> Blue
+				else            { bmp[i + 0] = 0;   bmp[i + 1] = 0; bmp[i + 2] = 255; } // BGR -> Red
+			}
+		}
+		std::ofstream f(projRoot / rampRel, std::ios::binary | std::ios::trunc);
+		f.write(reinterpret_cast<const char*>(bmp.data()), static_cast<std::streamsize>(bmp.size()));
+	}
+	A::MaterialTextures(s).clear();
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	s.PostSettings().environmentIntensity = 0.0f;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.name == "Ground Plane") obj.isActive = false;
+	}
+	GameObject* dirLight = nullptr;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.hasLight && obj.lightType == GameObject::LightType::Directional) { dirLight = &obj; break; }
+	}
+	REQUIRE(dirLight != nullptr);
+	dirLight->rotation = { 0.0f, -1.5707963f, 0.0f }; // Scene Sun from +X
+	dirLight->rotationQuat = Quaternion::FromEuler(dirLight->rotation);
+	dirLight->lightColor = { 1.0f, 1.0f, 1.0f };
+	dirLight->lightIntensity = 1.0f;
+	dirLight->lightCastShadow = false;
+	if (A::Lights(s)) A::Lights(s)->SetAmbientIntensity(0.0f);
+
+	GameObject& sphere = s.CreateSphere("FollowCamSphere", { 0.0f, 0.0f, 0.0f });
+	sphere.scale = { 2.0f, 2.0f, 2.0f };
+	sphere.materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+	sphere.isLit = true;
+	REQUIRE(s.AddComponentByName(sphere, kStylizedMaterialComponent));
+	auto* st = sphere.components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+	REQUIRE(st != nullptr);
+	st->keyLightMode = static_cast<int>(StylizedKeyLightMode::FollowCamera);
+	st->keyYaw = 0.0f;
+	st->keyPitch = 0.0f;
+	st->keyColor = { 1.0f, 1.0f, 1.0f };
+	st->keyIntensity = 1.0f;
+	st->shadowTint = { 0.10f, 0.10f, 0.20f };
+	st->midTint = { 0.50f, 0.50f, 0.50f };
+	st->litTint = { 0.95f, 0.95f, 0.95f };
+	st->shadowToMid = 0.0f;
+	st->midToLit = 0.4f;
+	st->receiveShadow = false;
+	st->terminatorStrength = 0.0f;
+	st->rimStrength = 0.0f;
+	st->ambientStrength = 0.0f;
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+
+	auto captureCenterAndSides = [&](Vector3& centerRgb, Vector3& leftRgb, Vector3& rightRgb) {
+		s.Update(0.0f, RizeEngine::GetInput());
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool ok = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		CHECK(ok);
+		if (!ok) return;
+		const uint32_t w = A::GameViewRT(s).GetWidth();
+		const uint32_t h = A::GameViewRT(s).GetHeight();
+		const uint8_t* ptr = nullptr;
+		if (SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr))))) {
+			auto at = [&](uint32_t x, uint32_t y) -> Vector3 {
+				const size_t i = static_cast<size_t>(y) * rowPitch + static_cast<size_t>(x) * 4;
+				return { static_cast<float>(ptr[i]), static_cast<float>(ptr[i + 1]), static_cast<float>(ptr[i + 2]) };
+			};
+			centerRgb = at(w / 2, h / 2);
+			leftRgb = at(w / 2 - w / 10, h / 2);
+			rightRgb = at(w / 2 + w / 10, h / 2);
+			readback->Unmap(0, nullptr);
+		}
+	};
+
+	// 1. Follow Camera at (0, 0, -4) -> center facing camera is bright
+	cam->translation = { 0.0f, 0.0f, -4.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	Vector3 c1{}, l1{}, r1{};
+	captureCenterAndSides(c1, l1, r1);
+	CHECK(c1.x > 210.0f && c1.y > 210.0f && c1.z > 210.0f);
+
+	// 2. Orbit camera 90 degrees to (-4, 0, 0) looking +X (away from Scene Sun!) -> center STILL bright because key light follows camera
+	cam->translation = { -4.0f, 0.0f, 0.0f };
+	cam->rotation = { 0.0f, 1.5707963f, 0.0f };
+	cam->rotationQuat = Quaternion::FromEuler(cam->rotation);
+	Vector3 c2{}, l2{}, r2{};
+	captureCenterAndSides(c2, l2, r2);
+	CHECK(c2.x > 210.0f && c2.y > 210.0f && c2.z > 210.0f);
+
+	// 3. Switch to Scene Sun (+X) + 2-colour hard-step Ramp Texture (Blue left, Red right)
+	cam->translation = { 0.0f, 0.0f, -4.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	st->keyLightMode = static_cast<int>(StylizedKeyLightMode::SceneSun);
+	strncpy_s(st->rampTexture, rampRel.c_str(), _TRUNCATE);
+	Vector3 c3{}, l3{}, r3{};
+	captureCenterAndSides(c3, l3, r3);
+	CHECK(r3.x > 200.0f && r3.z < 50.0f); // lit side (+X) samples right half -> RED
+	CHECK(l3.z > 200.0f && l3.x < 50.0f); // shadow side (-X) samples left half -> BLUE
+}
+
+TEST_CASE(Component, StylizedMaterialSaveLoadUndoAndPrefabOverride)
+{
+	namespace fs = std::filesystem;
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "StylizedComponentTestProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Scenes", ec);
+	fs::create_directories(projRoot / "Assets" / "Prefabs", ec);
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		~Cleanup() {
+			A::ProjectRoot(s) = root;
+			s.ClearPrefabCache();
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot };
+	A::ProjectRoot(s) = projRoot;
+	s.ClearPrefabCache();
+
+	// 1. Verify fieldShown hides part-specific and FollowCamera-specific fields appropriately
+	const ComponentInfo* info = ComponentRegistry::Get().Find(kStylizedMaterialComponent);
+	REQUIRE(info && info->fieldShown);
+	StylizedMaterialComponent sample{};
+	auto shown = [&](std::string_view name) {
+		for (const ComponentField& f : info->fields) {
+			if (name == f.name) return info->fieldShown(&sample, f);
+		}
+		return false;
+	};
+	CHECK(!shown("keyYaw"));
+	CHECK(!shown("sdfTexture"));
+	CHECK(!shown("shiftTexture"));
+	CHECK(!shown("matcapTexture"));
+	sample.keyLightMode = static_cast<int>(StylizedKeyLightMode::FollowCamera);
+	CHECK(shown("keyYaw"));
+	sample.part = static_cast<int>(StylizedPart::Face);
+	CHECK(shown("sdfTexture") && !shown("shiftTexture") && !shown("matcapTexture"));
+	sample.part = static_cast<int>(StylizedPart::Hair);
+	CHECK(!shown("sdfTexture") && shown("shiftTexture") && !shown("matcapTexture"));
+	sample.part = static_cast<int>(StylizedPart::Eye);
+	CHECK(!shown("sdfTexture") && !shown("shiftTexture") && shown("matcapTexture"));
+
+	// 2. Add component, edit values, save -> load -> undo
+	s.NewScene();
+	GameObject& cube = s.CreateCube("HeroBody", { 0.0f, 0.0f, 0.0f });
+	cube.lightingType = 4; // Blinn-Phong original
+	const uint32_t cubeId = cube.id;
+	REQUIRE(s.AddComponentByName(cube, kStylizedMaterialComponent));
+	{
+		auto* st = s.FindGameObjectById(cubeId, false)->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+		REQUIRE(st != nullptr);
+		st->part = static_cast<int>(StylizedPart::Hair);
+		st->keyLightMode = static_cast<int>(StylizedKeyLightMode::FollowCamera);
+		st->keyYaw = 42.0f;
+		st->shadowTint = { 0.2f, 0.3f, 0.4f };
+		strncpy_s(st->rampTexture, "Assets/ramp.png", _TRUNCATE);
+	}
+	s.ResetUndoHistory();
+
+	const std::string scenePath = (projRoot / "Assets" / "Scenes" / "stylized_test.scene.json").string();
+	REQUIRE(s.SaveScene(scenePath));
+	s.NewScene();
+	REQUIRE(s.LoadScene(scenePath));
+	GameObject* loaded = s.FindGameObjectById(cubeId, false);
+	REQUIRE(loaded != nullptr);
+	auto* loadedSt = loaded->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+	REQUIRE(loadedSt != nullptr);
+	CHECK(loadedSt->part == static_cast<int>(StylizedPart::Hair));
+	CHECK(loadedSt->keyLightMode == static_cast<int>(StylizedKeyLightMode::FollowCamera));
+	CHECK(std::abs(loadedSt->keyYaw - 42.0f) < 1e-4f);
+	CHECK(std::abs(loadedSt->shadowTint.z - 0.4f) < 1e-4f);
+	CHECK(std::string(loadedSt->rampTexture) == "Assets/ramp.png");
+
+	// Undo edit
+	A::MergeAllowed(s) = false;
+	loadedSt->keyYaw = 77.0f;
+	s.PushUndoSnapshot();
+	s.Undo();
+	loadedSt = s.FindGameObjectById(cubeId, false)->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+	REQUIRE(loadedSt != nullptr);
+	CHECK(std::abs(loadedSt->keyYaw - 42.0f) < 1e-4f);
+
+	// 3. Prefab instance override survives revert/sync of sibling changes
+	REQUIRE(s.SavePrefab(cubeId, "StylizedHero"));
+	s.QueueDeleteGameObjectById(cubeId);
+	s.ProcessPendingDeletes();
+	const uint32_t instId = s.InstantiatePrefabNow("StylizedHero", { 3.0f, 0.0f, 0.0f });
+	REQUIRE(instId != 0);
+	s.ResetUndoHistory();
+	A::MergeAllowed(s) = false;
+	{
+		auto* instSt = s.FindGameObjectById(instId, false)->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+		REQUIRE(instSt != nullptr);
+		instSt->keyYaw = 88.0f;
+	}
+	s.PushUndoSnapshot();
+	REQUIRE(s.SaveScene(scenePath));
+	REQUIRE(s.LoadScene(scenePath)); // runs SyncLinkedPrefabs and merges recorded overrides
+	GameObject* synced = s.FindGameObjectById(instId, false);
+	REQUIRE(synced != nullptr);
+	auto* syncedSt = synced->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+	REQUIRE(syncedSt != nullptr);
+	CHECK(std::abs(syncedSt->keyYaw - 88.0f) < 1e-4f);
+
+	// 4. Removing the component restores the original lightingType (not 7)
+	GameObject* instForRemove = s.FindGameObjectById(instId, false);
+	REQUIRE(instForRemove != nullptr);
+	REQUIRE(s.RemoveComponentByName(*instForRemove, kStylizedMaterialComponent));
+	CHECK(!s.FindGameObjectById(instId, false)->components.Has(kStylizedMaterialComponent));
+	CHECK(s.FindGameObjectById(instId, false)->lightingType == 4);
 }
 
 

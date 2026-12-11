@@ -38,20 +38,38 @@ struct Material {
 	float emissiveStrength = 0.0f;
 	Vector3 emissiveColor = { 1.0f, 1.0f, 1.0f };
 	float pad2 = 0.0f;
+	// Stylized Material (lightingType 7, Tickets 06-09); keep Object3d.PS.hlsl in sync
+	Vector4 stylizedKeyDirAndFlags{ 0.0f, 1.0f, 0.0f, 1.0f };           // xyz = unit toward key light, w = receiveShadow (0/1)
+	Vector4 stylizedKeyColorAndPart{ 1.0f, 1.0f, 1.0f, 0.0f };          // xyz = key light color * intensity, w = part (0..3)
+	Vector4 stylizedShadowTint{ 0.45f, 0.40f, 0.55f, 0.0f };            // xyz = shadowTint, w = shadowToMid
+	Vector4 stylizedMidTint{ 0.85f, 0.82f, 0.86f, 0.45f };              // xyz = midTint, w = midToLit
+	Vector4 stylizedLitTint{ 1.0f, 1.0f, 1.0f, 0.05f };                 // xyz = litTint, w = rampSoftness
+	Vector4 stylizedTerminator{ 0.35f, 0.1575f, 0.07f, 0.15f };         // xyz = terminatorColor * strength, w = terminatorWidth
+	Vector4 stylizedRimColorAndWidth{ 0.35f, 0.3325f, 0.2975f, 0.25f }; // xyz = rimColor * strength, w = rimWidth
+	Vector4 stylizedRimParams{ 2.0f, 0.5f, 0.3f, 0.0f };                // x = rimPower, y = rimLightAlign, z = ambientStrength, w = flattenHighlights
+	Vector4 stylizedRampFlags{ 0.0f, 0.5f, 0.0f, 0.0f };                // x = useRampTexture, y = rampRow, z = usePartTexture, w = pad
+	Vector4 stylizedHeadRight{ 1.0f, 0.0f, 0.0f, 0.0f };                // Ticket 07 Face SDF: xyz = head right, w = sdfBias
+	Vector4 stylizedHeadForward{ 0.0f, 0.0f, 1.0f, 0.05f };             // Ticket 07 Face SDF: xyz = head forward, w = sdfSoftness
+	Vector4 stylizedPartColor{ 1.0f, 0.95f, 0.90f, 1.0f };              // Ticket 08 Hair highlightColor (w = strandAxis) / Ticket 09 Eye (w = matcapBlend)
+	Vector4 stylizedPartParamsA{ 64.0f, 0.6f, 24.0f, 0.25f };           // Ticket 08 Hair / Ticket 09 Eye params
+	Vector4 stylizedPartParamsB{ 0.0f, 0.15f, 0.7f, 0.0f };             // Ticket 08 Hair / Ticket 09 Eye params
 };
+static_assert(sizeof(Material) == 352, "Keep Material size in sync with Object3d.PS.hlsl");
 
 // Texture handles of the PBR maps; 0 = what the mesh brought along, else the neutral default
 /// Root parameter 15 (b4) of a Mesh-domain graph draw: Graph parameter values (slot = parameter index) and VAT playback.
 /// Keep in sync with the cbuffer in GraphicPipeline::MeshGraphShaderSource.
 struct MeshGraphConstants {
 	Vector4 params[8]{};
-	Vector4 vat{}; // x = playback time (s), y = 1 when it loops, z = 1 when the VAT may move this mesh
+	Vector4 vat{}; // x = playback time (s), y = 1 when it loops, z = 1 when the VAT may move this mesh, w = objectRandom (0..1)
 };
 
 struct MaterialMaps {
 	uint32_t normal = 0;
 	uint32_t orm = 0;
 	uint32_t emissive = 0;
+	uint32_t stylizedRamp = 0;
+	uint32_t stylizedPart = 0;
 };
 
 struct MaterialData {

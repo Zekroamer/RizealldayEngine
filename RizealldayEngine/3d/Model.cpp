@@ -924,6 +924,10 @@ void Model::Draw(ID3D12GraphicsCommandList* cmdList, uint32_t overrideTextureHan
         cmdList->SetGraphicsRootDescriptorTable(7, textures->GetGPUHandle(normal));
         cmdList->SetGraphicsRootDescriptorTable(8, textures->GetGPUHandle(orm));
         cmdList->SetGraphicsRootDescriptorTable(9, textures->GetGPUHandle(emissive));
+        const uint32_t stylizedRamp = (maps && maps->stylizedRamp) ? maps->stylizedRamp : white;
+        const uint32_t stylizedPart = (maps && maps->stylizedPart) ? maps->stylizedPart : white;
+        cmdList->SetGraphicsRootDescriptorTable(17, textures->GetGPUHandle(stylizedRamp));
+        cmdList->SetGraphicsRootDescriptorTable(18, textures->GetGPUHandle(stylizedPart));
         if (material && hasMeshColors_) {
             Material tinted = *material;
             tinted.color = { tinted.color.x * mesh.baseColor.x, tinted.color.y * mesh.baseColor.y, tinted.color.z * mesh.baseColor.z, tinted.color.w * mesh.baseColor.w };

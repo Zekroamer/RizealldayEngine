@@ -9,6 +9,7 @@
 #include "physics/PhysicsWorld.h"
 #include "render/EnvironmentProbe.h"
 #include "PbrMaterial.h"
+#include "StylizedMaterial.h"
 #include "VfxComponents.h"
 #include "MeshMaterial.h"
 #include "ScreenEffectComponent.h"
@@ -1625,6 +1626,7 @@ private:
 	void SaveMaterialAsset(GameObject& obj, PbrMaterialComponent& material);
 	uint32_t LoadMaterialTexture(const char* assetPath, bool linear);
 	bool ApplyPbrMaterial(GameObject& obj, Material& material, MaterialMaps& maps, uint32_t& albedoHandle);
+	bool ApplyStylizedMaterial(GameObject& obj, Material& material, MaterialMaps& maps, const Camera& camera);
 	PostProcessSettings postSettings_{}; // saved per scene
 	PostProcessSettings playModePostSettings_{};
 	Camera previewCamera_{};

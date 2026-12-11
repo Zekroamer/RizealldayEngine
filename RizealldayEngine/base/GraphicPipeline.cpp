@@ -95,7 +95,7 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCod
 		// The object's transform (root parameter 1, visible to every stage) for Object Position
 		"struct MeshGraphObject { float4x4 WVP; float4x4 World; float4x4 WorldInverseTranspose; };\n"
 		"ConstantBuffer<MeshGraphObject> gMeshObject : register(b0);\n"
-		"SamplerState gMeshClampSampler : register(s2);\n"
+		"#define gMeshClampSampler gClampSampler\n"
 		// Object3d::MeshGraphConstants: this object's Graph parameter values and VAT playback
 		"cbuffer MeshGraphConstants : register(b4) { float4 gParams[8]; float4 gVat; };\n"
 		"#define gTime gCamera.time\n"
@@ -416,7 +416,9 @@ void GraphicPipeline::CreateRootSignature()
 	// [14] -> SRV -> register(t0, space1) -> VERTEX (instance transforms of the instanced vertex shaders)
 	// [15] -> CBV -> register(b4) -> ALL (Mesh-domain graphs: Graph parameters and VAT playback, Object3d::MeshGraphConstants)
 	// [16] -> DESCRIPTOR_TABLE -> register(t0..t7, space2) -> PIXEL (ViewTextures contiguous 8-SRV table)
-	// Root signature cost: 6 CBVs (12) + 4 SRVs (8) + 7 Descriptor Tables (7) = 27 DWORDs (budget: 64 DWORDs)
+	// [17] -> DESCRIPTOR_TABLE -> register(t9) -> PIXEL (Stylized Material ramp texture)
+	// [18] -> DESCRIPTOR_TABLE -> register(t10) -> PIXEL (Stylized Material part texture: Face SDF / Hair shift / Eye MatCap)
+	// Root signature cost: 6 CBVs (12) + 4 SRVs (8) + 9 Descriptor Tables (9) = 29 DWORDs (budget: 64 DWORDs)
 	D3D12_DESCRIPTOR_RANGE mapRanges[4] = {};
 	D3D12_DESCRIPTOR_RANGE viewTexturesRange[1] = {};
 	viewTexturesRange[0].BaseShaderRegister = 0;
@@ -425,7 +427,15 @@ void GraphicPipeline::CreateRootSignature()
 	viewTexturesRange[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 	viewTexturesRange[0].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 
-	D3D12_ROOT_PARAMETER rootParamaters[17] = {};
+	D3D12_DESCRIPTOR_RANGE stylizedRanges[2] = {};
+	for (UINT i = 0; i < 2; ++i) {
+		stylizedRanges[i].BaseShaderRegister = 9 + i;
+		stylizedRanges[i].NumDescriptors = 1;
+		stylizedRanges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		stylizedRanges[i].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+	}
+
+	D3D12_ROOT_PARAMETER rootParamaters[19] = {};
 	rootParamaters[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	rootParamaters[15].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 	rootParamaters[15].Descriptor.ShaderRegister = 4;
@@ -433,6 +443,12 @@ void GraphicPipeline::CreateRootSignature()
 	rootParamaters[16].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 	rootParamaters[16].DescriptorTable.pDescriptorRanges = viewTexturesRange;
 	rootParamaters[16].DescriptorTable.NumDescriptorRanges = _countof(viewTexturesRange);
+	for (UINT i = 0; i < 2; ++i) {
+		rootParamaters[17 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		rootParamaters[17 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+		rootParamaters[17 + i].DescriptorTable.pDescriptorRanges = &stylizedRanges[i];
+		rootParamaters[17 + i].DescriptorTable.NumDescriptorRanges = 1;
+	}
 	for (UINT i = 0; i < 4; ++i) {
 		mapRanges[i].BaseShaderRegister = 2 + i;
 		mapRanges[i].NumDescriptors = 1;
