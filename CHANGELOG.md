@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+### Navigasi: Recast & Detour
+- `FindPath` memakai navigation mesh dari **Recast & Detour** (open source, lisensi zlib, submodule `externals/recastnavigation`) menggantikan grid lama.
+- Membaca semua collider Static: kotak yang diputar, bola, kapsul, Mesh Collider, dan terrain.
+- Jembatan dan atap yang cukup tinggi tidak lagi menutup jalan di bawahnya. Atasnya juga bisa dilewati.
+- Lubang dan jurang tidak lagi dianggap lantai. Jalur tidak memotong sudut tembok.
+- API script tidak berubah. Titik jalur kini ada di permukaan lantai.
+- Toggle **Nav** di Scene view menampilkan navmesh (biru) dan ikut berubah saat level diedit.
+
+### UI Game
+- Komponen baru **UI Scroll View** (GameObject > UI > Scroll View): anak-anaknya hanya tampil di dalam kotaknya dan bisa digulir dengan roda mouse. Tombol yang dipilih dengan panah/pad otomatis digulir sampai terlihat. Script bisa mengubah `scroll` lewat `SetComponentField`.
+- Panah, d-pad, dan stik kiri memindahkan tombol terpilih ke tombol terdekat ke arah itu, setelah script memanggil `SelectUIButton`. Sebelum itu panah tetap milik game.
+- Layar yang lebih sempit dari 16:9 (4:3, layar dibagi dua) tidak lagi memotong UI: seluruh area 1280x720 diperkecil sampai muat.
+- Huruf baru (misalnya kanji) tidak lagi membuat game berhenti sebentar: hanya baris yang berubah yang dikirim ke GPU. Kalau atlas huruf penuh, atlas dimulai ulang di frame berikutnya, jadi karakter tidak lagi menjadi kotak selamanya.
+- Kotak dan teks UI digambar dalam satu draw call.
+
+### Performa & memori
+- Game hasil export menyimpan shader yang sudah dikompilasi di `shaders/cache`: mulai sekitar 1,1 detik, sebelumnya 2,1 detik. Run pertama tetap mengompilasi. Shader atau file include yang berubah dikompilasi ulang sendiri.
+- Game hasil export tidak lagi membuat render target khusus editor (Scene view, Game view, preview model).
+- Satu `Object3d` per objek untuk semua view (sebelumnya dua + satu transform bayangan). Mesh statis tidak lagi menyimpan bone palette 8 KB.
+- Mesh Collider dengan mesh yang sama memakai satu shape Jolt bersama.
+- Memahat terrain mengubah vertex langsung, 30 kali per detik. Sebelumnya file `.obj` ditulis ulang tiap 0,15 detik.
+- Audio lebih dari 10 detik (musik) di-stream dari file, tidak lagi didekode penuh ke RAM saat dimuat. Loop dan pitch tetap jalan.
+- Export game mengompres gambar 256 px ke atas menjadi BC7 lengkap dengan mipmap (folder `Cooked`): memori tekstur sekitar 4 kali lebih kecil dan mipmap tidak dibuat lagi saat game mulai. Gambar kecil dan normal map tetap seperti biasa.
+
 ## [2.14.0] — 2026-11-21
 
 ### Fitur Baru: Effect Studio

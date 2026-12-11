@@ -1,5 +1,8 @@
 ﻿#include "EditorSuiteInternal.h"
 #include "PhysicsComponents.h"
+#include "PrefabOverrides.h"
+#include "SceneJson.h"
+#include "UIComponents.h"
 
 // Multi-select (Fase 8). selectedObjectIndex_ stays the primary object (Inspector, gizmo); extraSelection_ holds the
 // other selected objects by id, because indices move when objects are deleted.
@@ -190,4 +193,139 @@ void EditorSuite::RotateScaleExtraSelection(const Vector3& eulerDelta, const Vec
 		if (scaled) obj->scale = { obj->scale.x * scaleRatio.x, obj->scale.y * scaleRatio.y, obj->scale.z * scaleRatio.z };
 	}
 	isSceneDirty_ = true;
+}
+
+bool EditorSuite::HierarchyFilterMatches(const GameObject& obj, HierarchyFilter filter)
+{
+	switch (filter) {
+	case HierarchyFilter::Mesh: return obj.hasMesh;
+	case HierarchyFilter::Prefab: return !obj.prefabSource.empty();
+	case HierarchyFilter::Light:
+		return obj.hasLight || obj.type == GameObjectType::DirectionalLight || obj.type == GameObjectType::PointLight || obj.type == GameObjectType::SpotLight;
+	case HierarchyFilter::Camera: return obj.hasCamera || obj.type == GameObjectType::Camera;
+	case HierarchyFilter::Vfx:
+		return obj.type == GameObjectType::ParticleSystem || obj.components.Has(kGpuParticlesComponent) || obj.components.Has(kTrailComponent) ||
+			obj.components.Has(kEffectTimingComponent) || obj.components.Has(kDecalComponent) || obj.components.Has(kScreenEffectComponent);
+	case HierarchyFilter::UI:
+		return obj.type == GameObjectType::Canvas || obj.type == GameObjectType::Sprite || obj.components.Has(kUIRectComponent) ||
+			obj.components.Has(kUIImageComponent) || obj.components.Has(kUITextComponent) || obj.components.Has(kUIButtonComponent) ||
+			obj.components.Has(kUIProgressBarComponent);
+	default: return true;
+	}
+}
+
+namespace {
+	// Rotation is one key for prefab overrides (euler + quaternion are saved); multi-edit takes it per axis like position
+	void SplitRotationKey(const SceneJson::Json& a, const SceneJson::Json& b, std::vector<std::string>& keys)
+	{
+		keys.erase(std::remove(keys.begin(), keys.end(), std::string("rotationQuat")), keys.end());
+		const auto it = std::find(keys.begin(), keys.end(), std::string("rotation"));
+		if (it == keys.end()) return;
+		keys.erase(it);
+		const SceneJson::Json* ra = SceneJson::Find(a, "rotation");
+		const SceneJson::Json* rb = SceneJson::Find(b, "rotation");
+		if (!ra || !rb || !ra->is_array() || !rb->is_array() || ra->size() != rb->size()) {
+			keys.push_back("rotation");
+			return;
+		}
+		for (size_t i = 0; i < ra->size(); ++i) {
+			if ((*ra)[i] != (*rb)[i]) keys.push_back("rotation/" + std::to_string(i));
+		}
+	}
+}
+
+void EditorSuite::BeginMultiEdit()
+{
+	multiEdit_ = {};
+	// Edit only: the other objects are rebuilt from JSON, which would restart running scripts in Play
+	if (sceneState_ != EditorSceneState::Edit) return;
+	const std::vector<uint32_t> ids = SelectedIds();
+	if (ids.size() < 2) return;
+	const GameObject* primary = FindGameObjectById(ids.front(), false);
+	if (!primary) return;
+	SceneJson::Json before;
+	WriteGameObjectJson(*primary, &before);
+	for (size_t i = 1; i < ids.size(); ++i) {
+		const GameObject* other = FindGameObjectById(ids[i], false);
+		if (!other) continue;
+		SceneJson::Json json;
+		WriteGameObjectJson(*other, &json);
+		std::vector<std::string> keys;
+		CollectPrefabOverrideKeys(before, json, false, keys);
+		SplitRotationKey(before, json, keys);
+		for (std::string& key : keys) {
+			if (std::find(multiEdit_.mixed.begin(), multiEdit_.mixed.end(), key) == multiEdit_.mixed.end()) multiEdit_.mixed.push_back(std::move(key));
+		}
+	}
+	multiEdit_.active = true;
+	multiEdit_.sourceId = primary->id;
+	multiEdit_.before = before.dump();
+	deferUndoPush_ = true;
+	undoPushDeferred_ = false;
+}
+
+bool EditorSuite::IsMixedInSelection(const std::string& key) const
+{
+	if (!multiEdit_.active) return false;
+	for (const std::string& mixed : multiEdit_.mixed) {
+		// "components/Trail" also covers its fields, "translation" all three axes
+		if (mixed == key || key.rfind(mixed + "/", 0) == 0) return true;
+	}
+	return false;
+}
+
+void EditorSuite::EndMultiEdit()
+{
+	deferUndoPush_ = false;
+	if (multiEdit_.active) {
+		const MultiEditState state = std::move(multiEdit_);
+		multiEdit_ = {};
+		const GameObject* source = FindGameObjectById(state.sourceId, false);
+		const std::optional<SceneJson::Json> before = SceneJson::Parse(state.before);
+		if (source && before) {
+			SceneJson::Json after;
+			WriteGameObjectJson(*source, &after);
+			std::vector<std::string> keys;
+			CollectPrefabOverrideKeys(*before, after, false, keys);
+			SplitRotationKey(*before, after, keys);
+			keys.erase(std::remove(keys.begin(), keys.end(), std::string("name")), keys.end()); // renaming one does not rename all
+			if (!keys.empty()) {
+				bool changed = false;
+				for (uint32_t id : SelectedIds()) {
+					if (id == state.sourceId) continue;
+					GameObject* target = FindGameObjectById(id, false);
+					if (!target) continue;
+					SceneJson::Json node;
+					WriteGameObjectJson(*target, &node);
+					const SceneJson::Json was = node;
+					for (const std::string& key : keys) MergePrefabOverride(node, after, key);
+					if (node == was) continue;
+					// Rebuilt from its JSON like an undo step does (GPU objects come back when it is drawn)
+					GameObject rebuilt;
+					rebuilt.id = id;
+					ReadGameObjectJson(&node, rebuilt);
+					rebuilt.id = id;
+					rebuilt.rotationQuat = Quaternion::FromEuler(rebuilt.rotation);
+					// Keep what is alive (GPU objects, script instances, a playing voice), like the Play snapshot restore
+					rebuilt.editObject3d = std::move(target->editObject3d);
+					rebuilt.runtimeVoiceHandle = target->runtimeVoiceHandle;
+					for (size_t k = 0; k < rebuilt.scripts.size() && k < target->scripts.size(); ++k) {
+						if (rebuilt.scripts[k].className == target->scripts[k].className) rebuilt.scripts[k].instance = std::move(target->scripts[k].instance);
+					}
+					*target = std::move(rebuilt);
+					changed = true;
+				}
+				if (changed) {
+					isSceneDirty_ = true;
+					RebuildHierarchyLinks();
+					UpdateWorldMatrices();
+					EnsureEditModeScriptInstances();
+				}
+			}
+		}
+	}
+	if (undoPushDeferred_) {
+		undoPushDeferred_ = false;
+		PushUndoSnapshot();
+	}
 }

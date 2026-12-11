@@ -236,13 +236,35 @@ void UIRenderer::InitializeFont()
 	rasterizer_ = std::move(r);
 
 	pages_.clear();
+	ResetAtlas();
+	UploadFontPages(nullptr);
+}
+
+void UIRenderer::ResetAtlas()
+{
 	glyphs_.clear();
 	penX_ = 0;
 	penY_ = 0;
+	pagesInUse_ = 0;
+	atlasFull_ = false;
 	// ASCII and the box glyph up front, so the common case never uploads during a frame
 	GetGlyph(0x25A1);
 	for (uint32_t c = 32; c < 127; ++c) GetGlyph(c);
-	UploadFontPages();
+}
+
+void UIRenderer::StartPage(FontPage& page) const
+{
+	if (page.rgba.empty()) {
+		page.rgba.assign(static_cast<size_t>(kPageSize) * kPageSize * 4, 255); // white RGB everywhere; coverage goes to alpha
+	}
+	for (size_t i = 3; i < page.rgba.size(); i += 4) page.rgba[i] = 0;
+	if (&page == &pages_[0]) {
+		for (int y = 0; y < 2; ++y) {
+			for (int x = 0; x < 2; ++x) page.rgba[(static_cast<size_t>(y) * kPageSize + x) * 4 + 3] = 255;
+		}
+	}
+	page.dirtyTop = 0;
+	page.dirtyBottom = kPageSize;
 }
 
 void UIRenderer::FinalizeFont()
@@ -308,16 +330,18 @@ bool UIRenderer::RasterizeGlyph(uint32_t codepoint, Glyph& out) const
 	constexpr int kPad = 2;
 
 	// Next free cell: rows left to right, a new page when this one is full
-	if (pages_.empty() || penX_ + w + kPad > kPageSize) {
+	if (pagesInUse_ == 0 || penX_ + w + kPad > kPageSize) {
 		penX_ = kPad;
-		penY_ += pages_.empty() ? kPad : r->lineHeight + kPad;
+		penY_ += pagesInUse_ == 0 ? kPad : r->lineHeight + kPad;
 	}
-	if (pages_.empty() || penY_ + h + kPad > kPageSize) {
-		if (pages_.size() >= kMaxFontPages) return false;
-		pages_.push_back({ std::vector<uint8_t>(static_cast<size_t>(kPageSize) * kPageSize * 4, 0), 0, true });
-		// White RGB everywhere; coverage goes to alpha
-		std::vector<uint8_t>& px = pages_.back().rgba;
-		for (size_t i = 0; i < px.size(); i += 4) { px[i] = 255; px[i + 1] = 255; px[i + 2] = 255; }
+	if (pagesInUse_ == 0 || penY_ + h + kPad > kPageSize) {
+		if (pagesInUse_ >= kMaxFontPages) {
+			atlasFull_ = true; // drawn as a box this frame; the next Clear() starts the atlas over
+			return false;
+		}
+		if (pagesInUse_ == pages_.size()) pages_.emplace_back();
+		StartPage(pages_[pagesInUse_]);
+		++pagesInUse_;
 		penX_ = kPad;
 		penY_ = kPad;
 	}
@@ -326,7 +350,7 @@ bool UIRenderer::RasterizeGlyph(uint32_t codepoint, Glyph& out) const
 	TextOutW(r->dc, 0, baselineShift, text, length);
 	GdiFlush();
 
-	FontPage& page = pages_.back();
+	FontPage& page = pages_[pagesInUse_ - 1];
 	const uint8_t* src = static_cast<const uint8_t*>(r->bits);
 	for (int y = 0; y < h; ++y) {
 		for (int x = 0; x < w; ++x) {
@@ -335,7 +359,8 @@ bool UIRenderer::RasterizeGlyph(uint32_t codepoint, Glyph& out) const
 			page.rgba[(static_cast<size_t>(penY_ + y) * kPageSize + penX_ + x) * 4 + 3] = coverage;
 		}
 	}
-	page.dirty = true;
+	page.dirtyTop = (std::min)(page.dirtyTop, penY_);
+	page.dirtyBottom = (std::max)(page.dirtyBottom, penY_ + h);
 
 	out.u0 = static_cast<float>(penX_) / kPageSize;
 	out.v0 = static_cast<float>(penY_) / kPageSize;
@@ -343,7 +368,7 @@ bool UIRenderer::RasterizeGlyph(uint32_t codepoint, Glyph& out) const
 	out.v1 = static_cast<float>(penY_ + h) / kPageSize;
 	out.width = static_cast<float>(w);
 	out.advance = static_cast<float>(size.cx);
-	out.page = static_cast<uint32_t>(pages_.size() - 1);
+	out.page = static_cast<uint32_t>(pagesInUse_ - 1);
 	out.missing = false;
 	penX_ += w + kPad;
 	return true;
@@ -368,19 +393,47 @@ bool UIRenderer::HasGlyph(uint32_t codepoint) const
 	return !GetGlyph(codepoint).missing;
 }
 
-void UIRenderer::UploadFontPages()
+void UIRenderer::UploadFontPages(ID3D12GraphicsCommandList* cmdList)
 {
 	if (!dxCommon_ || dxCommon_->IsDeviceLost()) return;
 	TextureManager* textures = TextureManager::GetInstance();
 	for (size_t i = 0; i < pages_.size(); ++i) {
 		FontPage& page = pages_[i];
-		if (!page.dirty) continue;
+		if (page.dirtyBottom <= page.dirtyTop) continue;
 		if (page.texture == 0) {
 			page.texture = textures->CreateTextureFromRGBA("UIRenderer/FontPage" + std::to_string(i), page.rgba.data(), kPageSize, kPageSize);
-		} else {
-			textures->UpdateTextureFromRGBA(page.texture, page.rgba.data(), kPageSize, kPageSize);
+			page.dirtyTop = page.dirtyBottom = 0;
+			continue;
 		}
-		page.dirty = false;
+		ID3D12Resource* texture = textures->GetResource(page.texture);
+		if (!cmdList || !texture) continue;
+		// Only the changed rows, recorded before this frame's draws: the barrier waits for earlier frames that sample the page
+		const UINT rows = static_cast<UINT>(page.dirtyBottom - page.dirtyTop);
+		const UINT rowPitch = kPageSize * 4; // a multiple of D3D12_TEXTURE_DATA_PITCH_ALIGNMENT
+		const DirectXCommon::UploadAllocation upload = dxCommon_->AllocateUpload(static_cast<size_t>(rowPitch) * rows, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+		if (!upload.cpu || !upload.resource) continue; // stays dirty: next frame
+		std::memcpy(upload.cpu, page.rgba.data() + static_cast<size_t>(page.dirtyTop) * rowPitch, static_cast<size_t>(rowPitch) * rows);
+
+		D3D12_RESOURCE_BARRIER barrier{};
+		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barrier.Transition.pResource = texture;
+		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_GENERIC_READ;
+		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+		cmdList->ResourceBarrier(1, &barrier);
+		D3D12_TEXTURE_COPY_LOCATION dst{};
+		dst.pResource = texture;
+		dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		dst.SubresourceIndex = 0;
+		D3D12_TEXTURE_COPY_LOCATION src{};
+		src.pResource = upload.resource;
+		src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+		src.PlacedFootprint.Offset = upload.offset;
+		src.PlacedFootprint.Footprint = { DXGI_FORMAT_R8G8B8A8_UNORM, static_cast<UINT>(kPageSize), rows, 1, rowPitch };
+		cmdList->CopyTextureRegion(&dst, 0, static_cast<UINT>(page.dirtyTop), 0, &src, nullptr);
+		std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+		cmdList->ResourceBarrier(1, &barrier);
+		page.dirtyTop = page.dirtyBottom = 0;
 	}
 }
 
@@ -389,6 +442,10 @@ void UIRenderer::Clear()
 	if (inCanvasLayer_) EndCanvasLayer();
 	vertices_.clear();
 	batches_.clear();
+	clipOn_ = false;
+	// shortcut: a frame that needs more than kMaxFontPages of different glyphs shows boxes for the rest; raise the
+	// page count if a game ever does
+	if (atlasFull_ && rasterizer_) ResetAtlas(); // nothing drawn refers to the old cells any more
 }
 
 void UIRenderer::BeginCanvasLayer()
@@ -412,6 +469,18 @@ void UIRenderer::EndCanvasLayer()
 void UIRenderer::PushQuad(uint32_t texture, float x, float y, float w, float h, float u0, float v0, float u1, float v1, const Vector4& color)
 {
 	if (vertices_.size() + 6 > kMaxVertices || w == 0.0f || h == 0.0f) return;
+	if (clipOn_) {
+		// Axis-aligned quads: cut the rectangle and move the UVs with it (no scissor, so batches stay whole)
+		const float x0 = (std::max)(x, clip_.x0), y0 = (std::max)(y, clip_.y0);
+		const float x1 = (std::min)(x + w, clip_.x1), y1 = (std::min)(y + h, clip_.y1);
+		if (x1 <= x0 || y1 <= y0) return;
+		const float du = (u1 - u0) / w, dv = (v1 - v0) / h;
+		u1 = u0 + (x1 - x) * du;
+		u0 = u0 + (x0 - x) * du;
+		v1 = v0 + (y1 - y) * dv;
+		v0 = v0 + (y0 - y) * dv;
+		x = x0; y = y0; w = x1 - x0; h = y1 - y0;
+	}
 
 	if (batches_.empty() || batches_.back().texture != texture) {
 		batches_.push_back({ texture, static_cast<uint32_t>(vertices_.size()), 0 });
@@ -434,7 +503,9 @@ void UIRenderer::PushQuad(uint32_t texture, float x, float y, float w, float h, 
 
 void UIRenderer::DrawRect(float x, float y, float w, float h, const Vector4& color)
 {
-	PushQuad(whiteTexture_, x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, color);
+	// The white block of font page 0: rectangles and text go into the same draw
+	if (pagesInUse_ > 0) PushQuad(kFontPageTag | 0u, x, y, w, h, kWhiteUv, kWhiteUv, kWhiteUv, kWhiteUv, color);
+	else PushQuad(whiteTexture_, x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, color);
 }
 
 void UIRenderer::DrawImage(uint32_t textureHandle, float x, float y, float w, float h, const Vector4& color)
@@ -509,7 +580,7 @@ void UIRenderer::Render(ID3D12GraphicsCommandList* cmdList, bool immediate)
 		return;
 	}
 	// Glyphs first used this frame go to the GPU before anything samples them
-	UploadFontPages();
+	UploadFontPages(cmdList);
 
 	// Per-frame linear upload memory: rendering the same commands into several targets is safe
 	const size_t bytes = sizeof(Vertex) * total;

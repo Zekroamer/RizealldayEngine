@@ -74,7 +74,13 @@ void Object3d::Initialize() {
 }
 
 void Object3d::ResetBonePalette() {
-    bonePalette_.assign(kMaxBones, Mathematics::MakeIdentity4x4());
+    static_assert(kMaxBones == Model::kMaxSkinBones, "the bone palette and the import limit must match");
+    if (model_ && model_->HasBones()) {
+        bonePalette_.assign(kMaxBones, Mathematics::MakeIdentity4x4());
+    } else {
+        bonePalette_ = {}; // static meshes use the shared identity palette (UploadBonePalette)
+        boneTransforms_ = {};
+    }
 }
 
 void Object3d::SetModel(Model* model, bool resetAnim) {
@@ -115,12 +121,6 @@ void Object3d::AdvanceAnimation(float deltaTime) {
     if (model_ && model_->HasBones()) {
         player_.Advance(deltaTime, model_);
     }
-}
-
-void Object3d::CopyBonePaletteFrom(const Object3d& other) {
-    player_ = other.player_;
-    boneTransforms_ = other.boneTransforms_;
-    bonePalette_ = other.bonePalette_;
 }
 
 void Object3d::Update(float deltaTime) {

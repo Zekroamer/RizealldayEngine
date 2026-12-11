@@ -133,6 +133,16 @@ inline Vector3 GpuParticleRadialDirection(const Vector3& offset, float u1, float
 }
 
 /// Value at life fraction t (0..1). Same formula as Key() in GpuParticle.VS.hlsl.
+// Blended model particles write depth (solid pieces hide each other) only while every colour key is opaque: a fading
+// one would hide the pieces behind it, which are drawn in no particular order. Particle graphs choose their colour on
+// the GPU, so they keep writing depth.
+inline bool GpuParticleMeshWritesDepth(const GpuParticleSettings& s, bool usesGraph)
+{
+	if (s.additive) return false;
+	if (usesGraph) return true;
+	return s.colorStart.w >= 1.0f && s.colorEnd.w >= 1.0f && (!s.useMiddleKey || s.colorMiddle.w >= 1.0f);
+}
+
 inline float GpuParticleKey(float t, float start, float middle, float end, float middleTime, bool useMiddleKey)
 {
 	const auto mix = [](float a, float b, float f) { return a + (b - a) * f; };
@@ -237,7 +247,7 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> graphAdditive;
 	};
 	/// mesh: the vertex shader reads VertexData from a vertex buffer; a non-additive mesh writes depth (solid pieces)
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreateDrawPso(IDxcBlob* ps, bool additive, IDxcBlob* vs, bool mesh = false) const;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreateDrawPso(IDxcBlob* ps, bool additive, IDxcBlob* vs, bool mesh = false, bool writeDepth = false) const;
 	/// only == nullptr: every emitter except the preview one
 	void DrawList(ID3D12GraphicsCommandList* cmdList, const Camera& camera, const std::vector<uint64_t>* only);
 
@@ -248,7 +258,8 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphAlphaPso_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphAdditivePso_;
 	// Model particles: fixed settings / particle graphs, blended / additive
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> meshAlphaPso_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> meshAlphaPso_; // fading pieces: no depth writes
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> meshSolidPso_; // opaque pieces: write depth (GpuParticleMeshWritesDepth)
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> meshAdditivePso_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphMeshAlphaPso_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphMeshAdditivePso_;

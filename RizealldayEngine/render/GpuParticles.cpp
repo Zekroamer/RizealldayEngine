@@ -178,10 +178,11 @@ void GpuParticles::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	assert(meshVs && graphMeshVs && meshPs);
 	if (meshVs && graphMeshVs && meshPs) {
 		meshAlphaPso_ = CreateDrawPso(meshPs.Get(), false, meshVs.Get(), true);
+		meshSolidPso_ = CreateDrawPso(meshPs.Get(), false, meshVs.Get(), true, true);
 		meshAdditivePso_ = CreateDrawPso(meshPs.Get(), true, meshVs.Get(), true);
-		graphMeshAlphaPso_ = CreateDrawPso(meshPs.Get(), false, graphMeshVs.Get(), true);
+		graphMeshAlphaPso_ = CreateDrawPso(meshPs.Get(), false, graphMeshVs.Get(), true, true);
 		graphMeshAdditivePso_ = CreateDrawPso(meshPs.Get(), true, graphMeshVs.Get(), true);
-		assert(meshAlphaPso_ && meshAdditivePso_ && graphMeshAlphaPso_ && graphMeshAdditivePso_);
+		assert(meshAlphaPso_ && meshSolidPso_ && meshAdditivePso_ && graphMeshAlphaPso_ && graphMeshAdditivePso_);
 	}
 
 	// Particle graphs: their constants (with the parameters) + the particle buffer
@@ -195,7 +196,7 @@ void GpuParticles::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	graphComputeSignature_ = MakeSignature(device, graphDesc);
 }
 
-Microsoft::WRL::ComPtr<ID3D12PipelineState> GpuParticles::CreateDrawPso(IDxcBlob* ps, bool additive, IDxcBlob* vs, bool mesh) const
+Microsoft::WRL::ComPtr<ID3D12PipelineState> GpuParticles::CreateDrawPso(IDxcBlob* ps, bool additive, IDxcBlob* vs, bool mesh, bool writeDepth) const
 {
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 	// Model particles read position, uv and normal of VertexData (the rest of the vertex is skipped by the stride)
@@ -230,7 +231,7 @@ Microsoft::WRL::ComPtr<ID3D12PipelineState> GpuParticles::CreateDrawPso(IDxcBlob
 	desc.SampleMask = D3D12_DEFAULT_SAMPLE_MASK;
 	desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 	if (additive) blend.DestBlend = D3D12_BLEND_ONE;
-	if (mesh && !additive) desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL; // solid pieces hide each other
+	if (writeDepth) desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL; // solid pieces hide each other
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
 	if (FAILED(dxCommon_->GetDevice()->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pso)))) return nullptr;
 	return pso;
@@ -367,6 +368,7 @@ void GpuParticles::Finalize()
 	graphAlphaPso_.Reset();
 	graphAdditivePso_.Reset();
 	meshAlphaPso_.Reset();
+	meshSolidPso_.Reset();
 	meshAdditivePso_.Reset();
 	graphMeshAlphaPso_.Reset();
 	graphMeshAdditivePso_.Reset();
@@ -617,14 +619,15 @@ void GpuParticles::DrawList(ID3D12GraphicsCommandList* cmdList, const Camera& ca
 		constants.time = time_;
 		constants.lightDirection = lightDirection_;
 		const GpuParticleMesh& mesh = emitter.settings.mesh;
-		const bool drawMesh = mesh.indexCount > 0 && meshAlphaPso_ && meshAdditivePso_ && graphMeshAlphaPso_ && graphMeshAdditivePso_;
+		const bool drawMesh = mesh.indexCount > 0 && meshAlphaPso_ && meshSolidPso_ && meshAdditivePso_ && graphMeshAlphaPso_ && graphMeshAdditivePso_;
 		constants.meshCenterScale = { mesh.center.x, mesh.center.y, mesh.center.z, 0.5f / (std::max)(mesh.halfExtent, 1e-4f) };
 		const D3D12_GPU_VIRTUAL_ADDRESS address = dxCommon_->UploadConstants(constants);
 		if (address == 0) continue;
 		const bool additive = emitter.settings.additive;
 		ID3D12PipelineState* pso = emitter.usesGraph ? (additive ? graphAdditivePso_.Get() : graphAlphaPso_.Get()) : (additive ? additivePso_.Get() : alphaPso_.Get());
 		if (drawMesh) {
-			pso = emitter.usesGraph ? (additive ? graphMeshAdditivePso_.Get() : graphMeshAlphaPso_.Get()) : (additive ? meshAdditivePso_.Get() : meshAlphaPso_.Get());
+			pso = emitter.usesGraph ? (additive ? graphMeshAdditivePso_.Get() : graphMeshAlphaPso_.Get())
+				: additive ? meshAdditivePso_.Get() : GpuParticleMeshWritesDepth(emitter.settings, false) ? meshSolidPso_.Get() : meshAlphaPso_.Get();
 		} else if (auto material = materials_.find(emitter.settings.material); emitter.settings.material != 0 && material != materials_.end()) {
 			const MaterialPsos& m = material->second;
 			pso = emitter.usesGraph ? (additive ? m.graphAdditive.Get() : m.graphAlpha.Get()) : (additive ? m.additive.Get() : m.alpha.Get());

@@ -16,6 +16,74 @@
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
 
+namespace {
+	constexpr uint32_t kStreamSlots = 4; // buffers per streamed voice, about half a second each
+
+	/// A reader that decodes the file's first audio stream to PCM. `seconds` = its length (0 when unknown).
+	Microsoft::WRL::ComPtr<IMFSourceReader> OpenPcmReader(const std::string& path, WAVEFORMATEX& format, double* seconds)
+	{
+		ConvertStrings converter;
+		Microsoft::WRL::ComPtr<IMFSourceReader> reader;
+		if (FAILED(MFCreateSourceReaderFromURL(converter.ConvertString(path).c_str(), nullptr, &reader)) || !reader) return nullptr;
+		reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+		if (FAILED(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE))) return nullptr;
+		Microsoft::WRL::ComPtr<IMFMediaType> partialType;
+		if (FAILED(MFCreateMediaType(&partialType))) return nullptr;
+		partialType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+		partialType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+		if (FAILED(reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr, partialType.Get()))) return nullptr;
+		Microsoft::WRL::ComPtr<IMFMediaType> pcmType;
+		if (FAILED(reader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), &pcmType))) return nullptr;
+		WAVEFORMATEX* wave = nullptr;
+		UINT32 waveSize = 0;
+		if (FAILED(MFCreateWaveFormatExFromMFMediaType(pcmType.Get(), &wave, &waveSize)) || !wave) return nullptr;
+		format = *wave;
+		format.cbSize = 0;
+		CoTaskMemFree(wave);
+		if (seconds) {
+			*seconds = 0.0;
+			PROPVARIANT duration;
+			PropVariantInit(&duration);
+			if (SUCCEEDED(reader->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &duration)) && duration.vt == VT_UI8) {
+				*seconds = static_cast<double>(duration.uhVal.QuadPart) / 1.0e7; // 100 ns units
+			}
+			PropVariantClear(&duration);
+		}
+		return reader;
+	}
+
+	/// Decodes at least `bytes` of PCM (whole samples) into `out`; false when the file ended first
+	bool ReadPcm(IMFSourceReader* reader, size_t bytes, std::vector<BYTE>& out)
+	{
+		out.clear();
+		while (out.size() < bytes) {
+			DWORD flags = 0;
+			Microsoft::WRL::ComPtr<IMFSample> sample;
+			if (FAILED(reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, nullptr, &flags, nullptr, &sample)) ||
+				(flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+				return false;
+			}
+			Microsoft::WRL::ComPtr<IMFMediaBuffer> mediaBuffer;
+			if (!sample || FAILED(sample->ConvertToContiguousBuffer(&mediaBuffer)) || !mediaBuffer) continue;
+			BYTE* data = nullptr;
+			DWORD length = 0;
+			if (SUCCEEDED(mediaBuffer->Lock(&data, nullptr, &length))) {
+				if (data && length > 0) out.insert(out.end(), data, data + length);
+				mediaBuffer->Unlock();
+			}
+		}
+		return true;
+	}
+}
+
+struct Audio::StreamState {
+	Microsoft::WRL::ComPtr<IMFSourceReader> reader;
+	std::array<std::vector<BYTE>, kStreamSlots> slots; // slot i is rewritten only after XAudio2 finished it
+	size_t chunkBytes = 0;
+	uint64_t submitted = 0;
+	bool ended = false; // the last buffer is queued
+};
+
 Audio* Audio::GetInstance()
 {
 	static Audio instance;
@@ -85,9 +153,11 @@ void Audio::Update()
 			it = activeVoices_.erase(it);
 			continue;
 		}
+		if (it->stream) FillStream(*it);
 		XAUDIO2_VOICE_STATE state{};
 		it->sourceVoice->GetState(&state);
-		if (state.BuffersQueued == 0 && !it->loop) {
+		const bool finished = it->stream ? it->stream->ended : !it->loop; // a streamed loop never ends
+		if (state.BuffersQueued == 0 && finished) {
 			it->sourceVoice->Stop(0);
 			it->sourceVoice->DestroyVoice();
 			it = activeVoices_.erase(it);
@@ -170,99 +240,21 @@ bool Audio::DecodeWithMediaFoundation(const std::string& resolvedPath, SoundData
 	if (!mfInitialized_) {
 		return false;
 	}
-
-	ConvertStrings converter;
-	std::wstring wPath = converter.ConvertString(resolvedPath);
-
-	Microsoft::WRL::ComPtr<IMFSourceReader> sourceReader;
-	HRESULT hr = MFCreateSourceReaderFromURL(wPath.c_str(), nullptr, &sourceReader);
-	if (FAILED(hr) || !sourceReader) {
+	double seconds = 0.0;
+	Microsoft::WRL::ComPtr<IMFSourceReader> reader = OpenPcmReader(resolvedPath, outData.wfex, &seconds);
+	if (!reader) {
 		return false;
 	}
-
-	// Select only the first audio stream
-	sourceReader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
-	hr = sourceReader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE);
-	if (FAILED(hr)) {
-		return false;
-	}
-
-	// Request uncompressed PCM output from Media Foundation
-	Microsoft::WRL::ComPtr<IMFMediaType> partialType;
-	hr = MFCreateMediaType(&partialType);
-	if (FAILED(hr)) {
-		return false;
-	}
-	partialType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-	partialType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
-
-	hr = sourceReader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr, partialType.Get());
-	if (FAILED(hr)) {
-		return false;
-	}
-
-	// Retrieve the complete uncompressed output media type
-	Microsoft::WRL::ComPtr<IMFMediaType> uncompressedType;
-	hr = sourceReader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), &uncompressedType);
-	if (FAILED(hr)) {
-		return false;
-	}
-
-	WAVEFORMATEX* pWaveFormat = nullptr;
-	UINT32 waveFormatSize = 0;
-	hr = MFCreateWaveFormatExFromMFMediaType(uncompressedType.Get(), &pWaveFormat, &waveFormatSize);
-	if (FAILED(hr) || !pWaveFormat) {
-		return false;
-	}
-
-	outData.wfex = *pWaveFormat;
-	outData.wfex.cbSize = 0;
-	CoTaskMemFree(pWaveFormat);
-
-	outData.buffer.clear();
-
-	// Read all decoded PCM samples into memory
-	while (true) {
-		DWORD streamFlags = 0;
-		Microsoft::WRL::ComPtr<IMFSample> sample;
-		hr = sourceReader->ReadSample(
-			static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM),
-			0,
-			nullptr,
-			&streamFlags,
-			nullptr,
-			&sample
-		);
-
-		if (FAILED(hr)) {
-			break;
-		}
-		if (streamFlags & MF_SOURCE_READERF_ENDOFSTREAM) {
-			break;
-		}
-		if (!sample) {
-			continue;
-		}
-
-		Microsoft::WRL::ComPtr<IMFMediaBuffer> mediaBuffer;
-		hr = sample->ConvertToContiguousBuffer(&mediaBuffer);
-		if (FAILED(hr) || !mediaBuffer) {
-			continue;
-		}
-
-		BYTE* pAudioData = nullptr;
-		DWORD currentLength = 0;
-		hr = mediaBuffer->Lock(&pAudioData, nullptr, &currentLength);
-		if (SUCCEEDED(hr) && pAudioData && currentLength > 0) {
-			size_t oldSize = outData.buffer.size();
-			outData.buffer.resize(oldSize + currentLength);
-			std::memcpy(outData.buffer.data() + oldSize, pAudioData, currentLength);
-			mediaBuffer->Unlock();
-		}
-	}
-
-	outData.bufferSize = static_cast<unsigned int>(outData.buffer.size());
 	outData.filePath = resolvedPath;
+	if (seconds > streamThresholdSeconds_) {
+		// Long music: each voice opens its own reader and decodes as it plays
+		outData.streamed = true;
+		outData.buffer.clear();
+		outData.bufferSize = 0;
+		return true;
+	}
+	ReadPcm(reader.Get(), SIZE_MAX, outData.buffer);
+	outData.bufferSize = static_cast<unsigned int>(outData.buffer.size());
 	return outData.bufferSize > 0;
 }
 
@@ -347,7 +339,7 @@ uint32_t Audio::LoadAudio(const std::string& filename)
 		decoded = DecodeWaveFallback(resolvedPath, soundData);
 	}
 
-	if (!decoded || soundData.bufferSize == 0) {
+	if (!decoded || (soundData.bufferSize == 0 && !soundData.streamed)) {
 		Log::GetInstance()->logOutput(std::format("[Audio] Failed to decode audio file: {}\n", resolvedPath));
 		return 0;
 	}
@@ -356,9 +348,45 @@ uint32_t Audio::LoadAudio(const std::string& filename)
 	soundDataMap_[handle] = std::move(soundData);
 	soundCache_[normKey] = handle;
 
-	Log::GetInstance()->logOutput(std::format("[Audio] Loaded and cached audio '{}' (handle={}, {} bytes).\n",
-		resolvedPath, handle, soundDataMap_[handle].bufferSize));
+	Log::GetInstance()->logOutput(std::format("[Audio] Loaded and cached audio '{}' (handle={}, {}).\n",
+		resolvedPath, handle, soundDataMap_[handle].streamed ? std::string("streamed") : std::format("{} bytes", soundDataMap_[handle].bufferSize)));
 	return handle;
+}
+
+bool Audio::IsStreamed(uint32_t soundHandle) const
+{
+	const auto it = soundDataMap_.find(soundHandle);
+	return it != soundDataMap_.end() && it->second.streamed;
+}
+
+void Audio::FillStream(ActiveVoice& voice)
+{
+	StreamState& stream = *voice.stream;
+	XAUDIO2_VOICE_STATE state{};
+	voice.sourceVoice->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+	uint32_t queued = state.BuffersQueued;
+	for (int reads = 0; !stream.ended && queued < kStreamSlots && reads < 8; ++reads) {
+		std::vector<BYTE>& slot = stream.slots[stream.submitted % kStreamSlots];
+		if (!ReadPcm(stream.reader.Get(), stream.chunkBytes, slot)) {
+			PROPVARIANT start;
+			PropVariantInit(&start);
+			start.vt = VT_I8; // position 0
+			// A loop goes on from the start in the next buffer; anything else ends with this one
+			if (!voice.loop || FAILED(stream.reader->SetCurrentPosition(GUID_NULL, start))) stream.ended = true;
+			if (slot.empty()) continue;
+		}
+		XAUDIO2_BUFFER buffer{};
+		buffer.pAudioData = slot.data();
+		buffer.AudioBytes = static_cast<UINT32>(slot.size());
+		buffer.Flags = stream.ended ? XAUDIO2_END_OF_STREAM : 0;
+		if (FAILED(voice.sourceVoice->SubmitSourceBuffer(&buffer))) {
+			stream.ended = true;
+			break;
+		}
+		++stream.submitted;
+		++queued;
+		streamedBytes_ += slot.size();
+	}
 }
 
 namespace {
@@ -384,7 +412,7 @@ uint32_t Audio::PlayAudio(uint32_t soundHandle, const PlayParams& params)
 	}
 
 	auto it = soundDataMap_.find(soundHandle);
-	if (it == soundDataMap_.end() || it->second.buffer.empty()) {
+	if (it == soundDataMap_.end() || (it->second.buffer.empty() && !it->second.streamed)) {
 		return 0;
 	}
 
@@ -434,18 +462,30 @@ uint32_t Audio::PlayAudio(uint32_t soundHandle, const PlayParams& params)
 	pSourceVoice->SetFrequencyRatio(SafePitch(params.pitch));
 	ApplySpatial(voice); // before Start: the first samples already come from the right side
 
-	XAUDIO2_BUFFER buf{};
-	buf.pAudioData = soundData.buffer.data();
-	buf.AudioBytes = soundData.bufferSize;
-	buf.Flags = XAUDIO2_END_OF_STREAM;
-	if (params.loop) {
-		buf.LoopCount = XAUDIO2_LOOP_INFINITE;
-	}
+	if (soundData.streamed) {
+		voice.stream = std::make_shared<StreamState>();
+		WAVEFORMATEX format{};
+		voice.stream->reader = OpenPcmReader(soundData.filePath, format, nullptr);
+		voice.stream->chunkBytes = (std::max)(static_cast<size_t>(soundData.wfex.nAvgBytesPerSec / 2), static_cast<size_t>((std::max)(soundData.wfex.nBlockAlign, WORD(1))));
+		if (voice.stream->reader) FillStream(voice);
+		if (voice.stream->submitted == 0) {
+			pSourceVoice->DestroyVoice();
+			return 0;
+		}
+	} else {
+		XAUDIO2_BUFFER buf{};
+		buf.pAudioData = soundData.buffer.data();
+		buf.AudioBytes = soundData.bufferSize;
+		buf.Flags = XAUDIO2_END_OF_STREAM;
+		if (params.loop) {
+			buf.LoopCount = XAUDIO2_LOOP_INFINITE;
+		}
 
-	result = pSourceVoice->SubmitSourceBuffer(&buf);
-	if (FAILED(result)) {
-		pSourceVoice->DestroyVoice();
-		return 0;
+		result = pSourceVoice->SubmitSourceBuffer(&buf);
+		if (FAILED(result)) {
+			pSourceVoice->DestroyVoice();
+			return 0;
+		}
 	}
 
 	result = pSourceVoice->Start();
@@ -641,16 +681,17 @@ void Audio::StopAudio(uint32_t voiceHandle)
 	}
 }
 
-void Audio::StopAllAudio()
+void Audio::StopAllAudio(const std::vector<uint32_t>& keepVoices)
 {
-	for (auto& active : activeVoices_) {
+	std::erase_if(activeVoices_, [&](auto& active) {
+		if (std::find(keepVoices.begin(), keepVoices.end(), active.voiceHandle) != keepVoices.end()) return false;
 		if (active.sourceVoice) {
 			active.sourceVoice->Stop(0);
 			active.sourceVoice->FlushSourceBuffers();
 			active.sourceVoice->DestroyVoice();
 		}
-	}
-	activeVoices_.clear();
+		return true;
+	});
 }
 
 void Audio::SetVolume(uint32_t voiceHandle, float volume)
@@ -696,7 +737,7 @@ Audio::SoundData Audio::SoundLoadWave(const std::string& filename)
 
 uint32_t Audio::SoundPlayWave(const SoundData& soundData, bool loop, float volume)
 {
-	if (!xAudio2_ || soundData.buffer.empty() || soundData.bufferSize == 0) {
+	if (!xAudio2_ || ((soundData.buffer.empty() || soundData.bufferSize == 0) && !soundData.streamed)) {
 		return 0;
 	}
 

@@ -120,6 +120,10 @@
     <ClCompile Include="physics\PhysicsWorld.cpp">
       <AdditionalIncludeDirectories>$(ProjectDir)..\externals\JoltPhysics;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
+    <!-- navigation/ -->
+    <ClCompile Include="navigation\NavMesh.cpp">
+      <AdditionalIncludeDirectories>$(ProjectDir)..\externals\recastnavigation\Recast\Include;$(ProjectDir)..\externals\recastnavigation\Detour\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
     <!-- base/ -->
     <ClCompile Include="base\RizeEngine.cpp" />
     <ClCompile Include="base\DirectXCommon.cpp" />
@@ -220,6 +224,7 @@
     <ClInclude Include="render\PostProcess.h" />
     <ClInclude Include="3d\Skybox.h" />
     <ClInclude Include="physics\PhysicsWorld.h" />
+    <ClInclude Include="navigation\NavMesh.h" />
     <ClInclude Include="render\LightClusters.h" />
     <ClInclude Include="render\TrailRenderer.h" />
     <ClInclude Include="render\GpuParticles.h" />

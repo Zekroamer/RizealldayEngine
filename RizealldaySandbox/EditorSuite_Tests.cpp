@@ -18,7 +18,7 @@
 #include "3d/Object3d.h"
 #include "3d/AnimationPlayer.h"
 #include "EngineUpdate.h"
-#include "NavGrid.h"
+#include "navigation/NavMesh.h"
 #include "base/EngineVersion.h"
 #include "audio/Audio.h"
 #include "AutoSave.h"
@@ -144,7 +144,9 @@ struct EditorSuiteTestAccess {
 	static const std::string& PendingRestore(const EditorSuite& s) { return s.pendingAutoSaveRestore_; }
 	static bool Restore(EditorSuite& s) { return s.RestoreAutoSave(); }
 	static void RunTimelines(EditorSuite& s, float dt) { s.UpdateTimelines(dt); }
+	static bool Occluded(EditorSuite& s, const Vector3& ears, const Vector3& source) { return s.IsSoundOccluded(ears, source, 0); }
 	static void ApplyTimelineAt(EditorSuite& s, const Timeline& t, float time) { s.ApplyTimeline(t, time); }
+	static bool& ShowTimeline(EditorSuite& s) { return s.showTimelineWindow_; }
 	static bool SaveTimelineAsset(EditorSuite& s, const std::string& path, const Timeline& t) { return s.SaveTimeline(path, t); }
 	static bool& GizmoLocalSpace(EditorSuite& s) { return s.gizmoLocalSpace_; }
 	static void AimCamera(EditorSuite& s, const Vector3& position, const Vector3& rotation)
@@ -189,6 +191,8 @@ struct EditorSuiteTestAccess {
 	static uint32_t EffectPreviewRoot(const EditorSuite& s) { return s.effectPreviewRoot_; }
 	static bool& StudioShowsEffect(EditorSuite& s) { return s.studioShowsEffect_; }
 	static size_t UndoCount(EditorSuite& s) { return s.undoCommands_.size(); }
+	static const EditorSuite::LogEntry& LastLog(EditorSuite& s) { return s.consoleLogs_.back(); }
+	static const auto& Logs(EditorSuite& s) { return s.consoleLogs_; }
 	static void Select(EditorSuite& s, uint32_t id) { s.selectedObjectIndex_ = s.FindGameObjectIndexById(id); s.extraSelection_.clear(); }
 	static bool& ScenePostPreview(EditorSuite& s) { return s.scenePostPreview_; }
 	static PostProcess& ScenePost(EditorSuite& s) { return s.scenePostProcess_; }
@@ -908,8 +912,6 @@ TEST_CASE(Components, RemoveAndUndo)
 		REQUIRE(cube != nullptr);
 		CHECK(!cube->hasMesh);
 		CHECK(cube->editObject3d == nullptr);
-		CHECK(cube->gameObject3d == nullptr);
-		CHECK(cube->shadowTransform == nullptr);
 		CHECK(cube->type == GameObjectType::Empty);
 	}
 
@@ -2263,6 +2265,22 @@ TEST_CASE(Lighting, SwitchingTypeDisablesDirectional)
 	s.Update(0.0f, RizeEngine::GetInput());
 	CHECK(lights->GetDirectionalLight().active == 0);
 	CHECK(lights->GetLightCount() == 1);
+
+	// Two suns, the first one off: the second lights the scene (B28: the slot stayed off while its shadows were drawn)
+	sun->lightType = GameObject::LightType::Directional;
+	sun->lightEnabled = false;
+	const uint32_t sunId = sun->id;
+	GameObject& second = s.CreateGameObject("Second Sun", GameObjectType::Empty);
+	second.hasLight = true;
+	second.lightType = GameObject::LightType::Directional;
+	second.lightIntensity = 0.7f;
+	const uint32_t secondId = second.id;
+	s.Update(0.0f, RizeEngine::GetInput());
+	CHECK(lights->GetDirectionalLight().active == 1);
+	CHECK_NEAR(lights->GetDirectionalLight().intensity, 0.7f, 1e-5f);
+	s.FindGameObjectById(sunId, false)->lightEnabled = true;
+	s.QueueDeleteGameObjectById(secondId);
+	s.ProcessPendingDeletes();
 }
 
 // ===========================================================================
@@ -2811,7 +2829,6 @@ TEST_CASE(Render, AHiddenSceneViewIsSkippedAndAnimationsStillRun)
 	hero.scale = { 0.01f, 0.01f, 0.01f };
 	const uint32_t id = hero.id;
 	hero.editObject3d.reset(); // as if the Scene view never drew it (an object spawned while the Game tab is shown)
-	hero.gameObject3d.reset();
 
 	// Only the Game tab is shown: one frame as the editor renders it outside the self-tests
 	A::SceneViewShown(s) = false;
@@ -2829,8 +2846,7 @@ TEST_CASE(Render, AHiddenSceneViewIsSkippedAndAnimationsStillRun)
 	CHECK_MSG(!A::SceneViewRendered(s), "the hidden Scene view was rendered");
 	const GameObject* drawn = s.FindGameObjectById(id, false);
 	REQUIRE(drawn != nullptr);
-	CHECK(drawn->gameObject3d != nullptr);
-	// The Animator advances the Scene view object, so a skinned model needs it even when only the Game view draws
+	// The Game view made the object's one Object3d, which the Animator advances
 	CHECK_MSG(drawn->editObject3d != nullptr && drawn->editObject3d->GetModel() != nullptr, "no animated object for the Animator");
 	s.QueueDeleteGameObjectById(id);
 	s.ProcessPendingDeletes();
@@ -3052,46 +3068,172 @@ TEST_CASE(ScriptAPI, SetRotationKeepsPositionEditedThisFrame)
 	CHECK_NEAR(s.FindGameObjectById(heroId, false)->scale.x, 2.0f, 1e-6f);
 }
 
-TEST_CASE(Navigation, GridPathAvoidsWallsAndSmooths)
-{
-	NavGrid grid;
-	grid.Build(-10.0f, -10.0f, 10.0f, 10.0f, 0.5f);
-
-	// Open field: smoothed to a straight line
-	auto path = grid.FindPath({ -8.0f, 0.0f, 0.0f }, { 8.0f, 0.0f, 0.0f });
-	CHECK_MSG(path.size() == 2, std::format("{} points", path.size()));
-
-	// Wall across X = 0 with a gap at z in [6, 8]
-	grid.BlockRect(-0.5f, -10.0f, 0.5f, 6.0f);
-	grid.BlockRect(-0.5f, 8.0f, 0.5f, 10.0f);
-	CHECK(grid.IsBlockedAt(0.0f, 0.0f));
-	CHECK(!grid.IsBlockedAt(0.0f, 7.0f));
-	path = grid.FindPath({ -8.0f, 1.0f, 0.0f }, { 8.0f, 1.0f, 0.0f });
-	REQUIRE(path.size() >= 3);
-	CHECK_NEAR(path.front().x, -8.0f, 1e-4f);
-	CHECK_NEAR(path.back().x, 8.0f, 1e-4f);
-	CHECK_NEAR(path[1].y, 1.0f, 1e-4f); // keeps the height of the start
-	bool throughGap = false;
-	for (size_t i = 0; i + 1 < path.size(); ++i) {
-		for (int k = 0; k <= 50; ++k) {
-			const float t = k / 50.0f;
-			const float x = path[i].x + (path[i + 1].x - path[i].x) * t;
-			const float z = path[i].z + (path[i + 1].z - path[i].z) * t;
-			CHECK_MSG(!grid.IsBlockedAt(x, z), std::format("({:.2f}, {:.2f}) is inside the wall", x, z));
-			if (std::abs(x) < 0.5f && z > 6.0f && z < 8.0f) throughGap = true;
-		}
+namespace {
+	Physics::BodyDesc NavBox(const Vector3& position, const Vector3& half, const Quaternion& rotation = Quaternion::Identity())
+	{
+		Physics::BodyDesc body;
+		body.position = position;
+		body.rotation = rotation;
+		Physics::ShapeDesc shape;
+		shape.type = Physics::ShapeType::Box;
+		shape.halfExtents = half;
+		body.shapes.push_back(shape);
+		return body;
 	}
-	CHECK(throughGap);
+	// Every point along the path's segments, 20 per segment
+	template <class F> bool AnyPathPoint(const std::vector<Vector3>& path, F test)
+	{
+		for (size_t i = 0; i + 1 < path.size(); ++i) {
+			for (int k = 0; k <= 20; ++k) {
+				const float t = k / 20.0f;
+				if (test(Vector3{ path[i].x + (path[i + 1].x - path[i].x) * t, path[i].y + (path[i + 1].y - path[i].y) * t, path[i].z + (path[i + 1].z - path[i].z) * t })) return true;
+			}
+		}
+		return false;
+	}
+	std::string DescribePath(const std::vector<Vector3>& path)
+	{
+		std::string text = std::format("{} points:", path.size());
+		for (const Vector3& p : path) text += std::format(" ({:.2f},{:.2f},{:.2f})", p.x, p.y, p.z);
+		return text;
+	}
+}
 
-	// Goal sealed off: no path. Start outside the grid: no path.
-	grid.BlockRect(-0.5f, 6.0f, 0.5f, 8.0f);
-	CHECK(grid.FindPath({ -8.0f, 0.0f, 0.0f }, { 8.0f, 0.0f, 0.0f }).empty());
-	CHECK(grid.FindPath({ -50.0f, 0.0f, 0.0f }, { -8.0f, 0.0f, 0.0f }).empty());
+TEST_CASE(Navigation, NavMeshGoesAroundTurnedWallsAndPillars)
+{
+	const Physics::BodyDesc floor = NavBox({ 0.0f, -0.5f, 0.0f }, { 15.0f, 0.5f, 15.0f });
+	NavMesh mesh;
+	std::string error;
+	CHECK(!mesh.Build({}, {}, &error));
+	CHECK(error.empty()); // no geometry is not an error
+	CHECK(mesh.IsEmpty());
 
-	// A goal just inside an obstacle (target hugging a wall) snaps to the free side
-	path = grid.FindPath({ -8.0f, 0.0f, 0.0f }, { -0.4f, 0.0f, 0.0f });
-	REQUIRE(!path.empty());
-	CHECK(!grid.IsBlockedAt(path.back().x, path.back().z));
+	// A wall turned 90 degrees: 20 long along X (its own Z), 1 thick along Z
+	const Physics::BodyDesc wall = NavBox({ 0.0f, 1.0f, 0.0f }, { 0.5f, 1.0f, 10.0f }, Quaternion::FromAxisAngle({ 0.0f, 1.0f, 0.0f }, 3.14159265f * 0.5f));
+	REQUIRE_MSG(mesh.Build({ floor, wall }, {}, &error), error);
+	std::vector<Vector3> path = mesh.FindPath({ 0.0f, 0.5f, -5.0f }, { 0.0f, 0.5f, 5.0f });
+	REQUIRE_MSG(path.size() >= 3, DescribePath(path));
+	CHECK_NEAR(path.front().z, -5.0f, 0.05f);
+	CHECK_NEAR(path.back().z, 5.0f, 0.05f);
+	CHECK_NEAR(path.back().y, 0.0f, 0.15f); // on the floor surface
+	CHECK_MSG(!AnyPathPoint(path, [](const Vector3& p) { return std::abs(p.x) < 10.0f && std::abs(p.z) < 0.5f; }), DescribePath(path));
+	CHECK_MSG(AnyPathPoint(path, [](const Vector3& p) { return std::abs(p.x) > 10.0f; }), DescribePath(path)); // around an end
+
+	// Capsule pillar on a Mesh Collider floor (two triangles, either winding works)
+	auto quad = std::make_shared<Physics::TriangleMesh>();
+	quad->vertices = { { -10.0f, 0.0f, -10.0f }, { 10.0f, 0.0f, -10.0f }, { 10.0f, 0.0f, 10.0f }, { -10.0f, 0.0f, 10.0f } };
+	quad->indices = { 0, 1, 2, 0, 2, 3 };
+	Physics::BodyDesc ground;
+	Physics::ShapeDesc meshShape;
+	meshShape.type = Physics::ShapeType::Mesh;
+	meshShape.mesh = quad;
+	ground.shapes.push_back(meshShape);
+	Physics::BodyDesc pillar;
+	pillar.position = { 0.0f, 1.0f, 0.0f };
+	Physics::ShapeDesc capsule;
+	capsule.type = Physics::ShapeType::Capsule;
+	capsule.radius = 1.0f;
+	capsule.halfHeight = 0.5f;
+	pillar.shapes.push_back(capsule);
+	REQUIRE_MSG(mesh.Build({ ground, pillar }, {}, &error), error);
+	path = mesh.FindPath({ -6.0f, 0.5f, 0.0f }, { 6.0f, 0.5f, 0.0f });
+	REQUIRE_MSG(path.size() >= 3, DescribePath(path));
+	CHECK_MSG(!AnyPathPoint(path, [](const Vector3& p) { return p.x * p.x + p.z * p.z < 1.0f; }), DescribePath(path));
+}
+
+TEST_CASE(Physics, BodiesWithTheSameMeshShareOneJoltShape)
+{
+	const auto makeQuad = [](float size) {
+		auto quad = std::make_shared<Physics::TriangleMesh>();
+		quad->vertices = { { -size, 0.0f, -size }, { size, 0.0f, -size }, { size, 0.0f, size }, { -size, 0.0f, size } };
+		quad->indices = { 0, 1, 2, 0, 2, 3 };
+		return quad;
+	};
+	const auto floorAt = [](uint32_t id, float x, std::shared_ptr<const Physics::TriangleMesh> mesh) {
+		Physics::BodyDesc body;
+		body.id = id;
+		body.position = { x, 0.0f, 0.0f };
+		Physics::ShapeDesc shape;
+		shape.type = Physics::ShapeType::Mesh;
+		shape.mesh = std::move(mesh);
+		body.shapes.push_back(shape);
+		return body;
+	};
+	Physics::PhysicsWorld world;
+	auto shared = makeQuad(5.0f);
+	world.Submit(floorAt(1, 0.0f, shared));
+	world.Submit(floorAt(2, 50.0f, shared));
+	world.Submit(floorAt(3, 100.0f, makeQuad(2.0f)));
+	world.Step(1.0f / 60.0f);
+	CHECK_MSG(world.MeshShapesBuilt() == 2, std::format("{} mesh shapes built", world.MeshShapesBuilt()));
+
+	// The shared shape still sits where each body is
+	const auto hitAt = [&](float x) {
+		Physics::RayHit hit;
+		const bool any = world.Raycast({ x, 5.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }, 10.0f, [](uint32_t) { return true; }, hit);
+		return any ? hit.id : 0u;
+	};
+	CHECK(hitAt(0.0f) == 1u);
+	CHECK(hitAt(50.0f) == 2u);
+	CHECK(hitAt(100.0f) == 3u);
+	CHECK(hitAt(25.0f) == 0u);
+}
+
+TEST_CASE(Navigation, NavMeshDebugGeometryCoversTheWalkableFloor)
+{
+	NavMesh mesh;
+	CHECK(mesh.Debug().triangles.empty());
+	REQUIRE(mesh.Build({ NavBox({ 0.0f, -0.5f, 0.0f }, { 15.0f, 0.5f, 15.0f }) }, {}));
+	const NavMesh::DebugGeometry g = mesh.Debug();
+	REQUIRE(g.triangles.size() >= 3 && g.triangles.size() % 3 == 0);
+	CHECK(!g.outline.empty() && g.outline.size() % 2 == 0);
+	float area = 0.0f;
+	for (size_t i = 0; i < g.triangles.size(); i += 3) {
+		const Vector3& p = g.triangles[i];
+		const Vector3& q = g.triangles[i + 1];
+		const Vector3& r = g.triangles[i + 2];
+		CHECK_NEAR(p.y, 0.0f, 0.15f);
+		area += 0.5f * std::abs((q.x - p.x) * (r.z - p.z) - (r.x - p.x) * (q.z - p.z));
+	}
+	// 30 x 30 top, minus the agent radius (0.4) along every edge
+	CHECK_MSG(std::abs(area - 29.2f * 29.2f) < 29.2f * 29.2f * 0.05f, std::format("area {:.1f}", area));
+	// The outline runs along the eroded border, not across the floor
+	for (const Vector3& p : g.outline) CHECK_MSG(std::abs(p.x) > 14.0f || std::abs(p.z) > 14.0f, std::format("({:.2f}, {:.2f})", p.x, p.z));
+}
+
+TEST_CASE(Navigation, NavMeshPassesUnderBridgesButNotLowCeilingsOrHoles)
+{
+	const Physics::BodyDesc floor = NavBox({ 0.0f, -0.5f, 0.0f }, { 15.0f, 0.5f, 15.0f });
+	NavMesh mesh;
+	std::string error;
+
+	// A bridge 3 above the floor: the way under it stays open, and its top is a second floor
+	const Physics::BodyDesc bridge = NavBox({ 0.0f, 3.25f, 0.0f }, { 3.0f, 0.25f, 15.0f });
+	REQUIRE_MSG(mesh.Build({ floor, bridge }, {}, &error), error);
+	std::vector<Vector3> path = mesh.FindPath({ -6.0f, 0.5f, 0.0f }, { 6.0f, 0.5f, 0.0f });
+	CHECK_MSG(path.size() == 2, DescribePath(path));
+	CHECK(!path.empty() && std::abs(path.back().y) < 0.2f);
+	path = mesh.FindPath({ 0.0f, 4.0f, -10.0f }, { 0.0f, 4.0f, 10.0f });
+	CHECK_MSG(path.size() == 2, DescribePath(path));
+	CHECK(!path.empty() && std::abs(path.back().y - 3.5f) < 0.2f);
+
+	// A slab 1.0 above the floor across the whole level: too low to pass under, too high to climb
+	const Physics::BodyDesc lowCeiling = NavBox({ 0.0f, 1.25f, 0.0f }, { 3.0f, 0.25f, 15.0f });
+	REQUIRE_MSG(mesh.Build({ floor, lowCeiling }, {}, &error), error);
+	path = mesh.FindPath({ -6.0f, 0.5f, 0.0f }, { 6.0f, 0.5f, 0.0f });
+	CHECK_MSG(path.empty(), DescribePath(path));
+
+	// Two floors with a 3 wide gap, joined by a walkway at z 7.5..10.5: no way across the hole itself
+	const Physics::BodyDesc left = NavBox({ -8.25f, -0.5f, 0.0f }, { 6.75f, 0.5f, 15.0f });
+	const Physics::BodyDesc right = NavBox({ 8.25f, -0.5f, 0.0f }, { 6.75f, 0.5f, 15.0f });
+	const Physics::BodyDesc walkway = NavBox({ 0.0f, -0.5f, 9.0f }, { 1.6f, 0.5f, 1.5f });
+	REQUIRE_MSG(mesh.Build({ left, right }, {}, &error), error);
+	path = mesh.FindPath({ -5.0f, 0.5f, 0.0f }, { 5.0f, 0.5f, 0.0f });
+	CHECK_MSG(path.empty(), DescribePath(path));
+	REQUIRE_MSG(mesh.Build({ left, right, walkway }, {}, &error), error);
+	path = mesh.FindPath({ -5.0f, 0.5f, 0.0f }, { 5.0f, 0.5f, 0.0f });
+	REQUIRE_MSG(path.size() >= 3, DescribePath(path));
+	CHECK_MSG(!AnyPathPoint(path, [](const Vector3& p) { return std::abs(p.x) < 1.4f && (p.z < 7.5f || p.z > 10.5f); }), DescribePath(path));
 }
 
 TEST_CASE(Navigation, ScriptFindPathUsesStaticColliders)
@@ -3130,6 +3272,78 @@ TEST_CASE(Navigation, ScriptFindPathUsesStaticColliders)
 	CHECK(api.findPath(api.hostContext, { -5.0f, 0.5f, 0.0f }, { 5.0f, 0.5f, 0.0f }, points, 64) == count);
 	api.rebuildNavigation(api.hostContext, 0.5f, 0.4f);
 	CHECK(api.findPath(api.hostContext, { -5.0f, 0.5f, 0.0f }, { 5.0f, 0.5f, 0.0f }, points, 64) == 2);
+}
+
+TEST_CASE(Render, CookedTexturesLoadCompressedWithTheirMipmaps)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "CookedTextures";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root);
+	const auto writePng = [&](const char* name, size_t size) {
+		DirectX::ScratchImage image;
+		CHECK(SUCCEEDED(image.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, size, size, 1, 1)));
+		uint8_t* p = image.GetPixels();
+		for (size_t i = 0; i < image.GetPixelsSize(); i += 4) { p[i] = 200; p[i + 1] = 40; p[i + 2] = static_cast<uint8_t>(i / 4 % 256); p[i + 3] = 255; }
+		const fs::path path = root / name;
+		CHECK(SUCCEEDED(DirectX::SaveToWICFile(*image.GetImage(0, 0, 0), DirectX::WIC_FLAGS_NONE, DirectX::GetWICCodec(DirectX::WIC_CODEC_PNG), path.c_str())));
+		return path;
+	};
+	const fs::path big = writePng("big.png", 256);
+	const fs::path icon = writePng("icon.png", 64);
+	const fs::path cookedDir = root / "Cooked";
+	CHECK(TextureManager::CookTexture(big, false, cookedDir / TextureManager::CookedTextureName(big, false)));
+	CHECK(!TextureManager::CookTexture(icon, false, cookedDir / TextureManager::CookedTextureName(icon, false))); // small: left as it is
+	// The name follows the bytes, not the path
+	fs::copy_file(big, root / "moved.png");
+	CHECK(TextureManager::CookedTextureName(root / "moved.png", false) == TextureManager::CookedTextureName(big, false));
+	CHECK(TextureManager::CookedTextureName(big, true) != TextureManager::CookedTextureName(big, false));
+
+	TextureManager* textures = TextureManager::GetInstance();
+	const DirectX::TexMetadata uncooked = textures->GetMetaData(textures->LoadTexture(big.string()));
+	textures->SetCookedDirectory(cookedDir);
+	const DirectX::TexMetadata cooked = textures->GetMetaData(textures->LoadTexture((root / "moved.png").string()));
+	const DirectX::TexMetadata plain = textures->GetMetaData(textures->LoadTexture(icon.string()));
+	const DirectX::TexMetadata linear = textures->GetMetaData(textures->LoadTexture(big.string(), true)); // not cooked in that form
+	textures->SetCookedDirectory({});
+	CHECK(DirectX::IsCompressed(cooked.format) && DirectX::IsSRGB(cooked.format) == DirectX::IsSRGB(uncooked.format)); // looks like the plain load
+	CHECK(cooked.mipLevels == 9);
+	CHECK(!DirectX::IsCompressed(plain.format));
+	CHECK(!DirectX::IsCompressed(linear.format) && !DirectX::IsSRGB(linear.format));
+	fs::remove_all(root, ec);
+}
+
+TEST_CASE(Render, CompiledShadersAreCachedUntilAnIncludeChanges)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "ShaderCache";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "inc");
+	const auto writeInclude = [&](const char* body) { std::ofstream(root / "inc" / "Colour.hlsli") << body; };
+	writeInclude("float4 Colour() { return float4(1, 0, 0, 1); }\n");
+
+	DXCManager dxc;
+	dxc.Initialize();
+	dxc.SetCacheDirectory(root / "cache");
+	const std::string source = "#include \"Colour.hlsli\"\nfloat4 main() : SV_Target { return Colour(); }\n";
+	const auto compile = [&] {
+		std::string error;
+		Microsoft::WRL::ComPtr<IDxcBlob> blob = dxc.TryCompileShaderSource(source, L"CacheTest", L"ps_6_0", &error, (root / "inc").wstring());
+		CHECK_MSG(blob != nullptr, error);
+		return blob ? std::string(static_cast<const char*>(blob->GetBufferPointer()), blob->GetBufferSize()) : std::string();
+	};
+	const std::string red = compile();
+	CHECK(dxc.CacheHits() == 0);
+	CHECK(compile() == red);
+	CHECK(dxc.CacheHits() == 1);
+
+	// A changed include is a new shader, not the cached one
+	writeInclude("float4 Colour() { return float4(0, 0.5, 1, 1); }  // blue\n");
+	CHECK(compile() != red);
+	CHECK(dxc.CacheHits() == 1);
+	fs::remove_all(root, ec);
 }
 
 TEST_CASE(Render, ShaderHotReloadKeepsOldPipelineOnError)
@@ -3749,11 +3963,13 @@ TEST_CASE(Runtime, KeepAcrossScenesSurvivesLoadScene)
 	std::error_code ec;
 	fs::create_directories(scenes, ec);
 	s.CreateCube("Stage2Marker", { 1.0f, 0.0f, 0.0f });
+	s.CreateCube("Stage2Probe", { 2.0f, 0.0f, 0.0f }).scripts.emplace_back("TestTagProbe"); // logs whether a "Player" exists in its Initialize
 	std::ofstream(scenes / "Stage2.scene.json") << s.SerializeSceneToString();
 
 	A::PrepareForTest(s);
 	A::ProjectRoot(s) = A::TempRoot() / "PersistProject";
 	GameObject& manager = s.CreateCube("GameManager", { 0.0f, 3.0f, 0.0f });
+	manager.tag = "Player";
 	const uint32_t managerId = manager.id;
 	GameObject& child = s.CreateCube("ManagerChild", { 0.0f, 4.0f, 0.0f });
 	const uint32_t childId = child.id;
@@ -3778,6 +3994,14 @@ TEST_CASE(Runtime, KeepAcrossScenesSurvivesLoadScene)
 	api.loadScene(api.hostContext, "Stage2");
 	s.Update(0.016f, RizeEngine::GetInput());
 	CHECK(s.FindGameObjectByName("Stage2Marker", false) != nullptr);
+	if (withScript) {
+		bool found = false, missing = false;
+		for (const auto& log : A::Logs(s)) {
+			found |= log.text.find("[TestTagProbe] Player found") != std::string::npos;
+			missing |= log.text.find("[TestTagProbe] Player missing") != std::string::npos;
+		}
+		CHECK_MSG(found && !missing, "the kept object is back before the new scene's Initialize runs");
+	}
 	CHECK(s.FindGameObjectByName("Stage1Only", false) == nullptr);
 	const GameObject* kept = s.FindGameObjectByName("GameManager", false);
 	REQUIRE(kept != nullptr);
@@ -4010,6 +4234,14 @@ TEST_CASE(ScriptAPI, RaycastOverlapAndTagQueries)
 	const uint32_t shooter = MakeCollider(s, "Shooter", { 0.0f, 50.0f, 0.0f }, true, 1.0f, LAYER_PLAYER);
 	s.FindGameObjectById(farWall, false)->tag = "Enemy";
 	s.FindGameObjectById(ball, false)->tag = "Enemy";
+
+	// A Rigidbody without collider has only a tiny body to move with: never hit, whatever components it has (B17)
+	GameObject& mover = s.CreateGameObject("Mover", GameObjectType::Empty);
+	mover.translation = { 2.0f, 50.0f, 0.0f };
+	mover.hasRigidbody = true;
+	mover.useGravity = false;
+	const uint32_t moverId = mover.id;
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(moverId, false), "Trail"));
 
 	// Box hit: entry face at x = 4.5, normal -X. The shooter's own collider contains the origin (ignored).
 	ScriptRaycastHit hit{};
@@ -6598,8 +6830,8 @@ TEST_CASE(Vat, PlaybackMovesTheMeshOverTime)
 	CHECK(s.MeshMaterialProblem(*s.FindGameObjectById(cube, false)).find("second UV set") != std::string::npos);
 	CaptureGameViewSignature(s);
 	const GameObject* cubeObj = s.FindGameObjectById(cube, false);
-	REQUIRE(cubeObj->gameObject3d != nullptr);
-	CHECK(cubeObj->gameObject3d->GetGraphConstants().vat.z == 0.0f);
+	REQUIRE(cubeObj->editObject3d != nullptr);
+	CHECK(cubeObj->editObject3d->GetGraphConstants().vat.z == 0.0f);
 	GameObject& hero = s.CreateGameObject("Hero", GameObjectType::Cube);
 	hero.hasMesh = true;
 	hero.meshType = GameObject::MeshType::CustomModel;
@@ -6735,6 +6967,21 @@ TEST_CASE(Effects, MeshAndDecalLayersFollowTheEffectClock)
 	CHECK_NEAR(s.EffectLayerOpacity(decal), 1.0f - 0.25f / 3.0f, 1e-3f);
 	s.UpdateEffectPreview(0.5f); // 0.75 s: a quarter into the mesh layer
 	CHECK(!s.EffectLayerHidden(mesh));
+	// Mute / solo while the preview stands still hide at once (B24); solo leaves objects outside the effect alone
+	s.SetEffectLayerMuted(mesh, true);
+	s.UpdateEffectPreview(0.0f);
+	CHECK(s.EffectLayerHidden(mesh));
+	s.SetEffectLayerMuted(mesh, false);
+	CHECK(!s.EffectLayerHidden(mesh));
+	const uint32_t outside = s.CreateCube("Outside", { 9.0f, 0.0f, 0.0f }).id;
+	s.SetEffectLayerSolo(mesh);
+	CHECK(s.EffectLayerHidden(decal));
+	CHECK(!s.EffectLayerHidden(mesh));
+	CHECK(!s.EffectLayerHidden(outside));
+	s.SetEffectLayerSolo(0);
+	CHECK(!s.EffectLayerHidden(decal));
+	s.QueueDeleteGameObjectById(outside);
+	s.ProcessPendingDeletes();
 	CHECK_NEAR(worldScale(mesh), baseScale * 1.5f, 1e-3f);
 	const auto* overrides = A::ParameterOverrides(s, mesh, kMeshMaterialComponent);
 	REQUIRE(overrides != nullptr && overrides->count("Glow"));
@@ -7798,6 +8045,30 @@ TEST_CASE(PhysicsBaseline, BoxLandsAndRests)
 	CHECK(box->isGrounded);
 }
 
+TEST_CASE(PhysicsBaseline, ASleepingBoxFallsWhenItsStaticFloorMovesOrGoes)
+{
+	// Moved away (B16): the box slept on it and must wake up
+	uint32_t floor = MakePhysicsFloor(s);
+	const uint32_t id = MakePhysicsBox(s, "Sleeper", { 0.0f, kPhysicsFloorTop + 1.0f, 0.0f });
+	StepPhysicsSeconds(s, 4.0f); // lands and falls asleep
+	REQUIRE(s.FindGameObjectById(id, false)->isGrounded);
+	s.FindGameObjectById(floor, false)->translation.y -= 20.0f;
+	StepPhysicsSeconds(s, 0.5f);
+	CHECK_MSG(s.FindGameObjectById(id, false)->translation.y < kPhysicsFloorTop - 0.5f, std::format("y {:.3f}", s.FindGameObjectById(id, false)->translation.y));
+	CHECK(!s.FindGameObjectById(id, false)->isGrounded);
+
+	// Removed: the same
+	s.FindGameObjectById(floor, false)->translation.y += 20.0f;
+	s.FindGameObjectById(id, false)->translation = { 0.0f, kPhysicsFloorTop + 1.0f, 0.0f };
+	s.FindGameObjectById(id, false)->velocity = {};
+	StepPhysicsSeconds(s, 4.0f);
+	REQUIRE(s.FindGameObjectById(id, false)->isGrounded);
+	s.FindGameObjectById(floor, false)->isActive = false;
+	StepPhysicsSeconds(s, 0.5f);
+	CHECK_MSG(s.FindGameObjectById(id, false)->translation.y < kPhysicsFloorTop - 0.5f, std::format("y {:.3f}", s.FindGameObjectById(id, false)->translation.y));
+	CHECK(!s.FindGameObjectById(id, false)->isGrounded);
+}
+
 TEST_CASE(PhysicsBaseline, BouncinessBouncesLowerThanTheDrop)
 {
 	MakePhysicsFloor(s);
@@ -8124,6 +8395,15 @@ TEST_CASE(PhysicsBaseline, RenderingBlendsBetweenStepsAndScriptsSeeTheSimulatedP
 	CHECK_NEAR(s.FindGameObjectById(id, false)->translation.x, 0.5f, 0.01f); // shown: halfway through that step
 	A::RestorePoses(s);
 	CHECK_NEAR(s.FindGameObjectById(id, false)->translation.x, 1.0f, 0.01f); // simulated
+
+	// Root motion / a Timeline moves the object after the blend: the move is kept on the simulated pose (B15)
+	s.StepPhysics(1.0f / 60.0f); // second step: simulated 2, shown 1.5
+	s.FindGameObjectById(id, false)->translation.x += 10.0f;
+	s.FindGameObjectById(id, false)->rotationQuat = Quaternion::Multiply(s.FindGameObjectById(id, false)->rotationQuat, Quaternion::FromAxisAngle({ 0.0f, 1.0f, 0.0f }, 0.5f));
+	A::RestorePoses(s);
+	CHECK_NEAR(s.FindGameObjectById(id, false)->translation.x, 12.0f, 0.01f);
+	const Quaternion turned = s.FindGameObjectById(id, false)->rotationQuat;
+	CHECK_NEAR(std::abs(turned.y), std::sin(0.25f), 1e-3f);
 	A::PhysicsAccumulator(s) = 0.0;
 	s.ResetScriptRuntimeState();
 }
@@ -8411,6 +8691,93 @@ TEST_CASE(Lighting, InstancingDrawsTheSamePicture)
 	CHECK_MSG(largest < 0.5f, std::format("largest difference {:.2f}", largest));
 }
 
+TEST_CASE(PlayMode, WhatPlayChangesDoesNotOutliveIt)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "PlayLeaks";
+	fs::create_directories(root / "Assets");
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+
+	// An effect layer the Edit preview switched off
+	const uint32_t fxId = s.CreateGameObject("LeakFx", GameObjectType::Empty).id;
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(fxId, false), kEffectTimingComponent));
+	const uint32_t layerId = s.AddEffectLayer(fxId, EditorSuite::EffectLayerKind::Particles);
+	REQUIRE(layerId != 0);
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(layerId, false), kEffectTimingComponent));
+	s.FindGameObjectById(layerId, false)->components.Get<EffectTimingComponent>(kEffectTimingComponent)->duration = 0.2f;
+	const auto gate = [&] { return s.FindGameObjectById(layerId, false)->components.Get<GpuParticlesComponent>(kGpuParticlesComponent)->effectGate; };
+	s.StartEffectPreview(fxId);
+	s.UpdateEffectPreview(0.5f);
+	CHECK(gate() == kEffectGateOff);
+
+	// A skinned object a script will give IK and an overlay layer
+	Model* model = LoadTestSkinnedModel();
+	REQUIRE(model != nullptr);
+	GameObject& hero = s.CreateGameObject("LeakHero", GameObjectType::Empty);
+	const uint32_t heroId = hero.id;
+	hero.editObject3d = std::make_unique<Object3d>();
+	hero.editObject3d->Initialize();
+	hero.editObject3d->SetModel(model);
+	const auto player = [&]() -> AnimationPlayer& { return s.FindGameObjectById(heroId, false)->editObject3d->GetAnimationPlayer(); };
+
+	A::Dirty(s) = false;
+	s.StartPlayMode();
+	CHECK_MSG(gate() != kEffectGateOff, "the Edit preview's gate must not mute the layer in Play");
+	player().SetIK("LeftHand", { 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f, 1.0f }, 1.0f);
+	player().PlayLayer(0, *model, model, 0, "", true, 1.0f, 0.0f);
+	REQUIRE(player().HasIK());
+	REQUIRE(player().IsLayerPlaying(0));
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(heroId, false), kTrailComponent)); // a script's AddComponent
+	s.StopPlayMode();
+
+	CHECK_MSG(!A::Dirty(s), "Play changes are thrown away, so the scene has nothing new to save");
+	CHECK(!s.FindGameObjectById(heroId, false)->components.Has(kTrailComponent));
+	REQUIRE(s.FindGameObjectById(heroId, false)->editObject3d != nullptr);
+	CHECK_MSG(!player().HasIK(), "IK from Play stays on in Edit");
+	CHECK_MSG(!player().IsLayerPlaying(0), "an overlay layer from Play stays on in Edit");
+	CHECK(gate() != kEffectGateOff);
+
+	A::ProjectRoot(s) = savedRoot;
+	s.NewScene();
+}
+
+TEST_CASE(Lighting, PlayValuesAreNotWrittenToTheMaterialAsset)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "MaterialPlay";
+	fs::create_directories(root / "Assets");
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	GameObject& cube = s.CreateCube("Painted", { 0.0f, 0.0f, 0.0f });
+	PbrMaterialComponent* pbr = AddPbr(s, cube);
+	REQUIRE(pbr != nullptr);
+	pbr->metallic = 0.25f;
+	A::SaveMaterial(s, cube, *pbr);
+	const std::string asset = pbr->material;
+	REQUIRE(fs::exists(root / asset));
+	const auto metallicOnDisk = [&] {
+		std::ifstream in(root / asset);
+		const auto j = SceneJson::Parse(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
+		float metallic = -1.0f;
+		if (j) SceneJson::Read(*j, "metallic", metallic);
+		return metallic;
+	};
+
+	// A script changes the object's material in Play; the Inspector shows that object
+	A::State(s) = EditorSceneState::Play;
+	pbr->metallic = 0.9f;
+	s.SyncMaterialAsset(*pbr, true);
+	CHECK_NEAR(metallicOnDisk(), 0.25f, 1e-5f);
+	// The same edit in Edit mode is an edit of the asset
+	A::State(s) = EditorSceneState::Edit;
+	s.SyncMaterialAsset(*pbr, true);
+	CHECK_NEAR(metallicOnDisk(), 0.9f, 1e-5f);
+
+	A::ProjectRoot(s) = savedRoot;
+	s.NewScene();
+}
+
 TEST_CASE(Lighting, MaterialAssetIsSharedAndSurvivesARestart)
 {
 	namespace fs = std::filesystem;
@@ -8481,6 +8848,39 @@ std::string FindBone(const Model& model, const char* suffix)
 
 } // namespace
 
+TEST_CASE(Animator, BonesAndStatesWorkBeforeTheFirstFrameIsDrawn)
+{
+	// A model object that no view has drawn yet: what a script's Initialize sees right after a spawn
+	A::ProjectRoot(s) = A::TempRoot() / "AnimatorFirstFrame";
+	GameObject& hero = s.CreateGameObject("Fresh Hero", GameObjectType::Empty);
+	hero.hasMesh = true;
+	hero.meshType = GameObject::MeshType::CustomModel;
+	hero.modelPath = "Resources/Model/Idle.fbx";
+	const uint32_t id = hero.id;
+	REQUIRE(!hero.editObject3d);
+
+	const std::string path = s.CreateAnimatorControllerAsset("FreshHero");
+	REQUIRE(!path.empty());
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(id, false), "Animator"));
+	strncpy_s(s.GetAnimator(*s.FindGameObjectById(id, false))->controller, path.c_str(), _TRUNCATE);
+
+	EngineAPI& api = A::Api(s);
+	Vector3 bone{};
+	const Model* model = nullptr;
+	{
+		GameObject* obj = s.FindGameObjectById(id, false);
+		REQUIRE(obj->editObject3d == nullptr);
+		const auto controller = s.GetAnimatorController(path);
+		REQUIRE(controller != nullptr && controller->FindState(controller->EntryStateId()) != nullptr);
+		CHECK(api.animIsState(api.hostContext, id, controller->FindState(controller->EntryStateId())->name.c_str())); // starts the state machine, as in Initialize
+		REQUIRE(obj->editObject3d != nullptr);
+		model = obj->editObject3d->GetModel();
+	}
+	REQUIRE(model != nullptr);
+	CHECK(api.getBoneWorldPosition(api.hostContext, id, FindBone(*model, "RightHand").c_str(), &bone));
+	CHECK(s.FindGameObjectById(id, false)->editObject3d->GetAnimationPlayer().Current().clip >= 0); // the entry state's clip plays
+}
+
 TEST_CASE(Animation, BlendWeightsMixTheTwoNearestClips)
 {
 	AnimState state;
@@ -8511,6 +8911,12 @@ TEST_CASE(Animation, BlendWeightsMixTheTwoNearestClips)
 	CHECK_NEAR(loaded->states[0].blendClips[2].threshold, 6.0f, 1e-5f);
 	CHECK(loaded->states[0].blendParameterY.empty());
 	CHECK(controller.ToJson().find("blendParameterY") == std::string::npos); // 1D files stay as they were
+
+	// Renaming the parameter keeps the blend tree on it (B19)
+	controller.parameters.push_back({ "speed", AnimParamType::Float, 0.0f });
+	REQUIRE(controller.RenameParameter("speed", "moveSpeed"));
+	CHECK(controller.states[0].blendParameter == "moveSpeed");
+	CHECK(!controller.RenameParameter("moveSpeed", ""));
 }
 
 TEST_CASE(Animation, BlendWeights2DMixTheClipsAroundThePoint)
@@ -8590,6 +8996,16 @@ TEST_CASE(Animation, BlendTreePoseLiesBetweenItsClips)
 	const float toIdle = Distance(BoneModelPosition(*model, half, foot.c_str()), BoneModelPosition(*model, idle, foot.c_str()));
 	const float toRun = Distance(BoneModelPosition(*model, half, foot.c_str()), BoneModelPosition(*model, running, foot.c_str()));
 	CHECK_MSG(toIdle < apart && toRun < apart, std::format("{:.4f} {:.4f} of {:.4f}", toIdle, toRun, apart));
+
+	// A new mix changes the cycle length; the phase stays (B19: the pose jumped when the parameter moved)
+	const float idleLength = model->GetAnimationDuration(0);
+	const float runLength = run->GetAnimationDuration(0);
+	REQUIRE(std::abs(idleLength - runLength) > 0.1f);
+	player.SetBlendWeights({ 1.0f, 0.0f }, model);
+	const float phase = player.Current().time / AnimationPlayer::Duration(player.Current(), model);
+	player.SetBlendWeights({ 0.0f, 1.0f }, model);
+	CHECK_NEAR(player.Current().time / AnimationPlayer::Duration(player.Current(), model), phase, 1e-4f);
+	CHECK_NEAR(AnimationPlayer::Duration(player.Current(), model), runLength, 1e-4f);
 }
 
 TEST_CASE(Animation, LayerMaskMovesOnlyTheBonesBelowIt)
@@ -8862,6 +9278,13 @@ TEST_CASE(Animation, RagdollCollapsesWholeBody)
 		if (p.y > tallest * 0.45f || p.y < -0.1f) report += std::format(" {}={:.2f}", bone.name, p.y);
 	}
 	CHECK_MSG(report.empty(), "tallest " + std::to_string(tallest) + report);
+
+	// The fallen body is something to hit: a ray down onto it reports the character (B17)
+	Vector3 hips{};
+	REQUIRE(api.getBoneWorldPosition(api.hostContext, id, FindBone(*model, "Hips").c_str(), &hips));
+	ScriptRaycastHit hit{};
+	REQUIRE(api.raycast(&s, { hips.x, hips.y + 3.0f, hips.z }, { 0.0f, -1.0f, 0.0f }, 10.0f, kCollideWithAll, 0, &hit));
+	CHECK(hit.objectId == id);
 	REQUIRE(api.setRagdoll(api.hostContext, id, false));
 }
 
@@ -8950,6 +9373,52 @@ namespace {
 	}
 }
 
+TEST_CASE(Audio, LongFilesStreamToTheEndAndLoop)
+{
+	Audio* audio = Audio::GetInstance();
+	audio->SetStreamThreshold(2.0f);
+	const uint32_t sound = audio->LoadAudio(WriteSilentWav("StreamTest/long.wav")); // 5 s
+	audio->SetStreamThreshold(10.0f);
+	const uint32_t whole = audio->LoadAudio(WriteSilentWav("StreamTest/short.wav"));
+	REQUIRE(sound != 0 && whole != 0);
+	CHECK(audio->IsStreamed(sound));
+	CHECK(!audio->IsStreamed(whole));
+	if (!audio->IsAvailable()) {
+		A::Log(s, "[Tests] No audio device: streamed playback not checked.", 1);
+		return;
+	}
+	constexpr uint64_t kFileBytes = 44100 * 2 * 5;
+	const auto playFor = [&](int maxMs, const std::function<bool()>& done) {
+		for (int ms = 0; ms < maxMs && !done(); ms += 10) {
+			audio->Update();
+			Sleep(10);
+		}
+	};
+
+	// Played to the end at 4x speed (1.25 s): every byte once, then the voice is gone
+	Audio::PlayParams fast;
+	fast.pitch = 4.0f;
+	uint64_t before = audio->StreamedBytes();
+	const uint32_t voice = audio->PlayAudio(sound, fast);
+	REQUIRE(voice != 0);
+	CHECK(audio->IsPlaying(voice));
+	playFor(4000, [&] { return !audio->IsPlaying(voice); });
+	audio->Update();
+	CHECK(!audio->IsPlaying(voice));
+	CHECK_MSG(audio->StreamedBytes() - before == kFileBytes, std::format("streamed {} of {} bytes", audio->StreamedBytes() - before, kFileBytes));
+
+	// A loop starts over and keeps going
+	fast.loop = true;
+	before = audio->StreamedBytes();
+	const uint32_t looped = audio->PlayAudio(sound, fast);
+	REQUIRE(looped != 0);
+	playFor(4000, [&] { return audio->StreamedBytes() - before > kFileBytes + kFileBytes / 2; });
+	CHECK(audio->StreamedBytes() - before > kFileBytes + kFileBytes / 2);
+	CHECK(audio->IsPlaying(looped));
+	audio->StopAudio(looped);
+	CHECK(!audio->IsPlaying(looped));
+}
+
 TEST_CASE(Audio, SoundMovesBetweenEarsWhenTheListenerTurns)
 {
 	using namespace SpatialAudio;
@@ -9026,6 +9495,52 @@ TEST_CASE(Audio, VoiceLimitChoosesWhatToReplace)
 	CHECK(PickVoiceToSteal({ { 1, 0.5f, true } }, 1, 8, 1) == kRefuse);
 	// Room left
 	CHECK(PickVoiceToSteal({ { 1, 0.5f, false } }, 1, 8, 2) == kNoSteal);
+}
+
+TEST_CASE(Audio, SceneSwitchKeepsTheMusicAndTheSoundsOfKeptObjects)
+{
+	Audio* audio = Audio::GetInstance();
+	if (!audio->IsAvailable()) return; // no audio device (CI)
+	namespace fs = std::filesystem;
+	A::ProjectRoot(s) = A::TempRoot() / "SceneSwitchAudio";
+	std::error_code ec;
+	fs::create_directories(s.GetScenesDirectory(), ec);
+	std::ofstream(s.GetScenesDirectory() / "Next.scene.json") << s.SerializeSceneToString();
+	const std::string clip = WriteSilentWav("Audio/switch.wav");
+
+	const uint32_t keeperId = s.CreateCube("Keeper", { 0.0f, 0.0f, 0.0f }).id;
+	const uint32_t leaverId = s.CreateCube("Leaver", { 1.0f, 0.0f, 0.0f }).id;
+	s.StartPlayMode();
+	EngineAPI& api = A::Api(s);
+	REQUIRE(api.keepAcrossScenes(api.hostContext, keeperId));
+	api.playMusic(&s, clip.c_str(), 1.0f);
+	const uint32_t music = A::MusicVoice(s);
+	REQUIRE(music != 0u);
+	ScriptAudioParams params;
+	params.loop = true;
+	params.followObject = keeperId;
+	const uint32_t kept = api.playSoundEx(&s, clip.c_str(), &params);
+	params.followObject = leaverId;
+	const uint32_t left = api.playSoundEx(&s, clip.c_str(), &params);
+	const uint32_t loose = api.playSound(&s, clip.c_str(), 1.0f, true);
+	REQUIRE(kept != 0u);
+	REQUIRE(left != 0u);
+	REQUIRE(loose != 0u);
+
+	api.loadScene(api.hostContext, "Next");
+	s.Update(0.016f, RizeEngine::GetInput());
+	CHECK(s.FindGameObjectByName("Keeper", false) != nullptr);
+	CHECK(audio->IsPlaying(music));
+	CHECK(A::MusicVoice(s) == music);
+	CHECK(audio->IsPlaying(kept)); // follows the kept object
+	CHECK(!audio->IsPlaying(left)); // its object stayed behind
+	CHECK(!audio->IsPlaying(loose));
+	api.playMusic(&s, clip.c_str(), 0.5f);
+	CHECK(A::MusicVoice(s) == music); // the same file goes on, only the volume changes
+
+	s.StopPlayMode();
+	CHECK(!audio->IsPlaying(music));
+	CHECK(!audio->IsPlaying(kept));
 }
 
 TEST_CASE(Audio, GameCameraIsTheListenerAndVoicesFollowObjects)
@@ -12110,6 +12625,16 @@ namespace {
 
 TEST_CASE(Vfx, ModelParticlesDrawAMeshThatFollowsSizeAndColour)
 {
+	// Blended pieces write depth only while opaque: a fading one would hide the unsorted pieces behind it (B24)
+	GpuParticleSettings depth;
+	depth.additive = false;
+	depth.colorStart = depth.colorEnd = { 1.0f, 1.0f, 1.0f, 1.0f };
+	CHECK(GpuParticleMeshWritesDepth(depth, false));
+	depth.colorEnd.w = 0.0f; // the default fade-out
+	CHECK(!GpuParticleMeshWritesDepth(depth, false));
+	depth.additive = true;
+	CHECK(!GpuParticleMeshWritesDepth(depth, true));
+
 	AimParticleTestCamera(s);
 	s.UpdateWorldMatrices();
 	A::State(s) = EditorSceneState::Play;
@@ -12211,6 +12736,58 @@ TEST_CASE(Vfx, ChildParticlesSpawnFromTheirParentsParticles)
 	// From the rockets: on the left and up high; on their own: on the right, where the node is
 	CHECK_MSG(fromRockets.x + 2.0f < ownPlace.x, std::format("sparks at x {:.1f}, own place at {:.1f}", fromRockets.x, ownPlace.x));
 	CHECK_MSG(fromRockets.y + 1.0f < ownPlace.y, std::format("sparks at y {:.1f}, own place at {:.1f}", fromRockets.y, ownPlace.y));
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
+TEST_CASE(Vfx, ChildParticlesLiveOnWhenTheirParentsAreGone)
+{
+	// Long-lived sparks keep emitting after the last rocket died: a spawn with no parent must not end a live spark (B22)
+	AimParticleTestCamera(s);
+	A::State(s) = EditorSceneState::Play;
+	A::GameTime(s) = 0.0;
+	GpuParticles::GetInstance()->Clear();
+	CaptureGameViewSignature(s);
+	const std::vector<float> empty = CaptureGameViewSignature(s);
+	const uint32_t rocketId = s.CreateGameObject("Rockets", GameObjectType::Empty).id;
+	CHECK(s.AddComponentByName(*s.FindGameObjectById(rocketId, false), kGpuParticlesComponent));
+	auto* rockets = Particles(s, rocketId);
+	rockets->emitRate = 20.0f;
+	rockets->capacity = 64;
+	rockets->speedMin = rockets->speedMax = 0.5f;
+	rockets->lifeMin = rockets->lifeMax = 0.5f;
+	rockets->sizeStart = rockets->sizeEnd = 0.0f;
+	const uint32_t sparkId = s.CreateGameObject("Sparks", GameObjectType::Empty).id;
+	CHECK(s.ReparentGameObject(sparkId, static_cast<int>(rocketId), false));
+	CHECK(s.AddComponentByName(*s.FindGameObjectById(sparkId, false), kGpuParticlesComponent));
+	auto* sparks = Particles(s, sparkId);
+	sparks->emitRate = 400.0f;
+	sparks->capacity = 400; // the ring goes round once a second
+	sparks->speedMin = sparks->speedMax = 0.3f;
+	sparks->spreadDegrees = 180.0f;
+	sparks->lifeMin = sparks->lifeMax = 6.0f;
+	sparks->sizeStart = sparks->sizeEnd = 0.4f;
+	sparks->colorStart = sparks->colorEnd = { 1.0f, 0.6f, 0.2f, 1.0f };
+	sparks->additive = false;
+	sparks->spawnFromParent = true;
+	s.UpdateWorldMatrices();
+	double clock = 0.0;
+	std::vector<float> picture;
+	const auto run = [&](double seconds) {
+		for (double t = 0.0; t < seconds; t += 0.05) {
+			clock += 0.05;
+			A::GameTime(s) = clock;
+			picture = CaptureGameViewSignature(s);
+		}
+	};
+	run(1.0);
+	CHECK_MSG(BlobOf(empty, picture).weight > 20.0f, "no sparks while the rockets fly");
+	Particles(s, rocketId)->emitting = false;
+	run(2.5); // every rocket is gone; the ring went round twice
+	const float left = BlobOf(empty, picture).weight;
+	CHECK_MSG(left > 20.0f, std::format("the sparks died with their parents ({:.0f})", left));
+	s.QueueDeleteGameObjectById(rocketId);
+	s.ProcessPendingDeletes();
 	A::State(s) = EditorSceneState::Edit;
 	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
 }
@@ -13695,6 +14272,48 @@ TEST_CASE(Timeline, PlaybackEndsOrLoopsAndFindsEvents)
 	CHECK(!Timeline::FromJson("[1,2]", loaded));
 }
 
+TEST_CASE(Timeline, PreviewPutsObjectsBackWhenSelectionChangesOrPlayStarts)
+{
+	Timeline timeline;
+	timeline.duration = 1.0f;
+	timeline.FindOrAddTrack("PreviewMover", TimelineProperty::Position).SetKey({ 0.0f, { 0.0f, 0.0f, 0.0f }, false });
+	timeline.FindOrAddTrack("PreviewMover", TimelineProperty::Position).SetKey({ 1.0f, { 4.0f, 0.0f, 0.0f }, false });
+	const uint32_t mover = s.CreateGameObject("PreviewMover", GameObjectType::Empty).id;
+	s.FindGameObjectById(mover, false)->translation = { 0.0f, 2.0f, 0.0f };
+	const uint32_t owner = s.CreateGameObject("PreviewDirector", GameObjectType::Empty).id;
+	const uint32_t other = s.CreateGameObject("PreviewOther", GameObjectType::Empty).id;
+	const bool savedShow = A::ShowTimeline(s);
+	A::ShowTimeline(s) = true;
+	const auto previewEnd = [&] {
+		A::Select(s, owner);
+		s.BeginTimelinePreview(timeline, owner);
+		A::ApplyTimelineAt(s, timeline, 1.0f);
+	};
+	const auto at = [&] { return s.FindGameObjectById(mover, false)->translation; };
+	const auto isBack = [&] { return std::abs(at().x) < 1e-4f && std::abs(at().y - 2.0f) < 1e-4f; };
+
+	previewEnd();
+	CHECK_NEAR(at().x, 4.0f, 1e-4f);
+	s.SyncTimelinePreview(); // its owner is still selected
+	CHECK_NEAR(at().x, 4.0f, 1e-4f);
+	// Another object selected (it may have a Timeline of its own): the moved objects go back
+	A::Select(s, other);
+	s.SyncTimelinePreview();
+	CHECK_MSG(isBack(), "selection change");
+	// Play while previewing: the Play snapshot, and so Stop, keep the real place
+	previewEnd();
+	s.StartPlayMode();
+	CHECK_MSG(isBack(), "Play starts from the real place");
+	s.StopPlayMode();
+	CHECK_MSG(isBack(), "Stop restores the real place");
+	// The window closed
+	previewEnd();
+	A::ShowTimeline(s) = false;
+	s.SyncTimelinePreview();
+	CHECK_MSG(isBack(), "window closed");
+	A::ShowTimeline(s) = savedShow;
+}
+
 TEST_CASE(Timeline, ComponentMovesObjectsDuringPlay)
 {
 	const std::filesystem::path root = A::TempRoot() / "TimelineProject";
@@ -13999,6 +14618,71 @@ TEST_CASE(Terrain, PreviewBakesDoNotPileUpInTheModelCache)
 		if (i == 0) after1 = Model::CachedModelCount();
 	}
 	CHECK_MSG(Model::CachedModelCount() == after1, std::format("{} -> {} cached models", after1, Model::CachedModelCount()));
+}
+
+TEST_CASE(Terrain, SculptPreviewMovesVerticesWithoutWritingFiles)
+{
+	const std::filesystem::path root = A::TempRoot() / "TerrainLivePreview";
+	std::filesystem::create_directories(root / "Assets");
+	A::ProjectRoot(s) = root;
+	GameObject& obj = s.CreateGameObject("Land", GameObjectType::Empty);
+	const uint32_t id = obj.id;
+	REQUIRE(s.AddComponentByName(obj, kTerrainComponent));
+	auto* terrain = obj.components.Get<TerrainComponent>(kTerrainComponent);
+	terrain->size = 40.0f;
+	terrain->height = 8.0f;
+	terrain->resolution = 33;
+	REQUIRE(s.GenerateTerrain(obj));
+	s.UpdateWorldMatrices();
+	const std::string start = s.FindGameObjectById(id, false)->modelPath;
+
+	const auto bakes = [&] {
+		size_t count = 0;
+		std::error_code ec;
+		for (const auto& entry : std::filesystem::directory_iterator(root / "Assets" / "Models", ec)) count += entry.path().extension() == ".obj";
+		return count;
+	};
+	// Height of the vertex under the brush (local 5, 5) in the mesh of a file
+	const auto heightIn = [&](const std::string& modelPath) {
+		const std::filesystem::path file = root / std::filesystem::path(modelPath);
+		const Model* model = Model::CreateFromFile(file.parent_path().string(), file.filename().string());
+		float best = 1.0e9f;
+		float y = -1000.0f;
+		for (const MeshData& mesh : model->GetMeshes()) {
+			for (const VertexData& v : mesh.vertices) {
+				const float d = (v.position.x - 5.0f) * (v.position.x - 5.0f) + (v.position.z - 5.0f) * (v.position.z - 5.0f);
+				if (d < best) { best = d; y = v.position.y; }
+			}
+		}
+		return y;
+	};
+	const auto highest = [&] { return heightIn(s.FindGameObjectById(id, false)->modelPath); };
+	const float before = highest();
+
+	s.terrainSculpt_.brush = TerrainBrush::Raise;
+	s.terrainSculpt_.radius = 0.15f;
+	s.terrainSculpt_.strength = 0.01f; // well below the top (height 8)
+	for (int i = 0; i < 10; ++i) CHECK(s.SculptTerrainAt(id, { 5.0f, 50.0f, 5.0f }, { 0.0f, -1.0f, 0.0f }));
+	REQUIRE(s.ShowTerrainSculptPreview(*s.FindGameObjectById(id, false))); // a preview mesh of its own
+	const std::string preview = s.FindGameObjectById(id, false)->modelPath;
+	CHECK(preview != start);
+	const size_t files = bakes();
+	const float firstTop = highest();
+	CHECK_MSG(firstTop > before + 0.2f, std::format("{:.2f} -> {:.2f}", before, firstTop));
+
+	for (int i = 0; i < 10; ++i) CHECK(s.SculptTerrainAt(id, { 5.0f, 50.0f, 5.0f }, { 0.0f, -1.0f, 0.0f }));
+	REQUIRE(s.ShowTerrainSculptPreview(*s.FindGameObjectById(id, false)));
+	CHECK(s.FindGameObjectById(id, false)->modelPath == preview); // same mesh, moved in place
+	CHECK_MSG(bakes() == files, std::format("{} -> {} files", files, bakes()));
+	CHECK_MSG(highest() > firstTop + 0.2f, std::format("{:.2f} -> {:.2f}", firstTop, highest()));
+
+	// The start of the stroke kept its own mesh (Undo goes back to it)
+	CHECK_NEAR(heightIn(start), before, 0.001f);
+
+	const float previewTop = highest();
+	REQUIRE(s.FinishTerrainSculpt());
+	CHECK(!std::filesystem::exists(root / std::filesystem::path(preview))); // the preview file goes with the stroke
+	CHECK_NEAR(highest(), previewTop, 0.01f); // the final bake = what the preview showed
 }
 
 TEST_CASE(Terrain, BrushOutlineLiesOnTheSurface)
@@ -14672,6 +15356,59 @@ TEST_CASE(Prefabs, OverridesStayAndCanBeReverted)
 	CHECK(s.FindGameObjectById(topOfB, false)->components.Has("Trail")); // an added component is an override too
 }
 
+TEST_CASE(Prefabs, OverridesThatClearOrLeaveAnAssetStay)
+{
+	namespace fs = std::filesystem;
+	const fs::path root = A::TempRoot() / "PrefabClearedAssets";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "Assets" / "Prefabs");
+	fs::create_directories(root / "Assets" / "Scenes");
+	fs::create_directories(root / "Assets" / "Textures");
+	fs::copy_file("Resources/Texture/circle.png", root / "Assets" / "Textures" / "Brick.png", ec);
+	REQUIRE(!ec);
+	const fs::path savedRoot = A::ProjectRoot(s);
+	A::ProjectRoot(s) = root;
+	s.AssetDb().Refresh();
+	s.ClearPrefabCache();
+	const std::string brick = "Assets/Textures/Brick.png";
+	REQUIRE(!s.AssetDb().GuidForPath(brick).empty());
+
+	GameObject& crate = s.CreateCube("Crate", { 0.0f, 0.0f, 0.0f });
+	crate.texturePath = brick;
+	crate.outlineWidth = 0.05f;
+	const uint32_t crateId = crate.id;
+	REQUIRE(s.SavePrefab(crateId, "Crate"));
+	s.QueueDeleteGameObjectById(crateId);
+	s.ProcessPendingDeletes();
+	const uint32_t cleared = s.InstantiatePrefabNow("Crate", { -3.0f, 0.0f, 0.0f });
+	const uint32_t engineTexture = s.InstantiatePrefabNow("Crate", { 3.0f, 0.0f, 0.0f });
+	s.ResetUndoHistory();
+
+	// One instance has no texture and no outline, the other a texture outside Assets (no GUID)
+	s.FindGameObjectById(cleared, false)->texturePath.clear();
+	s.FindGameObjectById(cleared, false)->outlineWidth = 0.0f;
+	s.FindGameObjectById(engineTexture, false)->texturePath = "Resources/Texture/circle.png";
+	s.PushUndoSnapshot();
+
+	// Opening the scene rebuilds the instances from the prefab: the base GUID must not bring Brick back
+	const std::string scenePath = (root / "Assets" / "Scenes" / "Crates.scene.json").string();
+	REQUIRE(s.SaveScene(scenePath));
+	REQUIRE(s.LoadScene(scenePath));
+	const GameObject* a = s.FindGameObjectById(cleared, false);
+	const GameObject* b = s.FindGameObjectById(engineTexture, false);
+	REQUIRE(a != nullptr);
+	REQUIRE(b != nullptr);
+	CHECK_MSG(a->texturePath.empty(), a->texturePath);
+	CHECK_NEAR(a->outlineWidth, 0.0f, 1e-6f);
+	CHECK_MSG(b->texturePath == "Resources/Texture/circle.png", b->texturePath);
+	CHECK_NEAR(b->outlineWidth, 0.05f, 1e-6f); // not overridden: still the prefab's
+
+	A::ProjectRoot(s) = savedRoot;
+	s.NewScene();
+	s.AssetDb().Refresh();
+}
+
 TEST_CASE(Prefabs, PrefabModeEditsThePrefabAndComesBack)
 {
 	const auto [a, b] = MakeTowerInstances(s, "PrefabModeProject");
@@ -15038,6 +15775,9 @@ TEST_CASE(Timeline, RotationTakesTheShortWayAndEventsAtZeroFire)
 	strncpy_s(director.components.Get<TimelineComponent>(kTimelineComponent)->timeline, "Assets/Timelines/Zero.timeline.json", _TRUNCATE);
 	A::State(s) = EditorSceneState::Play;
 	const int before = A::TimelineEvents(s);
+	A::RunTimelines(s, 0.0f); // hitstop / time scale 0 on the first frames (B20)
+	A::RunTimelines(s, 0.0f);
+	CHECK(A::TimelineEvents(s) == before);
 	A::RunTimelines(s, 0.1f);
 	CHECK(A::TimelineEvents(s) == before + 1);
 	A::RunTimelines(s, 0.1f);
@@ -15210,6 +15950,376 @@ TEST_CASE(Animation, RagdollStaysVisibleWhereItFell)
 }
 
 
+TEST_CASE(SceneView, PickRayHitsTurnedAndScaledBoxes)
+{
+	// Looking down +Z from z = -10
+	const ScenePicking::Ray ray{ { 0.0f, 0.0f, -10.0f }, { 0.0f, 0.0f, 1.0f } };
+	float distance = 0.0f;
+	// A unit box scaled to 4 m wide at z = 5: its front face is at z = 3
+	const Matrix4x4 wide = Mathematics::MakeAffineMatrix({ 4.0f, 4.0f, 4.0f }, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 5.0f });
+	REQUIRE(ScenePicking::RayHitsBox(ray, wide, { -0.5f, -0.5f, -0.5f }, { 0.5f, 0.5f, 0.5f }, distance));
+	CHECK_NEAR(distance, 13.0f, 1e-3f);
+	// Moved 3 m to the side: missed, unless it is turned 90 degrees and long along its own X
+	const Matrix4x4 aside = Mathematics::MakeAffineMatrix({ 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f, 0.0f }, { 3.0f, 0.0f, 0.0f });
+	CHECK(!ScenePicking::RayHitsBox(ray, aside, { -0.5f, -0.5f, -0.5f }, { 0.5f, 0.5f, 0.5f }, distance));
+	const Matrix4x4 turned = Mathematics::MakeAffineMatrix({ 1.0f, 1.0f, 1.0f }, { 0.0f, 1.5707963f, 0.0f }, { 3.0f, 0.0f, 0.0f });
+	CHECK(!ScenePicking::RayHitsBox(ray, turned, { -4.0f, -0.5f, -0.5f }, { 4.0f, 0.5f, 0.5f }, distance)); // long along Z now: still beside the ray
+	const Matrix4x4 rolled = Mathematics::MakeAffineMatrix({ 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f, 0.0f }, { 3.0f, 0.0f, 0.0f });
+	CHECK(ScenePicking::RayHitsBox(ray, rolled, { -4.0f, -0.5f, -0.5f }, { 4.0f, 0.5f, 0.5f }, distance)); // long along X: reaches the ray
+	CHECK_NEAR(distance, 9.5f, 1e-3f);
+	// Starting inside counts at 0; behind the ray is a miss
+	const ScenePicking::Ray inside{ { 0.0f, 0.0f, 5.0f }, { 0.0f, 0.0f, 1.0f } };
+	REQUIRE(ScenePicking::RayHitsBox(inside, wide, { -0.5f, -0.5f, -0.5f }, { 0.5f, 0.5f, 0.5f }, distance));
+	CHECK_NEAR(distance, 0.0f, 1e-6f);
+	const ScenePicking::Ray away{ { 0.0f, 0.0f, 20.0f }, { 0.0f, 0.0f, 1.0f } };
+	CHECK(!ScenePicking::RayHitsBox(away, wide, { -0.5f, -0.5f, -0.5f }, { 0.5f, 0.5f, 0.5f }, distance));
+	// Zero scale cannot be hit
+	const Matrix4x4 flat = Mathematics::MakeAffineMatrix({ 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 5.0f });
+	CHECK(!ScenePicking::RayHitsBox(ray, flat, { -0.5f, -0.5f, -0.5f }, { 0.5f, 0.5f, 0.5f }, distance));
+
+	// The nearest first; clicking the same spot again walks back and wraps around
+	const std::vector<ScenePicking::Hit> hits = { { 7, 9.0f }, { 3, 2.0f }, { 5, 4.0f } };
+	CHECK(ScenePicking::ChoosePick(hits, 0, false) == 3u);
+	CHECK(ScenePicking::ChoosePick(hits, 3, true) == 5u);
+	CHECK(ScenePicking::ChoosePick(hits, 5, true) == 7u);
+	CHECK(ScenePicking::ChoosePick(hits, 7, true) == 3u);
+	CHECK(ScenePicking::ChoosePick(hits, 5, false) == 3u); // a click elsewhere: nearest again
+	CHECK(ScenePicking::ChoosePick({}, 5, true) == 0u);
+	CHECK(ScenePicking::InRect(0.5f, 0.5f, 1.0f, 0.0f, 0.0f, 1.0f));
+	CHECK(!ScenePicking::InRect(1.5f, 0.5f, 1.0f, 0.0f, 0.0f, 1.0f));
+}
+
+TEST_CASE(SceneView, OrientationWidgetLooksFromEachSideAndGameAspectFits)
+{
+	const auto forwardOf = [](const Vector3& rotation) {
+		const Matrix4x4 m = Mathematics::MakeAffineMatrix({ 1.0f, 1.0f, 1.0f }, rotation, { 0.0f, 0.0f, 0.0f });
+		return Vector3{ m.m[2][0], m.m[2][1], m.m[2][2] };
+	};
+	const struct { ScenePicking::ViewSide side; Vector3 looking; } sides[] = {
+		{ ScenePicking::ViewSide::Right, { -1.0f, 0.0f, 0.0f } }, { ScenePicking::ViewSide::Left, { 1.0f, 0.0f, 0.0f } },
+		{ ScenePicking::ViewSide::Front, { 0.0f, 0.0f, 1.0f } }, { ScenePicking::ViewSide::Back, { 0.0f, 0.0f, -1.0f } },
+	};
+	for (const auto& s2 : sides) {
+		const Vector3 f = forwardOf(ScenePicking::ViewSideRotation(s2.side));
+		CHECK_NEAR(f.x, s2.looking.x, 1e-4f);
+		CHECK_NEAR(f.y, s2.looking.y, 1e-4f);
+		CHECK_NEAR(f.z, s2.looking.z, 1e-4f);
+	}
+	CHECK(forwardOf(ScenePicking::ViewSideRotation(ScenePicking::ViewSide::Top)).y < -0.99f); // looking down
+	const Vector3 iso = forwardOf(ScenePicking::ViewSideRotation(ScenePicking::ViewSide::Iso));
+	CHECK(iso.y < -0.5f && iso.x > 0.5f && iso.z > 0.5f);
+
+	// The camera turns round the selection and keeps its distance
+	const uint32_t id = s.CreateCube("Pivot", { 3.0f, 1.0f, 2.0f }).id;
+	s.SelectObject(A::IndexOf(s, id), false);
+	Camera& cam = A::EditorCam(s);
+	cam.translation = { 3.0f, 1.0f, -8.0f };
+	cam.rotation = { 0.0f, 0.0f, 0.0f };
+	cam.aspectRatio = 16.0f / 9.0f;
+	s.SetSceneViewSide(ScenePicking::ViewSide::Right);
+	CHECK_NEAR(cam.translation.x, 13.0f, 1e-3f);
+	CHECK_NEAR(cam.translation.y, 1.0f, 1e-3f);
+	CHECK_NEAR(cam.translation.z, 2.0f, 1e-3f);
+	const Vector3 ndc = Mathematics::Transform({ 3.0f, 1.0f, 2.0f }, cam.GetViewProjectionMatrix());
+	CHECK_NEAR(ndc.x, 0.0f, 1e-3f); // still in the middle of the view
+	CHECK_NEAR(ndc.y, 0.0f, 1e-3f);
+
+	// Game view aspect lock: the largest box of that shape, centred
+	const ScenePicking::FitRect wide = ScenePicking::FitToAspect(1000.0f, 400.0f, 16.0f / 9.0f);
+	CHECK_NEAR(wide.height, 400.0f, 1e-3f);
+	CHECK_NEAR(wide.width, 711.111f, 1e-2f);
+	CHECK_NEAR(wide.x, 144.444f, 1e-2f);
+	CHECK_NEAR(wide.y, 0.0f, 1e-6f);
+	const ScenePicking::FitRect tall = ScenePicking::FitToAspect(400.0f, 1000.0f, 4.0f / 3.0f);
+	CHECK_NEAR(tall.width, 400.0f, 1e-3f);
+	CHECK_NEAR(tall.height, 300.0f, 1e-3f);
+	CHECK_NEAR(tall.y, 350.0f, 1e-3f);
+	const ScenePicking::FitRect free = ScenePicking::FitToAspect(640.0f, 360.0f, ScenePicking::GameAspectValue(0));
+	CHECK_NEAR(free.width, 640.0f, 1e-6f);
+	CHECK_NEAR(free.height, 360.0f, 1e-6f);
+}
+
+TEST_CASE(SceneView, ClickBoxAndDropSelectAndPlace)
+{
+	for (auto& obj : A::Objects(s)) obj.isActive = false; // the default ground plane
+	const uint32_t front = s.CreateCube("Front", { 0.0f, 0.0f, 0.0f }).id;
+	const uint32_t back = s.CreateCube("Back", { 0.0f, 0.0f, 4.0f }).id;
+	const uint32_t side = s.CreateCube("Side", { 4.0f, 0.0f, 0.0f }).id;
+	const uint32_t lamp = s.CreateGameObject("Lamp", GameObjectType::PointLight).id; // no mesh: a small box at its position
+	s.FindGameObjectById(lamp, false)->translation = { -4.0f, 0.0f, 0.0f };
+	Camera& cam = A::EditorCam(s);
+	cam.translation = { 0.0f, 0.0f, -10.0f };
+	cam.rotation = { 0.0f, 0.0f, 0.0f };
+	cam.aspectRatio = 16.0f / 9.0f;
+	cam.Update();
+	const auto ndcOf = [&](const Vector3& p) { return Mathematics::Transform(p, cam.GetViewProjectionMatrix()); };
+	const auto primary = [&]() -> uint32_t { return A::Primary(s) >= 0 ? A::Objects(s)[A::Primary(s)].id : 0; };
+
+	// Click: the nearest; the same spot again: the one behind, then around
+	const Vector3 centre = ndcOf({ 0.0f, 0.0f, 0.0f });
+	CHECK(s.ClickSelect(cam, centre.x, centre.y, false, false) == front);
+	CHECK(s.ClickSelect(cam, centre.x, centre.y, false, true) == back);
+	CHECK(s.ClickSelect(cam, centre.x, centre.y, false, true) == front);
+	CHECK(primary() == front);
+	// Ctrl-click adds, clicking empty space clears
+	const Vector3 right = ndcOf({ 4.0f, 0.0f, 0.0f });
+	const Vector3 left = ndcOf({ -4.0f, 0.0f, 0.0f });
+	CHECK(s.ClickSelect(cam, right.x, right.y, true, false) == side);
+	CHECK(s.IsSelected(front) && s.IsSelected(side));
+	CHECK(s.ClickSelect(cam, left.x, left.y, false, false) == lamp);
+	CHECK(!s.IsSelected(front));
+	CHECK(s.ClickSelect(cam, 0.0f, 0.9f, false, false) == 0u);
+	CHECK(s.SelectedIds().empty());
+
+	// Box: everything whose centre is inside; Shift keeps what was selected
+	s.BoxSelect(cam, right.x - 0.05f, right.y - 0.05f, right.x + 0.05f, right.y + 0.05f, false);
+	CHECK(s.SelectedIds() == std::vector<uint32_t>{ side });
+	s.BoxSelect(cam, left.x + 0.05f, left.y + 0.05f, left.x - 0.05f, left.y - 0.05f, true); // corners in any order
+	CHECK(s.IsSelected(side) && s.IsSelected(lamp) && !s.IsSelected(front));
+	s.BoxSelect(cam, -1.0f, -1.0f, 1.0f, 1.0f, false);
+	CHECK(s.SelectedIds().size() == 4u); // the hidden ground plane is not picked
+
+	// Drop: a model stands on the floor where the mouse is; a texture goes onto the cube under the mouse
+	cam.translation = { 0.0f, 6.0f, -10.0f };
+	cam.rotation = { 0.5f, 0.0f, 0.0f };
+	cam.Update();
+	const Vector3 onFloor = ndcOf({ -2.0f, 0.0f, 2.0f });
+	const size_t before = A::Objects(s).size();
+	REQUIRE(s.DropAssetInScene("Resources/Model/cube.obj", cam, onFloor.x, onFloor.y));
+	REQUIRE(A::Objects(s).size() == before + 1);
+	const GameObject& placed = A::Objects(s).back();
+	CHECK(placed.modelPath == "Resources/Model/cube.obj");
+	CHECK(primary() == placed.id);
+	CHECK_NEAR(placed.translation.x, -2.0f, 1e-2f);
+	CHECK_NEAR(placed.translation.z, 2.0f, 1e-2f);
+	CHECK_MSG(placed.translation.y > 0.05f, std::format("y {:.3f}: it should stand on the floor, not sink into it", placed.translation.y));
+	const Vector3 onFront = ndcOf({ 0.0f, 0.2f, -0.5f });
+	REQUIRE(s.DropAssetInScene("Resources/circle.png", cam, onFront.x, onFront.y));
+	CHECK(s.FindGameObjectById(front, false)->texturePath == "Resources/circle.png");
+	CHECK(!s.DropAssetInScene("Resources/circle.png", cam, 0.0f, 0.95f)); // nothing there to paint
+	A::State(s) = EditorSceneState::Play;
+	CHECK(!s.DropAssetInScene("Resources/Model/cube.obj", cam, onFloor.x, onFloor.y)); // Edit only
+	A::State(s) = EditorSceneState::Edit;
+}
+
+
+TEST_CASE(Hierarchy, TypeFilterShowsWhatObjectsAre)
+{
+	using F = EditorSuite::HierarchyFilter;
+	const GameObject& cube = s.CreateCube("Cube", { 0.0f, 0.0f, 0.0f });
+	CHECK(EditorSuite::HierarchyFilterMatches(cube, F::Mesh));
+	CHECK(!EditorSuite::HierarchyFilterMatches(cube, F::Light));
+	CHECK(!EditorSuite::HierarchyFilterMatches(cube, F::Prefab));
+	CHECK(EditorSuite::HierarchyFilterMatches(cube, F::All));
+	const GameObject& lamp = s.CreateGameObject("Lamp", GameObjectType::PointLight);
+	CHECK(EditorSuite::HierarchyFilterMatches(lamp, F::Light));
+	CHECK(!EditorSuite::HierarchyFilterMatches(lamp, F::Mesh));
+	const GameObject& cam = s.CreateGameObject("Cam", GameObjectType::Camera);
+	CHECK(EditorSuite::HierarchyFilterMatches(cam, F::Camera));
+	GameObject& sparks = s.CreateGameObject("Sparks", GameObjectType::Empty);
+	REQUIRE(s.AddComponentByName(sparks, "GPU Particles"));
+	CHECK(EditorSuite::HierarchyFilterMatches(*s.FindGameObjectById(sparks.id, false), F::Vfx));
+	GameObject& linked = s.CreateCube("Linked", { 0.0f, 0.0f, 0.0f });
+	linked.prefabSource = "Tower";
+	CHECK(EditorSuite::HierarchyFilterMatches(linked, F::Prefab));
+}
+
+TEST_CASE(Inspector, EditingSeveralObjectsChangesEachAndUndoesInOneStep)
+{
+	const uint32_t a = s.CreateCube("A", { 0.0f, 0.0f, 0.0f }).id;
+	const uint32_t b = s.CreateCube("B", { 3.0f, 1.0f, 0.0f }).id;
+	const uint32_t c = s.CreateCube("C", { 6.0f, 2.0f, 0.0f }).id;
+	s.FindGameObjectById(c, false)->isStatic = true;
+	s.PushUndoSnapshot();
+	A::MergeAllowed(s) = false;
+	s.SelectObject(A::IndexOf(s, a), false);
+	s.SelectObject(A::IndexOf(s, b), true);
+	s.SelectObject(A::IndexOf(s, c), true);
+	const size_t steps = A::UndoCount(s);
+
+	// What the Inspector does in one frame: the primary is edited, the others follow per field / per axis
+	s.BeginMultiEdit();
+	CHECK(s.IsMixedInSelection("isStatic"));
+	CHECK(s.IsMixedInSelection("translation/0"));
+	CHECK(s.IsMixedInSelection("translation/1"));
+	CHECK(!s.IsMixedInSelection("translation/2"));
+	CHECK(!s.IsMixedInSelection("scale/0"));
+	GameObject& primary = *s.FindGameObjectById(a, false);
+	primary.isStatic = true;
+	primary.translation.z = 5.0f;
+	primary.materialColor = { 1.0f, 0.0f, 0.0f, 1.0f };
+	primary.name = "Renamed";
+	s.PushUndoSnapshot(); // the widget's own push waits for the end of the frame
+	CHECK(A::UndoCount(s) == steps);
+	s.EndMultiEdit();
+	CHECK(A::UndoCount(s) == steps + 1);
+
+	for (uint32_t id : { b, c }) {
+		const GameObject* o = s.FindGameObjectById(id, false);
+		REQUIRE(o != nullptr);
+		CHECK(o->isStatic);
+		CHECK_NEAR(o->translation.z, 5.0f, 1e-6f);
+		CHECK_NEAR(o->materialColor.y, 0.0f, 1e-6f);
+		CHECK(o->name != "Renamed"); // a name stays each object's own
+	}
+	CHECK_NEAR(s.FindGameObjectById(b, false)->translation.x, 3.0f, 1e-6f); // the axes not edited stay
+	CHECK_NEAR(s.FindGameObjectById(c, false)->translation.y, 2.0f, 1e-6f);
+
+	s.Undo();
+	CHECK(!s.FindGameObjectById(b, false)->isStatic);
+	CHECK_NEAR(s.FindGameObjectById(b, false)->translation.z, 0.0f, 1e-6f);
+	CHECK_NEAR(s.FindGameObjectById(c, false)->translation.z, 0.0f, 1e-6f);
+	CHECK_NEAR(s.FindGameObjectById(a, false)->translation.z, 0.0f, 1e-6f);
+
+	// One object selected or Play: nothing is shared
+	s.SelectObject(A::IndexOf(s, a), false);
+	s.BeginMultiEdit();
+	CHECK(!s.IsMixedInSelection("isStatic"));
+	s.EndMultiEdit();
+}
+
+TEST_CASE(ProjectPanel, HistoryBreadcrumbsAndCachedListing)
+{
+	using namespace ProjectBrowser;
+	// Back / Forward like a file explorer
+	History history;
+	std::filesystem::path current = "Resources";
+	history.Visit(current, "Resources/Model");
+	current = "Resources/Model";
+	history.Visit(current, "shaders");
+	current = "shaders";
+	CHECK(history.GoBack(current) && current == "Resources/Model");
+	CHECK(history.GoBack(current) && current == "Resources");
+	CHECK(!history.GoBack(current));
+	CHECK(history.GoForward(current) && current == "Resources/Model");
+	history.Visit(current, "Resources/Audio"); // a new visit drops the way forward
+	current = "Resources/Audio";
+	CHECK(history.forward.empty());
+	history.Visit(current, "Resources/Audio/"); // the same folder is not a step
+	CHECK(history.back.size() == 2u);
+
+	// Breadcrumbs: inside the project they start at its folder; a click target is each crumb's path
+	const std::vector<Crumb> inProject = Breadcrumbs("D:/Games/Ninja/Assets/Models", "D:/Games/Ninja");
+	REQUIRE(inProject.size() == 3u);
+	CHECK(inProject[0].label == "Ninja");
+	CHECK(inProject[1].label == "Assets");
+	CHECK(inProject[2].label == "Models");
+	CHECK(SamePath(inProject[2].path, "D:/Games/Ninja/Assets/Models"));
+	const std::vector<Crumb> relative = Breadcrumbs("Resources/Model", "D:/Games/Ninja");
+	REQUIRE(relative.size() == 2u);
+	CHECK(relative[0].label == "Resources");
+	CHECK(SamePath(relative[1].path, "Resources/Model"));
+	CHECK(Breadcrumbs(".").size() == 1u);
+
+	// Listing: read once, again only after the folder changes or a Refresh
+	const std::filesystem::path dir = A::TempRoot() / "ProjectPanel" / "Listing";
+	std::filesystem::remove_all(dir);
+	std::filesystem::create_directories(dir / "zFolder");
+	std::ofstream(dir / "b.png") << "x";
+	std::ofstream(dir / "A.obj") << "x";
+	std::ofstream(dir / "A.obj.meta") << "x";
+	const auto skip = [](const std::filesystem::path& p) { return p.extension() == ".meta"; };
+	ListingCache cache;
+	CHECK(cache.Update(dir, 0, skip));
+	REQUIRE(cache.entries.size() == 3u);
+	CHECK(cache.entries[0].directory); // folders first
+	CHECK(cache.entries[1].name == "A.obj"); // then names, case ignored
+	CHECK(cache.entries[2].name == "b.png");
+	for (int frame = 0; frame < 10; ++frame) CHECK(!cache.Update(dir, 0, skip));
+	CHECK(cache.scans == 1);
+	CHECK(cache.Update(dir, 1, skip)); // Refresh
+	std::filesystem::remove(dir / "b.png");
+	// The folder's write time has a coarse clock on some file systems: a forced read must see the change either way
+	cache.Update(dir, 2, skip);
+	CHECK(cache.entries.size() == 2u);
+	std::filesystem::remove_all(dir);
+}
+
+TEST_CASE(Console, FilterSearchCollapseAndCompilerLocations)
+{
+	using namespace ProjectBrowser;
+	struct Log { std::string text; int type; };
+	const std::vector<Log> logs = {
+		{ "Build started", 0 }, { "Missing texture", 1 }, { "Player.cpp(42): error C2065", 2 },
+		{ "Missing texture", 1 }, { "Build started", 0 }, { "Missing texture", 1 },
+	};
+	const auto text = [](const Log& l) { return std::string_view(l.text); };
+	const auto type = [](const Log& l) { return l.type; };
+	CHECK(BuildConsoleRows(logs, text, type, kConsoleAll, "", false).size() == 6u);
+	CHECK(BuildConsoleRows(logs, text, type, kConsoleError, "", false).size() == 1u);
+	CHECK(BuildConsoleRows(logs, text, type, kConsoleInfo | kConsoleWarning, "TEXTURE", false).size() == 3u); // case ignored
+	const std::vector<ConsoleRow> collapsed = BuildConsoleRows(logs, text, type, kConsoleAll, "", true);
+	REQUIRE(collapsed.size() == 3u);
+	CHECK(collapsed[0].count == 2);
+	CHECK(collapsed[0].index == 4u); // where it came first, showing the newest
+	CHECK(collapsed[1].count == 3);
+	CHECK(collapsed[2].count == 1);
+
+	SourceLocation where;
+	REQUIRE(ParseSourceLocation(R"(D:\Game\GameScripts\Scripts\Player.cpp(42,7): error C2065: 'speed': undeclared identifier)", where));
+	CHECK(where.file == R"(D:\Game\GameScripts\Scripts\Player.cpp)");
+	CHECK(where.line == 42);
+	REQUIRE(ParseSourceLocation("Assets/Shaders/Waves.hlsl:12:5: error: use of undeclared identifier", where));
+	CHECK(where.file == "Assets/Shaders/Waves.hlsl");
+	CHECK(where.line == 12);
+	REQUIRE(ParseSourceLocation("[Scripts] Enemy.h(7): warning C4100", where));
+	CHECK(where.file == "Enemy.h");
+	CHECK(!ParseSourceLocation("node12(3,5): error: unknown", where)); // graph code has no file to open
+	CHECK(!ParseSourceLocation("Opened 'Player.cpp' in Visual Studio", where));
+
+	// Logged messages remember their location
+	A::Log(s, R"(D:\Game\Scripts\Boss.cpp(10): error C1083)", 2);
+	CHECK(A::LastLog(s).sourceLine == 10);
+	CHECK(A::LastLog(s).text == R"(D:\Game\Scripts\Boss.cpp(10): error C1083)");
+}
+
+TEST_CASE(CommandPalette, FuzzySearchFindsAndRunsCommandsAndObjects)
+{
+	using namespace CommandPalette;
+	CHECK(FuzzyScore("nsc", "New Scene") > 0); // word starts
+	CHECK(FuzzyScore("xyz", "New Scene") == -1);
+	CHECK(FuzzyScore("NEW scene", "New Scene") > FuzzyScore("nsc", "New Scene"));
+	CHECK(FuzzyScore("save", "Save Scene") > FuzzyScore("save", "Revert Unsaved Changes")); // at the start beats inside a word
+	const std::vector<Item> items = {
+		{ Kind::Asset, "PlayerController.cpp", "Assets/Scripts", 0, "Assets/Scripts/PlayerController.cpp" },
+		{ Kind::Command, "Play", "", 0, "" },
+		{ Kind::Object, "Player", "", 7, "" },
+		{ Kind::Scene, "Level1.scene.json", "Assets/Scenes", 0, "Assets/Scenes/Level1.scene.json" },
+		{ Kind::Asset, "Rock.png", "Assets/Textures/Cave", 0, "Assets/Textures/Cave/Rock.png" },
+	};
+	const std::vector<size_t> play = Rank(items, "play");
+	REQUIRE(play.size() == 3u);
+	CHECK(play[0] == 1u); // the command, then the object, then the longer asset name
+	CHECK(play[1] == 2u);
+	CHECK(play[2] == 0u);
+	const std::vector<size_t> cave = Rank(items, "cave");
+	REQUIRE(cave.size() == 1u); // only its folder says "cave"
+	CHECK(cave[0] == 4u);
+	CHECK(Rank(items, "").size() == items.size());
+	CHECK(Rank(items, "", 2).size() == 2u);
+
+	// The editor: an object is selected, a command runs
+	const uint32_t target = s.CreateCube("PaletteTarget", { 0.0f, 0.0f, 0.0f }).id;
+	s.OpenCommandPalette();
+	REQUIRE(s.commandPaletteOpen_);
+	const auto find = [&](Kind kind, const std::string& label) -> const Item* {
+		for (const Item& item : s.commandPaletteItems_) {
+			if (item.kind == kind && item.label == label) return &item;
+		}
+		return nullptr;
+	};
+	const Item* object = find(Kind::Object, "PaletteTarget");
+	REQUIRE(object != nullptr);
+	CHECK(s.RunPaletteItem(*object));
+	CHECK(A::Primary(s) == A::IndexOf(s, target));
+	const Item* create = find(Kind::Command, Tr("Create Empty"));
+	REQUIRE(create != nullptr);
+	const size_t before = A::Objects(s).size();
+	CHECK(s.RunPaletteItem(*create));
+	CHECK(A::Objects(s).size() == before + 1);
+	s.commandPaletteOpen_ = false;
+}
+
 TEST_CASE(Hierarchy, MultiRotateAndScaleApplyToEverySelected)
 {
 	const uint32_t a = s.CreateCube("A", { 0.0f, 0.0f, 0.0f }).id;
@@ -15292,6 +16402,17 @@ TEST_CASE(Audio, DopplerRaisesApproachingAndLowersLeavingSounds)
 	const float fast = DopplerFactor(listener, still, source, { 0.0f, 0.0f, -300.0f });
 	CHECK(fast <= 2.0f && fast > 1.5f);
 	CHECK_NEAR(DopplerFactor(listener, still, listener, still), 1.0f, 1e-5f); // on top of the listener
+}
+
+TEST_CASE(Audio, StaticTriggerZonesDoNotMuffleSounds)
+{
+	for (auto& o : A::Objects(s)) o.isActive = false;
+	const uint32_t wall = MakeStaticBox(s, { -5.0f, 0.0f, 4.0f }, { 5.0f, 3.0f, 5.0f });
+	CHECK(A::Occluded(s, { 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f, 10.0f }));
+	s.FindGameObjectById(wall, false)->isTrigger = true; // a checkpoint / room zone (B18)
+	CHECK(!A::Occluded(s, { 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f, 10.0f }));
+	s.QueueDeleteGameObjectById(wall);
+	s.ProcessPendingDeletes();
 }
 
 TEST_CASE(Audio, WallsMuffleSoundsAndMovingSoundsShiftPitch)
@@ -17186,8 +18307,11 @@ TEST_CASE(GameUI, LayoutPlacesAnchorsPivotAndNesting)
 			std::format("got ({}, {}, {}, {}), expected ({}, {}, {}, {})", r.x, r.y, r.width, r.height, x, y, w, h));
 	};
 	const UILayout::Rect screen{ 0.0f, 0.0f, 1280.0f, 720.0f };
-	CHECK_NEAR(UILayout::CanvasScale(720.0f), 1.0f, 0.0001f);
-	CHECK_NEAR(UILayout::CanvasScale(1080.0f), 1.5f, 0.0001f);
+	CHECK_NEAR(UILayout::CanvasScale(1280.0f, 720.0f), 1.0f, 0.0001f);
+	CHECK_NEAR(UILayout::CanvasScale(1920.0f, 1080.0f), 1.5f, 0.0001f);
+	CHECK_NEAR(UILayout::CanvasScale(2520.0f, 1080.0f), 1.5f, 0.0001f); // wider: follows the height
+	CHECK_NEAR(UILayout::CanvasScale(960.0f, 720.0f), 0.75f, 0.0001f);  // 4:3 follows the width
+	CHECK_NEAR(UILayout::CanvasScale(640.0f, 720.0f), 0.5f, 0.0001f);   // one half of a split screen
 
 	// Top-left corner, pivot top-left
 	check(UILayout::Place(screen, place(0, 0, 0, 0, 0, 0, 20, 30, 100, 50), 1.0f), 20, 30, 100, 50);
@@ -17208,11 +18332,15 @@ TEST_CASE(GameUI, LayoutPlacesAnchorsPivotAndNesting)
 	check(UILayout::Place(centre, place(0, 0, 0, 0, 0, 0, 5, 5, 10, 10), 1.0f), 545, 315, 10, 10);
 
 	// 16:9 vs 21:9 at 1080 high: same scale, so a centred element keeps its size and a right-anchored one follows the edge
-	const float scale = UILayout::CanvasScale(1080.0f);
+	const float scale = UILayout::CanvasScale(1920.0f, 1080.0f);
 	check(UILayout::Place({ 0, 0, 1920, 1080 }, place(0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0, 0, 200, 100), scale), 810, 465, 300, 150);
 	check(UILayout::Place({ 0, 0, 2520, 1080 }, place(0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0, 0, 200, 100), scale), 1110, 465, 300, 150);
 	check(UILayout::Place({ 0, 0, 1920, 1080 }, place(1, 0, 1, 0, 1, 0, -20, 20, 100, 50), scale), 1740, 30, 150, 75);
 	check(UILayout::Place({ 0, 0, 2520, 1080 }, place(1, 0, 1, 0, 1, 0, -20, 20, 100, 50), scale), 2340, 30, 150, 75);
+
+	// 4:3 at 960 x 720: a full-width 1280 bar fits instead of running off both sides
+	const float narrow = UILayout::CanvasScale(960.0f, 720.0f);
+	check(UILayout::Place({ 0, 0, 960, 720 }, place(0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0, 0, 1280, 100), narrow), 0, 322.5f, 960, 75);
 }
 
 TEST_CASE(GameUI, MenuCreatesElementsUnderACanvas)
@@ -17304,6 +18432,40 @@ TEST_CASE(GameUI, PanelsAppearInTheGameViewAndFollowItsShape)
 	for (GameObject& o : A::Objects(s)) if (o.components.Has(kCanvasComponent)) o.isActive = false;
 	CHECK(LargestSignatureDifference(plain, CaptureGameViewSignature(s)) < 3.0f);
 	A::RecordGameViewRect(s, 0.0f, 0.0f);
+}
+
+TEST_CASE(UI, NewGlyphsReachTheGpuAndAFullAtlasStartsOver)
+{
+	s.NewScene();
+	UIRenderer* ui = UIRenderer::GetInstance();
+	ui->Clear();
+	A::State(s) = EditorSceneState::Play;
+	const std::vector<float> empty = CaptureGameViewSignature(s);
+	// Glyphs rasterized now: their rows are copied on this frame's command list, before the text samples them
+	ui->DrawString("\xD0\x96\xD0\x96\xD0\x96", 0.0f, 0.0f, 360.0f, { 1.0f, 1.0f, 1.0f, 1.0f }); // Cyrillic Zhe
+	ui->DrawRect(0.0f, 400.0f, 1280.0f, 320.0f, { 0.0f, 1.0f, 0.0f, 1.0f }); // the white block of page 0
+	const std::vector<float> drawn = CaptureGameViewSignature(s);
+	CHECK(LargestSignatureDifference(empty, drawn) > 40.0f);
+	CHECK(SignatureCell(drawn, 4, kSignatureRows - 1, 1) > 250.0f && SignatureCell(drawn, 4, kSignatureRows - 1, 0) < 5.0f);
+	ui->Clear();
+	A::State(s) = EditorSceneState::Edit;
+
+	// A full atlas draws boxes for the rest of the frame and starts over at the next Clear()
+	if (!ui->HasGlyph(0x65E5)) {
+		A::Log(s, "[Tests] No Japanese font on this machine: the full atlas is not checked.", 1);
+		return;
+	}
+	uint32_t cp = 0x4E00;
+	while (!ui->AtlasFull() && cp < 0x9FFF) ui->HasGlyph(cp++);
+	REQUIRE(ui->AtlasFull());
+	CHECK(ui->GetFontPageCount() == 4);
+	const uint32_t refused = cp - 1; // the font has it: only the room was missing
+	CHECK(!ui->HasGlyph(refused));
+	ui->Clear();
+	CHECK(!ui->AtlasFull());
+	CHECK(ui->GetFontPageCount() == 1);
+	CHECK(ui->HasGlyph(refused));
+	ui->Clear();
 }
 
 TEST_CASE(GameUI, ImmediateUiDrawsOnTopOfTheCanvas)
@@ -17522,14 +18684,16 @@ TEST_CASE(GameUI, EditorAspectSetsTheCanvasSize)
 	check(UIEditing::Aspect::Wide16x10, 1152.0f, 720.0f);
 	check(UIEditing::Aspect::Standard4x3, 960.0f, 720.0f);
 
-	// A right-anchored element follows the canvas edge when the aspect changes
+	// A right-anchored element follows the canvas edge when the aspect changes; narrower than 16:9 the whole
+	// reference area shrinks to fit (4:3 = 0.75, 16:10 = 0.9)
 	const uint32_t id = s.CreateUIObject(UIObjectKind::Image);
 	SetPlacement(*s.FindGameObjectById(id, false)->components.Get<UIRectComponent>(kUIRectComponent), 1, 0, 1, 0, 1, 0, -20, 20, 100, 50);
 	UILayout::Rect r;
 	REQUIRE(s.UIElementRect(id, UIEditing::CanvasRect(UIEditing::Aspect::Standard4x3), r));
-	CHECK_NEAR(r.x, 840.0f, 0.01f);
+	CHECK_NEAR(r.x, 960.0f - 15.0f - 75.0f, 0.01f);
+	CHECK_NEAR(r.width, 75.0f, 0.01f);
 	REQUIRE(s.UIElementRect(id, UIEditing::CanvasRect(UIEditing::Aspect::Wide16x10), r));
-	CHECK_NEAR(r.x, 1032.0f, 0.01f);
+	CHECK_NEAR(r.x, 1152.0f - 18.0f - 90.0f, 0.01f);
 }
 
 TEST_CASE(GameUI, EditorMovesAndResizesWithUndo)
@@ -17665,6 +18829,138 @@ namespace {
 		SetPlacement(*obj->components.Get<UIRectComponent>(kUIRectComponent), 0, 0, 0, 0, 0, 0, x, y, w, h);
 		return id;
 	}
+}
+
+TEST_CASE(GameUI, ArrowsAndPadMoveTheFocusOnceAScriptSelectedAButton)
+{
+	s.NewScene();
+	MakeTestButton(s, "Play", 540.0f, 200.0f, 200.0f, 80.0f);
+	MakeTestButton(s, "Options", 540.0f, 320.0f, 200.0f, 80.0f);
+	MakeTestButton(s, "Quit", 540.0f, 440.0f, 200.0f, 80.0f);
+	MakeTestButton(s, "Credits", 900.0f, 300.0f, 200.0f, 80.0f); // to the right, a little higher than Options
+	std::vector<std::string> clicks;
+	AddUIButtonListener(s, &clicks);
+	A::State(s) = EditorSceneState::Play;
+	const auto press = [&](int navX, int navY, bool confirm = false) {
+		GameUIPointer p;
+		p.x = p.y = -100.0f;
+		p.viewWidth = 1280.0f;
+		p.viewHeight = 720.0f;
+		p.navX = navX;
+		p.navY = navY;
+		p.confirm = confirm;
+		s.UpdateGameUIInput(p);
+	};
+	const auto confirmed = [&] {
+		press(0, 0, true);
+		return clicks.empty() ? std::string() : clicks.back();
+	};
+
+	// Nothing selected: arrows belong to the game
+	press(0, 1);
+	CHECK(confirmed().empty());
+
+	EngineAPI& api = A::Api(s);
+	REQUIRE(api.uiSelectButton(api.hostContext, "Play"));
+	press(0, -1); // nothing above: stays
+	CHECK(confirmed() == "Play");
+	press(0, 1);
+	CHECK(confirmed() == "Options");
+	press(1, 0); // Credits is off to the side but the only one that way
+	CHECK(confirmed() == "Credits");
+	press(-1, 0);
+	CHECK(confirmed() == "Options");
+	press(0, 1);
+	press(0, 1); // past the last one: stays
+	CHECK(confirmed() == "Quit");
+	A::State(s) = EditorSceneState::Edit;
+}
+
+TEST_CASE(GameUI, ScrollViewClipsScrollsAndFollowsTheFocus)
+{
+	s.NewScene();
+	UIRenderer::GetInstance()->Clear();
+	A::Select(s, 0);
+	const uint32_t viewId = s.CreateUIObject(UIObjectKind::ScrollView);
+	REQUIRE(s.FindGameObjectById(viewId, false)->components.Has(kUIScrollViewComponent));
+	SetPlacement(*s.FindGameObjectById(viewId, false)->components.Get<UIRectComponent>(kUIRectComponent), 0, 0, 0, 0, 0, 0, 0, 0, 400, 200);
+	// Five 100 px rows in a 200 px view: three rows hang below it
+	std::vector<uint32_t> items;
+	for (int i = 0; i < 5; ++i) {
+		A::Select(s, viewId);
+		const uint32_t id = s.CreateUIObject(UIObjectKind::Button);
+		GameObject* item = s.FindGameObjectById(id, false);
+		REQUIRE(item->parentId == static_cast<int>(viewId));
+		item->name = std::format("Item{}", i);
+		SetPlacement(*item->components.Get<UIRectComponent>(kUIRectComponent), 0, 0, 0, 0, 0, 0, 0, 100.0f * i, 400, 100);
+		item->components.Get<UIButtonComponent>(kUIButtonComponent)->normalColor = { 1.0f, 0.0f, 0.0f, 1.0f };
+		items.push_back(id);
+	}
+	const auto settledScroll = [&] {
+		s.HitTestGameUI(0.0f, 0.0f, 1280.0f, 720.0f); // a layout pass keeps the scroll in range
+		return s.FindGameObjectById(viewId, false)->components.Get<UIScrollViewComponent>(kUIScrollViewComponent)->scroll;
+	};
+
+	// Rows below the view are neither hit nor drawn
+	CHECK(s.HitTestGameUI(100.0f, 150.0f, 1280.0f, 720.0f) == s.FindGameObjectById(items[1], false));
+	CHECK(s.HitTestGameUI(100.0f, 250.0f, 1280.0f, 720.0f) == nullptr);
+	A::RecordGameViewRect(s, 1920.0f, 1080.0f); // scale 1.5: the view covers 600x300 pixels
+	s.FindGameObjectById(viewId, false)->isActive = false;
+	const std::vector<float> plain = CaptureGameViewSignature(s);
+	s.FindGameObjectById(viewId, false)->isActive = true;
+	const std::vector<float> shown = CaptureGameViewSignature(s);
+	CHECK(SignatureCell(shown, 1, 1, 0) > 250.0f && SignatureCell(shown, 1, 1, 1) < 5.0f);
+	CHECK_MSG(std::abs(SignatureCell(shown, 1, 4, 0) - SignatureCell(plain, 1, 4, 0)) < 3.0f, "a row below the view was drawn");
+	A::RecordGameViewRect(s, 0.0f, 0.0f);
+
+	// The wheel scrolls the view under the mouse, no further than the last row
+	std::vector<std::string> clicks;
+	AddUIButtonListener(s, &clicks);
+	A::State(s) = EditorSceneState::Play;
+	const auto input = [&](float wheel, int navY, bool confirm = false) {
+		GameUIPointer p;
+		p.x = 100.0f;
+		p.y = 50.0f;
+		p.inside = true;
+		p.viewWidth = 1280.0f;
+		p.viewHeight = 720.0f;
+		p.wheel = wheel;
+		p.navY = navY;
+		p.confirm = confirm;
+		s.UpdateGameUIInput(p);
+	};
+	input(-1.0f, 0);
+	CHECK_NEAR(settledScroll(), 60.0f, 0.01f);
+	CHECK(s.HitTestGameUI(100.0f, 150.0f, 1280.0f, 720.0f) == s.FindGameObjectById(items[2], false));
+	input(-10.0f, 0);
+	CHECK_NEAR(settledScroll(), 300.0f, 0.01f);
+	input(10.0f, 0);
+	CHECK_NEAR(settledScroll(), 0.0f, 0.01f);
+
+	// Arrow / pad focus scrolls the selected row into view
+	EngineAPI& api = A::Api(s);
+	REQUIRE(api.uiSelectButton(api.hostContext, "Item0"));
+	for (int i = 0; i < 4; ++i) input(0.0f, 1);
+	CHECK_NEAR(settledScroll(), 300.0f, 0.01f);
+	input(0.0f, 0, true);
+	CHECK(!clicks.empty() && clicks.back() == "Item4");
+	for (int i = 0; i < 3; ++i) input(0.0f, -1);
+	CHECK_NEAR(settledScroll(), 100.0f, 0.01f); // Item1 at the top
+	A::State(s) = EditorSceneState::Edit;
+}
+
+TEST_CASE(UI, ClippedQuadsAreCutOrDropped)
+{
+	UIRenderer* ui = UIRenderer::GetInstance();
+	ui->Clear();
+	ui->SetClipRect(0.0f, 0.0f, 100.0f, 100.0f);
+	ui->DrawRect(50.0f, 50.0f, 100.0f, 100.0f, { 1.0f, 1.0f, 1.0f, 1.0f });
+	ui->DrawRect(200.0f, 0.0f, 10.0f, 10.0f, { 1.0f, 1.0f, 1.0f, 1.0f });
+	CHECK(ui->GetQuadCount() == 1);
+	ui->ClearClipRect();
+	ui->DrawRect(200.0f, 0.0f, 10.0f, 10.0f, { 1.0f, 1.0f, 1.0f, 1.0f });
+	CHECK(ui->GetQuadCount() == 2);
+	ui->Clear();
 }
 
 TEST_CASE(GameUI, ButtonClickReachesScriptsOnlyInPlay)

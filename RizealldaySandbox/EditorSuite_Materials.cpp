@@ -114,20 +114,26 @@ void EditorSuite::RegisterMaterialComponent()
 			return;
 		}
 		// Edits go to the asset, so every object using it follows. The file is written once the widget is released.
-		if (const auto entry = s.materialAssets_.find(material.material); entry != s.materialAssets_.end()) {
-			if (!SameValues(entry->second.values, material)) {
-				entry->second.values = material;
-				entry->second.dirty = true;
-			}
-			if (entry->second.dirty && !ImGui::IsAnyItemActive()) {
-				entry->second.dirty = false;
-				s.WriteMaterialAssetFile(material.material, material);
-			}
-		}
+		s.SyncMaterialAsset(material, !ImGui::IsAnyItemActive());
 #else
 		(void)s; (void)obj; (void)data;
 #endif
 	};
+}
+
+void EditorSuite::SyncMaterialAsset(const PbrMaterialComponent& material, bool writeNow)
+{
+	if (sceneState_ != EditorSceneState::Edit) return;
+	const auto entry = materialAssets_.find(material.material);
+	if (entry == materialAssets_.end()) return;
+	if (!SameValues(entry->second.values, material)) {
+		entry->second.values = material;
+		entry->second.dirty = true;
+	}
+	if (entry->second.dirty && writeNow) {
+		entry->second.dirty = false;
+		WriteMaterialAssetFile(material.material, material);
+	}
 }
 
 bool EditorSuite::WriteMaterialAssetFile(const std::string& assetPath, const PbrMaterialComponent& values)

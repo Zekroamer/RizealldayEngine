@@ -531,6 +531,7 @@ void EditorSuite::DrawGraphCanvasPane()
 	};
 
 	// ---- Toolbar ----
+	BeginStudioToolbar(ICON_MD_ACCOUNT_TREE, graphDomain.title, materialEditorPath_, m.dirty || materialSaveFailed_);
 	const bool back = ImGui::Button(std::format("{} {}###GraphBack", ICON_MD_ARROW_BACK, Tr("Back")).c_str());
 	ImGui::SetItemTooltip("%s", Tr("Closes this graph and shows the list of graphs and templates"));
 	if (back) FlushMaterialGraph();
@@ -538,8 +539,6 @@ void EditorSuite::DrawGraphCanvasPane()
 		materialEditorPath_.clear();
 		return;
 	}
-	ImGui::SameLine();
-	ImGui::TextUnformatted(materialEditorPath_.c_str());
 	ImGui::SameLine();
 	if (materialSaveFailed_) {
 		ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s", Tr("Not saved"));
@@ -552,17 +551,9 @@ void EditorSuite::DrawGraphCanvasPane()
 	}
 	if (!problems.empty()) ImGui::SetItemTooltip("%s", problems.front().message.c_str());
 	ImGui::SameLine(0.0f, 20.0f);
-	ImGui::BeginDisabled(!m.CanUndo());
-	if (ImGui::Button(TrId("Undo"))) m.Undo();
-	ImGui::EndDisabled();
-	ImGui::SameLine();
-	ImGui::BeginDisabled(!m.CanRedo());
-	if (ImGui::Button(TrId("Redo"))) m.Redo();
-	ImGui::EndDisabled();
-	ImGui::SameLine();
-	if (ImGui::Button(TrId("Fit"))) materialGraphFit_ = true;
-	ImGui::SetItemTooltip("%s", Tr("Show every node (F)"));
-	ImGui::SameLine();
+	if (StudioToolButton(ICON_MD_UNDO, "GraphUndo", Tr("Undo (Ctrl+Z)"), m.CanUndo())) m.Undo();
+	if (StudioToolButton(ICON_MD_REDO, "GraphRedo", Tr("Redo (Ctrl+Y)"), m.CanRedo())) m.Redo();
+	if (StudioToolButton(ICON_MD_FIT_SCREEN, "GraphFit", Tr("Show every node (F)"))) materialGraphFit_ = true;
 	ImGui::SetNextItemWidth(170.0f);
 	if (ImGui::BeginCombo(TrId("##MaterialTemplate"), Tr("Start from template..."))) {
 		for (const char* t : graphDomain.templates) {
@@ -592,6 +583,8 @@ void EditorSuite::DrawGraphCanvasPane()
 		ImGui::EndDisabled();
 		ImGui::SetItemTooltip("%s", particleGraph ? Tr("Gives this particle graph to the selected object's GPU Particles") : Tr("Gives this material to the selected object's GPU Particles or Trail"));
 	}
+
+	EndStudioToolbar();
 
 	const ImVec2 avail = ImGui::GetContentRegionAvail();
 	const float paletteW = 200.0f;

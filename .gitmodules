@@ -8,3 +8,6 @@
 [submodule "externals/JoltPhysics"]
 	path = externals/JoltPhysics
 	url = https://github.com/jrouwe/JoltPhysics.git
+[submodule "externals/recastnavigation"]
+	path = externals/recastnavigation
+	url = https://github.com/recastnavigation/recastnavigation.git

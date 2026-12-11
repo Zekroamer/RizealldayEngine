@@ -76,10 +76,18 @@ public:
 	bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override { return a == kLayerMoving || b == kLayerMoving; }
 };
 
+constexpr uint32_t kRagdollBit = 1u << 30; // group id of ragdoll parts; their sub group id is the ragdoll's handle
+constexpr uint64_t kRagdollPartUserData = 1ull << 32; // user data = owner id | this: queries see the owner, contacts skip it
+
 // Group id = the body's layer bit, sub group id = its collision mask. Both bodies must accept each other.
 class LayerMaskFilter final : public JPH::GroupFilter {
 public:
 	bool CanCollide(const JPH::CollisionGroup& a, const JPH::CollisionGroup& b) const override {
+		const bool ragdollA = a.GetGroupID() == kRagdollBit;
+		const bool ragdollB = b.GetGroupID() == kRagdollBit;
+		if (ragdollA && ragdollB) return a.GetSubGroupID() != b.GetSubGroupID(); // parts of one ragdoll ignore each other
+		if (ragdollA) return (b.GetSubGroupID() & kRagdollBit) != 0 && (b.GetGroupID() & ~kRagdollBit) != 0;
+		if (ragdollB) return (a.GetSubGroupID() & kRagdollBit) != 0 && (a.GetGroupID() & ~kRagdollBit) != 0;
 		return (a.GetGroupID() & b.GetSubGroupID()) != 0 && (b.GetGroupID() & a.GetSubGroupID()) != 0;
 	}
 };
@@ -122,8 +130,8 @@ private:
 	void Store(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& m) {
 		const JPH::SubShapeIDPair key(a.GetID(), m.mSubShapeID1, b.GetID(), m.mSubShapeID2);
 		LiveContact contact;
-		contact.a = static_cast<uint32_t>(a.GetUserData());
-		contact.b = static_cast<uint32_t>(b.GetUserData());
+		contact.a = (a.GetUserData() & kRagdollPartUserData) ? 0u : static_cast<uint32_t>(a.GetUserData()); // ragdoll parts have no object
+		contact.b = (b.GetUserData() & kRagdollPartUserData) ? 0u : static_cast<uint32_t>(b.GetUserData());
 		contact.sensor = a.IsSensor() || b.IsSensor();
 		contact.normal = FromJolt(m.mWorldSpaceNormal);
 		contact.lastSeenStep = step_;
@@ -136,7 +144,18 @@ private:
 	std::unordered_map<JPH::SubShapeIDPair, LiveContact, PairHash> live_;
 };
 
-JPH::RefConst<JPH::Shape> BuildSingleShape(const ShapeDesc& d)
+// One Jolt mesh shape (with its BVH) per TriangleMesh, shared by every body that uses that mesh.
+// The weak pointer tells a freed mesh from a new one that got the same address.
+struct MeshShapeCache {
+	struct Entry {
+		std::weak_ptr<const TriangleMesh> mesh;
+		JPH::RefConst<JPH::Shape> shape;
+	};
+	std::unordered_map<const TriangleMesh*, Entry> entries;
+	size_t built = 0;
+};
+
+JPH::RefConst<JPH::Shape> BuildSingleShape(const ShapeDesc& d, MeshShapeCache* meshCache)
 {
 	JPH::RefConst<JPH::Shape> shape;
 	switch (d.type) {
@@ -156,6 +175,13 @@ JPH::RefConst<JPH::Shape> BuildSingleShape(const ShapeDesc& d)
 		break;
 	case ShapeType::Mesh: {
 		if (!d.mesh || d.mesh->indices.size() < 3) return nullptr;
+		if (meshCache) {
+			const auto found = meshCache->entries.find(d.mesh.get());
+			if (found != meshCache->entries.end() && !found->second.mesh.expired()) {
+				shape = found->second.shape;
+				break;
+			}
+		}
 		JPH::VertexList vertices;
 		vertices.reserve(d.mesh->vertices.size());
 		for (const Vector3& v : d.mesh->vertices) vertices.push_back(JPH::Float3(v.x, v.y, v.z));
@@ -167,6 +193,11 @@ JPH::RefConst<JPH::Shape> BuildSingleShape(const ShapeDesc& d)
 		auto result = JPH::MeshShapeSettings(std::move(vertices), std::move(triangles)).Create();
 		if (result.HasError()) return nullptr;
 		shape = result.Get();
+		if (meshCache) {
+			std::erase_if(meshCache->entries, [](const auto& entry) { return entry.second.mesh.expired(); });
+			meshCache->entries[d.mesh.get()] = { d.mesh, shape };
+			++meshCache->built;
+		}
 		break;
 	}
 	}
@@ -176,13 +207,13 @@ JPH::RefConst<JPH::Shape> BuildSingleShape(const ShapeDesc& d)
 	return shape;
 }
 
-JPH::RefConst<JPH::Shape> BuildShape(const std::vector<ShapeDesc>& shapes)
+JPH::RefConst<JPH::Shape> BuildShape(const std::vector<ShapeDesc>& shapes, MeshShapeCache* meshCache = nullptr)
 {
 	if (shapes.empty()) return new JPH::SphereShape(0.05f); // body without collider; its group mask is 0
-	if (shapes.size() == 1) return BuildSingleShape(shapes[0]);
+	if (shapes.size() == 1) return BuildSingleShape(shapes[0], meshCache);
 	JPH::StaticCompoundShapeSettings compound;
 	for (const ShapeDesc& d : shapes) {
-		JPH::RefConst<JPH::Shape> part = BuildSingleShape(d);
+		JPH::RefConst<JPH::Shape> part = BuildSingleShape(d, meshCache);
 		if (part) compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), part);
 	}
 	auto result = compound.Create();
@@ -237,6 +268,7 @@ struct PhysicsWorld::Impl {
 	ObjectVsBroadPhase objectVsBroadPhase;
 	ObjectVsObject objectVsObject;
 	ContactStore contactStore;
+	MeshShapeCache meshShapes;
 	std::unique_ptr<JPH::TempAllocatorImpl> tempAllocator;
 	std::unique_ptr<JPH::JobSystemThreadPool> jobs;
 	std::unique_ptr<JPH::PhysicsSystem> system;
@@ -291,7 +323,7 @@ struct PhysicsWorld::Impl {
 	}
 
 	bool Create(const BodyDesc& d, Record& record) {
-		JPH::RefConst<JPH::Shape> shape = BuildShape(d.shapes);
+		JPH::RefConst<JPH::Shape> shape = BuildShape(d.shapes, &meshShapes);
 		if (!shape) return false;
 		const MotionType motion = EffectiveMotion(d);
 		const JPH::EMotionType joltMotion = motion == MotionType::Dynamic ? JPH::EMotionType::Dynamic
@@ -327,6 +359,14 @@ struct PhysicsWorld::Impl {
 		joints.erase(it);
 	}
 
+	// Sleeping bodies never notice a static or teleported body that leaves from under them: wake whatever sleeps around it
+	void WakeAround(JPH::BodyID body) {
+		JPH::AABox box = Bodies().GetTransformedShape(body).GetWorldSpaceBounds();
+		if (!box.IsValid()) return;
+		box.ExpandBy(JPH::Vec3::sReplicate(0.1f));
+		Bodies().ActivateBodiesInAABox(box, JPH::BroadPhaseLayerFilter(), JPH::ObjectLayerFilter());
+	}
+
 	void Destroy(uint32_t id, const Record& record) {
 		// A constraint must never outlive its bodies; the next SubmitJoint rebuilds it if the body came back
 		for (auto it = joints.begin(); it != joints.end();) {
@@ -335,8 +375,15 @@ struct PhysicsWorld::Impl {
 			it = next;
 		}
 		contactStore.RemoveBody(record.body);
+		WakeAround(record.body);
 		Bodies().RemoveBody(record.body);
 		Bodies().DestroyBody(record.body);
+	}
+
+	void Teleport(JPH::BodyID body, const BodyDesc& d) {
+		WakeAround(body); // what rested on it at the old place
+		Bodies().SetPositionAndRotation(body, ToJolt(d.position), ToJolt(d.rotation), JPH::EActivation::Activate);
+		WakeAround(body); // what it now touches
 	}
 
 	void ApplyMove(const BodyDesc& d, Record& record, bool forQuery) {
@@ -353,13 +400,13 @@ struct PhysicsWorld::Impl {
 				Bodies().MoveKinematic(record.body, ToJolt(d.position), ToJolt(d.rotation), lastDeltaTime);
 				record.sweeping = true;
 			} else {
-				if (poseChanged) Bodies().SetPositionAndRotation(record.body, ToJolt(d.position), ToJolt(d.rotation), JPH::EActivation::Activate);
+				if (poseChanged) Teleport(record.body, d);
 				if (record.sweeping) Bodies().SetLinearAndAngularVelocity(record.body, JPH::Vec3::sZero(), JPH::Vec3::sZero());
 				record.sweeping = false;
 			}
 			return;
 		}
-		if (poseChanged) Bodies().SetPositionAndRotation(record.body, ToJolt(d.position), ToJolt(d.rotation), JPH::EActivation::Activate);
+		if (poseChanged) Teleport(record.body, d);
 		if (motion == MotionType::Dynamic && !SameVector(d.velocity, record.desc.velocity)) {
 			Bodies().SetLinearVelocity(record.body, ToJolt(d.velocity)); // also wakes the body
 		}
@@ -387,6 +434,11 @@ void PhysicsWorld::Clear()
 size_t PhysicsWorld::BodyCount() const
 {
 	return impl_->records.size();
+}
+
+size_t PhysicsWorld::MeshShapesBuilt() const
+{
+	return impl_->meshShapes.built;
 }
 
 void PhysicsWorld::Submit(const BodyDesc& desc)
@@ -479,8 +531,10 @@ void PhysicsWorld::SubmitImpl(const BodyDesc& desc, bool forQuery)
 	if (!forQuery) record.seen = true;
 	impl_->ApplyMove(desc, record, forQuery);
 	if (desc.shapes != record.desc.shapes) {
-		if (JPH::RefConst<JPH::Shape> shape = BuildShape(desc.shapes)) {
+		if (JPH::RefConst<JPH::Shape> shape = BuildShape(desc.shapes, &impl_->meshShapes)) {
+			impl_->WakeAround(record.body);
 			impl_->Bodies().SetShape(record.body, shape, true, JPH::EActivation::Activate);
+			impl_->WakeAround(record.body);
 		}
 	}
 	record.desc = desc;
@@ -550,10 +604,10 @@ void PhysicsWorld::Step(float deltaTime)
 	}
 }
 
-uint32_t PhysicsWorld::CreateRagdoll(const std::vector<RagdollPart>& parts)
+uint32_t PhysicsWorld::CreateRagdoll(const std::vector<RagdollPart>& parts, uint32_t ownerId)
 {
-	constexpr uint32_t kRagdollBit = 1u << 30; // parts of a ragdoll ignore each other through the layer filter
 	Impl::RagdollRecord record;
+	const uint32_t handle = impl_->nextRagdoll++;
 	std::vector<JPH::Vec3> axes;
 	float totalLength = 0.0f;
 	for (const RagdollPart& part : parts) totalLength += (ToJolt(part.end) - ToJolt(part.start)).Length();
@@ -566,7 +620,8 @@ uint32_t PhysicsWorld::CreateRagdoll(const std::vector<RagdollPart>& parts)
 		const float halfHeight = (std::max)(length * 0.5f - radius, 0.005f);
 		JPH::RefConst<JPH::Shape> shape = new JPH::CapsuleShape(halfHeight, radius);
 		JPH::BodyCreationSettings settings(shape, (start + end) * 0.5f, JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), axis), JPH::EMotionType::Dynamic, kLayerMoving);
-		settings.mCollisionGroup = JPH::CollisionGroup(impl_->layerFilter, kRagdollBit, ~kRagdollBit);
+		settings.mCollisionGroup = JPH::CollisionGroup(impl_->layerFilter, kRagdollBit, handle);
+		settings.mUserData = kRagdollPartUserData | ownerId;
 		settings.mFriction = 0.6f;
 		settings.mLinearDamping = 0.1f;
 		settings.mAngularDamping = 0.4f;
@@ -598,7 +653,6 @@ uint32_t PhysicsWorld::CreateRagdoll(const std::vector<RagdollPart>& parts)
 		impl_->system->AddConstraint(constraint);
 		record.constraints.push_back(constraint);
 	}
-	const uint32_t handle = impl_->nextRagdoll++;
 	impl_->ragdolls.emplace(handle, std::move(record));
 	return handle;
 }

@@ -3,6 +3,7 @@
 #include <xaudio2.h>
 #include <wrl.h>
 #include <array>
+#include <memory>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -34,6 +35,7 @@ public:
 		std::vector<BYTE> buffer;
 		unsigned int bufferSize = 0;
 		std::string filePath;
+		bool streamed = false; // a long file: `buffer` stays empty and each voice decodes it while it plays (Update)
 	};
 
 	void Initialize();
@@ -42,6 +44,13 @@ public:
 
 	/// Load audio file (.wav, .mp3, .m4a, .wma) via Media Foundation (cached: loads from disk only once per file)
 	uint32_t LoadAudio(const std::string& filename);
+
+	/// Files longer than this are streamed: decoded a little at a time while they play instead of all at once
+	/// (a 3-minute song would be ~30 MB of PCM). Affects files loaded afterwards.
+	void SetStreamThreshold(float seconds) { streamThresholdSeconds_ = seconds; }
+	bool IsStreamed(uint32_t soundHandle) const;
+	/// PCM bytes handed to streamed voices so far (tests)
+	uint64_t StreamedBytes() const { return streamedBytes_; }
 
 	/// Play cached audio by handle (no file I/O; uses in-memory decoded PCM buffer)
 	/// @return Active voice handle (can be passed to StopAudio / SetVolume / IsPlaying)
@@ -79,8 +88,8 @@ public:
 	/// Stop a specific playing voice
 	void StopAudio(uint32_t voiceHandle);
 
-	/// Stop all playing voices
-	void StopAllAudio();
+	/// Stop all playing voices except the ones listed (voices that must outlive a scene switch)
+	void StopAllAudio(const std::vector<uint32_t>& keepVoices = {});
 
 	/// Adjust volume of a playing voice (0.0f ~ 1.0f+)
 	void SetVolume(uint32_t voiceHandle, float volume);
@@ -103,7 +112,9 @@ private:
 	Audio(const Audio&) = delete;
 	Audio& operator=(const Audio&) = delete;
 
+	struct StreamState; // Audio.cpp: the voice's own decoder and its buffers
 	struct ActiveVoice {
+		std::shared_ptr<StreamState> stream; // set for streamed sounds
 		uint32_t voiceHandle = 0;
 		uint32_t soundHandle = 0;
 		IXAudio2SourceVoice* sourceVoice = nullptr;
@@ -126,6 +137,8 @@ private:
 	};
 
 	void ApplySpatial(ActiveVoice& voice);
+	/// Tops the voice's queue up with decoded buffers; marks the stream ended after its last one
+	void FillStream(ActiveVoice& voice);
 	void DestroyBuses();
 	IXAudio2SubmixVoice* BusVoice(AudioBus bus) const { return busVoices_[static_cast<size_t>(bus)]; }
 
@@ -144,6 +157,8 @@ private:
 	int maxVoices_ = 64;
 	int maxVoicesPerSound_ = 12;
 	bool mfInitialized_ = false;
+	float streamThresholdSeconds_ = 10.0f;
+	uint64_t streamedBytes_ = 0;
 
 	uint32_t nextSoundHandle_ = 1;
 	uint32_t nextVoiceHandle_ = 1;

@@ -318,7 +318,7 @@ void EditorSuite::UpdateGpuParticles(ID3D12GraphicsCommandList* cmdList)
 	for (const size_t k : ParticleSpawnOrder(spawnParent)) {
 		GameObject& obj = gameObjects_[emitters[k]];
 		auto* p = obj.isActive ? obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent) : nullptr;
-		if (!p) continue;
+		if (!p || EffectPreviewSilenced(obj.id)) continue; // not simulated this frame = not drawn (GpuParticles::EndFrame)
 		// Going back in time (a new Play) or a long gap (loading) must not produce a jump
 		float deltaTime = (p->lastTime < 0.0) ? 0.0f : std::clamp(static_cast<float>(now - p->lastTime), 0.0f, 0.1f);
 		p->lastTime = now;
@@ -717,7 +717,7 @@ void EditorSuite::DrawEffects(ID3D12GraphicsCommandList* cmdList, const Camera& 
 			if (obj.components.Has(kGpuParticlesComponent)) effectEmitters.push_back(obj.id);
 		}
 		const TrailComponent* trail = obj.components.Get<TrailComponent>(kTrailComponent);
-		if (!trail || trail->ribbon.PointCount() < 2) continue;
+		if (!trail || trail->ribbon.PointCount() < 2 || EffectPreviewSilenced(obj.id)) continue;
 		const uint32_t texture = trail->texture[0] != '\0' ? TextureManager::GetInstance()->LoadTexture(ResolveAssetPath(trail->texture)) : 0u;
 		uint64_t material = 0;
 		std::vector<uint32_t> materialTextures;

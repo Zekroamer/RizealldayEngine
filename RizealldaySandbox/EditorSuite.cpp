@@ -229,8 +229,6 @@ GameObject& GameObject::operator=(const GameObject& other) {
 		velocity = other.velocity;
 		isGrounded = other.isGrounded;
 		editObject3d.reset();
-		gameObject3d.reset();
-		shadowTransform.reset();
 		runtimeSoundHandle = 0;
 		runtimeVoiceHandle = 0;
 	}
@@ -358,16 +356,19 @@ void EditorSuite::Initialize(
 	editorCamera_.rotation = { 0.25f, 0.0f, 0.0f };
 
 	// Setup Offscreen RenderTargets for Scene, Game, and 3D Model Preview views
+	postProcess_.Initialize(dxCommon_, &dxc_, DirectXCommon::kPostRtvBaseIndex);
+#ifdef USE_IMGUI
 	const float editClearColor[4] = { 0.157f, 0.157f, 0.157f, 1.0f }; // Unity 6 background
 	const float gameClearColor[4] = { 0.08f, 0.18f, 0.35f, 1.0f };
 	const float previewClearColor[4] = { 0.14f, 0.15f, 0.18f, 1.0f };
+	// Editor panels only: the Release game draws its view straight into the back buffer
 	editViewRT_.Initialize(dxCommon_, 1920, 1080, 2, 1, 128, editClearColor);
 	gameViewRT_.Initialize(dxCommon_, 1920, 1080, 3, 2, 129, gameClearColor);
 	modelPreviewRT_.Initialize(dxCommon_, 512, 512, 4, 4, 132, previewClearColor);
-	postProcess_.Initialize(dxCommon_, &dxc_, DirectXCommon::kPostRtvBaseIndex);
-#ifdef USE_IMGUI
 	scenePostProcess_.Initialize(dxCommon_, &dxc_, DirectXCommon::kScenePostRtvBaseIndex);
 	scenePostPreview_ = Localization::EditorSettingBool("scenePostPreview", false);
+	assetGridView_ = Localization::EditorSettingBool("assetGridView", true);
+	assetTileSize_ = std::clamp(std::strtof(Localization::EditorSettingString("assetTileSize", "72").c_str(), nullptr), 48.0f, 112.0f);
 #endif
 #ifdef USE_IMGUI
 	editSceneRT_.Initialize(dxCommon_, 1920, 1080, DirectXCommon::kSceneRtvBaseIndex, DirectXCommon::kSceneDsvBaseIndex, dxCommon_->AllocateSrvIndex(), editClearColor, true, dxCommon_->AllocateSrvIndex());
@@ -673,6 +674,7 @@ void EditorSuite::Update(float deltaTime, Input* input)
 	if (currentProjectRoot_ != sessionAssetsRoot_) NoteSessionStartAssets(); // a project was opened: what it has now is not "made this session"
 #endif
 	ProcessPendingImports(); // files dropped from Explorer
+	SyncTimelinePreview();
 #ifdef USE_IMGUI
 	UpdateAutoSave(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
 #endif
@@ -716,6 +718,11 @@ void EditorSuite::Update(float deltaTime, Input* input)
 		}
 		if (isStandalonePreview_ && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
 			ToggleStandalonePreview();
+		}
+
+		// Ctrl+K: the command palette (works while typing too; Esc closes it)
+		if (!IsStandaloneMode() && io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_K, false) && !commandPaletteOpen_) {
+			OpenCommandPalette();
 		}
 
 		// Ctrl+P: toggle the Profiler window
@@ -831,18 +838,17 @@ void EditorSuite::Update(float deltaTime, Input* input)
 			GetWorldTRS(obj, worldPos, worldRot, worldScale);
 
 			if (obj.lightType == GameObject::LightType::Directional) {
-				// One directional light (the first one in the hierarchy) drives the sun and the shadow map
-				if (hasDirectional) continue;
-				hasDirectional = true;
-
 				// Direction follows the Transform rotation; the position of a directional light has no effect
 				const Vector3 dir = worldForward(obj);
 				const_cast<GameObject&>(obj).lightDirection = dir;
+				// The first ENABLED directional light drives the sun and the shadow map: the shadow pass picks the same one
+				if (hasDirectional || !obj.lightEnabled) continue;
+				hasDirectional = true;
 				lights_->GetDirectionalLight().direction = dir;
 				lights_->GetDirectionalLight().color = { obj.lightColor.x, obj.lightColor.y, obj.lightColor.z, 1.0f };
 				lights_->GetDirectionalLight().intensity = obj.lightIntensity;
-				lights_->GetDirectionalLight().active = obj.lightEnabled ? 1 : 0;
-				lights_->SetShadowActive((obj.lightEnabled && obj.lightCastShadow) ? 1 : 0);
+				lights_->GetDirectionalLight().active = 1;
+				lights_->SetShadowActive(obj.lightCastShadow ? 1 : 0);
 				lights_->SetShadowBias(obj.lightShadowBias);
 				lights_->SetShadowStrength(obj.lightShadowStrength);
 				lights_->SetShadowNormalBias(obj.lightShadowNormalBias);
@@ -966,6 +972,11 @@ void EditorSuite::LogMessage(const std::string& msg, int logType)
 	ss << std::put_time(&ltm, "%H:%M:%S");
 	entry.timestamp = ss.str();
 	entry.message = std::format("[{}] {}", entry.timestamp, msg);
+	entry.text = msg;
+	if (ProjectBrowser::SourceLocation where; (logType != 0 || msg.find("error") != std::string::npos) && ProjectBrowser::ParseSourceLocation(msg, where)) {
+		entry.sourceFile = std::move(where.file);
+		entry.sourceLine = where.line;
+	}
 
 	consoleLogs_.push_back(entry);
 	if (consoleLogs_.size() > 500) {
@@ -999,10 +1010,8 @@ void EditorSuite::RefreshAssetBrowser()
 	AssetDb().Refresh();
 	resolvedAssetCache_.clear();
 	ClearPrefabCache();
+	++assetListingGeneration_;
+	folderTreeCache_.clear();
 }
 
-void EditorSuite::DrawDirectoryTreeNode(const std::filesystem::path& dirPath)
-{
-	if (!std::filesystem::exists(dirPath)) return;
-}
 

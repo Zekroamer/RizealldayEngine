@@ -29,11 +29,17 @@ public:
 	/// that bone and everything below it; empty = the whole body. Layers apply in index order. One-shots stop when finished.
 	void PlayLayer(int layer, const Model& target, const Model* source, int clip, const std::string& maskBone, bool loop, float speed, float fadeSeconds);
 	void StopLayer(int layer, float fadeSeconds);
+	/// New mix for the current blend tree (one weight per clip). The cycle length follows the mix, so the time is
+	/// rescaled to keep the phase: the pose does not jump when the parameter moves.
+	void SetBlendWeights(const std::vector<float>& weights, const Model* target);
 	bool IsLayerPlaying(int layer) const;
 	static constexpr int kMaxLayers = 4;
 
 	/// Holds until changed; weight 0 removes it. Target and pole are in model space.
 	void SetIK(const std::string& endBone, const Vector3& target, const Vector3& pole, float weight);
+	bool HasIK() const { return !ik_.empty(); }
+	/// Drops what scripts put on top of the state machine: IK, overlay layers, the ragdoll pose (Play starts or stops)
+	void ClearScriptRequests();
 
 	/// The root bone stays in place horizontally; ConsumeRootDelta returns the movement the clip would have made
 	void SetRootMotion(bool enabled) { rootMotion_ = enabled; }

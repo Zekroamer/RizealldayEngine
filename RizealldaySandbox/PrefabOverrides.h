@@ -9,5 +9,6 @@
 
 /// Adds to keys what differs between before and after, unless the whole value is listed already. The root's placement never counts.
 void CollectPrefabOverrideKeys(const SceneJson::Json& before, const SceneJson::Json& after, bool isRoot, std::vector<std::string>& keys);
-/// Copies one override from source into node. False = it no longer applies (node has no such part).
+/// Copies one override from source into node; a key the source does not write is removed from node.
+/// False = it no longer applies (node has no such component or axis).
 bool MergePrefabOverride(SceneJson::Json& node, const SceneJson::Json& source, const std::string& key);

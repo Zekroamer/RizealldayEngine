@@ -100,6 +100,8 @@ struct AnimatorController {
 
 	AnimState& AddState(const std::string& name, Vector2 position);
 	void RemoveState(uint32_t id); // also removes its transitions
+	/// Renames a parameter and every use of it (conditions, blend parameters). False when `to` is empty or taken.
+	bool RenameParameter(const std::string& from, const std::string& to);
 	/// A transition is usable when it can ever fire (at least one condition or an exit time)
 	static bool IsUsable(const AnimTransition& t) { return !t.conditions.empty() || t.hasExitTime; }
 

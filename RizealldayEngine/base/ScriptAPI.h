@@ -1397,13 +1397,15 @@ public:
 	}
 
 	// ---- Navigation ----
-	/// A* path around Static colliders (walls, crates: anything 0.3 above the floor). Writes up to `maxPoints`
-	/// corners (first = from, last = to) and returns how many the full path has; 0 = no way there.
-	/// The grid is built on first use in Play; call RebuildNavigation after moving or adding static objects.
+	/// Shortest path over the navigation mesh built from Static colliders (box, sphere, capsule, Mesh Collider,
+	/// terrain): walls block, floors, ramps and bridges carry, gaps and holes are not crossed. Writes up to `maxPoints`
+	/// corners on the floor surface (first = from, last = to) and returns how many the full path has; 0 = no way there.
+	/// The mesh is built on first use in Play; call RebuildNavigation after moving or adding static objects.
 	int FindPath(const Vector3& from, const Vector3& to, Vector3* outPoints, int maxPoints) const {
 		return (engineApi_ && engineApi_->findPath) ? engineApi_->findPath(engineApi_->hostContext, from, to, outPoints, maxPoints) : 0;
 	}
-	/// cellSize: grid resolution in world units; agentRadius: how far paths keep away from walls
+	/// cellSize: largest voxel size in world units (the build uses at most half the radius); agentRadius: how far
+	/// paths keep away from walls. Agents are 1.8 tall, climb steps up to 0.3 and walk slopes up to 45 degrees.
 	void RebuildNavigation(float cellSize = 0.5f, float agentRadius = 0.4f) const {
 		if (engineApi_ && engineApi_->rebuildNavigation) engineApi_->rebuildNavigation(engineApi_->hostContext, cellSize, agentRadius);
 	}

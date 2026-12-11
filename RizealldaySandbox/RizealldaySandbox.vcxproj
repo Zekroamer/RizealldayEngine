@@ -202,6 +202,9 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClCompile Include="EditorSuite_UIEditor.cpp" />
     <ClCompile Include="EditorSuite_Effects.cpp" />
     <ClCompile Include="EditorSuite_SceneTabs.cpp" />
+    <ClCompile Include="EditorSuite_ScenePicking.cpp" />
+    <ClCompile Include="EditorSuite_CommandPalette.cpp" />
+    <ClCompile Include="EditorCommandPalette.cpp" />
     <ClCompile Include="EditorSuite_EffectTemplates.cpp" />
     <ClCompile Include="EditorSuite_EffectTree.cpp" />
     <ClCompile Include="EditorSuite_EffectTimeline.cpp" />
@@ -250,7 +253,6 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClCompile Include="EngineUpdate.cpp" />
     <ClCompile Include="EditorSuite_ProjectScripts.cpp" />
     <ClCompile Include="EditorSuite_Update.cpp" />
-    <ClCompile Include="NavGrid.cpp" />
     <ClCompile Include="EditorSuite_Shaders.cpp" />
     <ClCompile Include="EditorSuite_AnimatorWindow.cpp" />
     <ClCompile Include="Localization.cpp" />
@@ -276,6 +278,9 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     </ProjectReference>
     <ProjectReference Include="..\RizealldayEngine\physics\JoltPhysics.vcxproj">
       <Project>{d4e5f6a7-b8c9-4012-a345-6789abcdef01}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\RizealldayEngine\navigation\RecastNavigation.vcxproj">
+      <Project>{e5f6a7b8-c9d0-4123-b456-789abcdef012}</Project>
     </ProjectReference>
     <ProjectReference Include="..\externals\DirectXTex\DirectXTex\DirectXTex_Desktop_2022_Win10.vcxproj">
       <Project>{371b9fa9-4c90-4ac6-a123-aced756d6c77}</Project>
@@ -306,6 +311,9 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClInclude Include="EditorTheme.h" />
     <ClInclude Include="EditorLayout.h" />
     <ClInclude Include="SceneTabs.h" />
+    <ClInclude Include="ScenePicking.h" />
+    <ClInclude Include="ProjectBrowser.h" />
+    <ClInclude Include="EditorCommandPalette.h" />
     <ClInclude Include="EffectLayerList.h" />
     <ClInclude Include="EffectParamTabs.h" />
     <ClInclude Include="Timeline.h" />
@@ -320,7 +328,6 @@ if exist "$(ProjectDir)Resources" xcopy "$(ProjectDir)Resources" "$(OutDir)Resou
     <ClInclude Include="AnimatorController.h" />
     <ClInclude Include="InputActions.h" />
     <ClInclude Include="EngineUpdate.h" />
-    <ClInclude Include="NavGrid.h" />
     <ClInclude Include="Localization.h" />
     <ClInclude Include="ComponentRegistry.h" />
     <ClInclude Include="EditorSuite.h" />

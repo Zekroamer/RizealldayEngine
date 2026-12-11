@@ -141,9 +141,6 @@
     <ClCompile Include="SceneMerge.cpp">
       <Filter>editor</Filter>
     </ClCompile>
-    <ClCompile Include="NavGrid.cpp">
-      <Filter>editor</Filter>
-    </ClCompile>
     <ClCompile Include="EditorSuite_GameUI.cpp">
       <Filter>editor</Filter>
     </ClCompile>
@@ -216,9 +213,6 @@
       <Filter>editor</Filter>
     </ClInclude>
     <ClInclude Include="SiblingOrder.h">
-      <Filter>editor</Filter>
-    </ClInclude>
-    <ClInclude Include="NavGrid.h">
       <Filter>editor</Filter>
     </ClInclude>
     <ClInclude Include="UILayout.h">

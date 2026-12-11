@@ -57,22 +57,25 @@ float Dot3(const Vector3& a, const Vector3& b)
 
 // Objects about to be deleted or despawned at the end of this frame are invisible to queries,
 // so two bullets fired in the same frame cannot both "hit" an enemy that the first one destroyed.
-std::unordered_set<uint32_t> CollectQueryExclusions(const std::vector<GameObject>& objects,
+// A sorted list: usually empty (no allocation), and every query builds one.
+std::vector<uint32_t> CollectQueryExclusions(const std::vector<GameObject>& objects,
 	const std::vector<int>& pendingDeleteIndices, const std::vector<uint32_t>& pendingDespawnIds)
 {
-	std::unordered_set<uint32_t> excluded(pendingDespawnIds.begin(), pendingDespawnIds.end());
+	std::vector<uint32_t> excluded(pendingDespawnIds.begin(), pendingDespawnIds.end());
 	for (int index : pendingDeleteIndices) {
 		if (index >= 0 && static_cast<size_t>(index) < objects.size()) {
-			excluded.insert(objects[static_cast<size_t>(index)].id);
+			excluded.push_back(objects[static_cast<size_t>(index)].id);
 		}
 	}
+	std::ranges::sort(excluded);
 	return excluded;
 }
 
-bool HasCollider(const GameObject& obj)
+bool IsExcluded(const std::vector<uint32_t>& excluded, uint32_t id)
 {
-	return (obj.hasBoxCollider && obj.boxColliderEnabled) || (obj.hasSphereCollider && obj.sphereColliderEnabled);
+	return !excluded.empty() && std::ranges::binary_search(excluded, id);
 }
+
 
 bool TagMatches(const GameObject& obj, const char* tag)
 {
@@ -151,56 +154,39 @@ bool EditorSuite::ScriptRaycast(const Vector3& origin, const Vector3& direction,
 	return true;
 }
 
-void EditorSuite::BuildNavGrid(const Vector3& agentPosition)
+std::vector<Physics::BodyDesc> EditorSuite::CollectNavBodies()
 {
-	// Level geometry = Static, non-trigger colliders. The floor is the highest static top under the agent (at or
-	// below its position); anything more than 0.3 above that floor blocks.
-	// shortcut: one floor per grid; agents on different storeys rebuild it in turn (fine for one or two floors)
-	struct Bounds { Vector3 min, max; };
-	std::vector<Bounds> statics;
+	// Level geometry = Static, non-trigger colliders of every kind, in the same shape physics gives them
+	std::vector<Physics::BodyDesc> bodies;
 	for (const auto& o : gameObjects_) {
 		if (!o.isActive || !o.isStatic || o.IsTriggerBody()) continue;
-		Bounds b{};
-		if (o.hasBoxCollider && o.boxColliderEnabled) {
-			ComputeBoxColliderBounds(o, true, b.min, b.max);
-			statics.push_back(b);
-		}
-		if (o.hasSphereCollider && o.sphereColliderEnabled) {
-			float r = 0.0f;
-			ComputeSphereColliderWorld(o, b.min, r);
-			b.max = { b.min.x + r, b.min.y + r, b.min.z + r };
-			b.min = { b.min.x - r, b.min.y - r, b.min.z - r };
-			statics.push_back(b);
-		}
+		Physics::BodyDesc desc;
+		if (BuildPhysicsBody(o, desc) && !desc.shapes.empty()) bodies.push_back(std::move(desc));
 	}
-	navGrid_ = NavGrid{};
-	navGridValid_ = true;
-	if (statics.empty()) return;
+	return bodies;
+}
 
-	float lowestTop = 1e30f, floorTop = -1e30f;
-	Vector3 lo{ 1e30f, 0.0f, 1e30f }, hi{ -1e30f, 0.0f, -1e30f };
-	for (const auto& b : statics) {
-		lowestTop = (std::min)(lowestTop, b.max.y);
-		const bool under = agentPosition.x >= b.min.x && agentPosition.x <= b.max.x && agentPosition.z >= b.min.z && agentPosition.z <= b.max.z;
-		if (under && b.max.y <= agentPosition.y + 0.01f) floorTop = (std::max)(floorTop, b.max.y);
-		lo = { (std::min)(lo.x, b.min.x), 0.0f, (std::min)(lo.z, b.min.z) };
-		hi = { (std::max)(hi.x, b.max.x), 0.0f, (std::max)(hi.z, b.max.z) };
-	}
-	if (floorTop < -1e29f) floorTop = lowestTop; // nothing under the agent
-	navFloorY_ = floorTop;
-	navGrid_.Build(lo.x - 1.0f, lo.z - 1.0f, hi.x + 1.0f, hi.z + 1.0f, navCellSize_);
-	const float r = navAgentRadius_;
-	for (const auto& b : statics) {
-		if (b.max.y > floorTop + 0.3f) navGrid_.BlockRect(b.min.x - r, b.min.z - r, b.max.x + r, b.max.z + r);
+void EditorSuite::BuildNavMesh(const std::vector<Physics::BodyDesc>& bodies, bool quiet)
+{
+	navMeshValid_ = true;
+	navOpenField_ = bodies.empty();
+	NavMesh::Settings settings;
+	settings.agentRadius = navAgentRadius_;
+	settings.cellSize = (std::min)(navCellSize_, (std::max)(navAgentRadius_ * 0.5f, 0.1f)); // two voxels per radius
+	settings.cellHeight = (std::max)(settings.cellSize * 0.5f, 0.05f);
+	std::string error;
+	if (navMesh_.Build(bodies, settings, &error)) {
+		if (!quiet) LogMessage(std::format("[Navigation] Navigation mesh built: {} polygons (cell {:.2f}).", navMesh_.PolygonCount(), navMesh_.UsedCellSize()));
+	} else if (!navOpenField_ && !quiet) {
+		LogMessage(std::format("[Navigation] No walkable navigation mesh{}{}. FindPath returns 0.", error.empty() ? "" : ": ", error), 1);
 	}
 }
 
 int EditorSuite::ScriptFindPath(const Vector3& from, const Vector3& to, Vector3* outPoints, int maxPoints)
 {
-	// Rebuild for another storey: the agent stands well above or below the floor the grid was made for
-	if (!navGridValid_ || (!navGrid_.IsEmpty() && (from.y < navFloorY_ - 0.3f || from.y > navFloorY_ + 2.5f))) BuildNavGrid(from);
+	if (!navMeshValid_) BuildNavMesh(CollectNavBodies(), false);
 	// No level geometry at all: the way is open
-	const std::vector<Vector3> path = navGrid_.IsEmpty() ? std::vector<Vector3>{ from, to } : navGrid_.FindPath(from, to);
+	const std::vector<Vector3> path = navOpenField_ ? std::vector<Vector3>{ from, to } : navMesh_.FindPath(from, to);
 	const int count = static_cast<int>(path.size());
 	if (outPoints) {
 		for (int i = 0; i < (std::min)(count, maxPoints); ++i) outPoints[i] = path[i];
@@ -229,7 +215,7 @@ bool EditorSuite::ScriptMoveCharacter(uint32_t id, const Vector3& motion, float 
 	const uint32_t selfMask = obj->collisionMask;
 	Physics::CharacterMoveResult r;
 	const bool moved = physicsWorld_->MoveCharacter(desc, motion, stepHeight, [&](uint32_t other) {
-		if (excluded.count(other) != 0) return false;
+		if (IsExcluded(excluded, other)) return false;
 		const GameObject* o = FindGameObjectById(other, false);
 		return o && o->isActive && (selfMask & (1u << (o->layer & 31u))) != 0 && (o->collisionMask & selfBit) != 0;
 	}, r);
@@ -261,14 +247,14 @@ int EditorSuite::ScriptOverlapSphere(const Vector3& center, float radius, uint32
 	return count;
 }
 
-bool EditorSuite::AcceptQueryHit(uint32_t id, uint32_t layerMask, uint32_t ignoreId, const std::unordered_set<uint32_t>& excluded) const
+bool EditorSuite::AcceptQueryHit(uint32_t id, uint32_t layerMask, uint32_t ignoreId, const std::vector<uint32_t>& excluded) const
 {
-	if (id == ignoreId || excluded.count(id) != 0) return false;
+	if (id == ignoreId || IsExcluded(excluded, id)) return false;
 	const GameObject* obj = const_cast<EditorSuite*>(this)->FindGameObjectById(id, false);
 	if (!obj || !obj->isActive) return false; // removed since the last step: its body is still in the world
 	if ((layerMask & LayerBit(obj->layer)) == 0) return false;
-	// A body that exists only to move (Rigidbody without collider) has no surface to hit
-	return HasCollider(*obj) || !obj->components.Empty();
+	// A body that exists only to move (Rigidbody without collider) has no surface to hit. While ragdolled, the hit is one of its parts.
+	return HasEnabledCollider(*obj) || ragdolls_.contains(id);
 }
 
 const GameObject* EditorSuite::FindNearestObject(const Vector3& position, const char* tag, float maxDistance, uint32_t ignoreId) const
@@ -277,7 +263,7 @@ const GameObject* EditorSuite::FindNearestObject(const Vector3& position, const 
 	const GameObject* nearest = nullptr;
 	float bestSq = (maxDistance > 0.0f && std::isfinite(maxDistance)) ? maxDistance * maxDistance : 3.0e38f;
 	for (const auto& obj : gameObjects_) {
-		if (!obj.isActive || obj.id == ignoreId || !TagMatches(obj, tag) || excluded.count(obj.id) != 0) continue;
+		if (!obj.isActive || obj.id == ignoreId || !TagMatches(obj, tag) || IsExcluded(excluded, obj.id)) continue;
 		const Vector3 delta = GetWorldPositionOf(obj) - position;
 		const float distSq = Dot3(delta, delta);
 		if (distSq <= bestSq) {
@@ -440,7 +426,7 @@ bool EditorSuite::IsSoundOccluded(const Vector3& ears, const Vector3& source, ui
 		ScriptRaycastHit hit{};
 		if (!ScriptRaycast(origin, direction, remaining - 0.05f, 0xFFFFFFFFu, ownerId, hit)) return false;
 		const GameObject* blocker = FindGameObjectById(hit.objectId, false);
-		if (blocker && blocker->isStatic) return true;
+		if (blocker && blocker->isStatic && !blocker->IsTriggerBody()) return true; // a trigger zone is air, not a wall
 		origin = hit.point + direction * 0.05f;
 		remaining -= hit.distance + 0.05f;
 	}
@@ -456,7 +442,7 @@ void EditorSuite::ResetScriptRuntimeState()
 	audioFollowers_.clear();
 	cursorLocked_ = false;
 	ClearAllScreenEffects();
-	navGridValid_ = false; // the next FindPath sees the current level
+	navMeshValid_ = false; // the next FindPath sees the current level
 	frameContacts_.clear();
 	frameContactSet_.clear();
 	previousContacts_.clear();
@@ -478,6 +464,9 @@ void EditorSuite::ResetScriptRuntimeState()
 	ResetEffects();
 	physicsAccumulator_ = 0.0;
 	if (physicsWorld_) physicsWorld_->Clear();
+	for (GameObject& obj : gameObjects_) {
+		if (obj.editObject3d) obj.editObject3d->GetAnimationPlayer().ClearScriptRequests(); // IK, layers and ragdoll poses do not outlive the run
+	}
 	for (const auto& [id, ragdoll] : ragdolls_) {
 		if (GameObject* obj = FindGameObjectById(id, false); obj && obj->editObject3d) obj->editObject3d->GetAnimationPlayer().Overrides().clear();
 	}
@@ -908,7 +897,7 @@ void EditorSuite::SetupEngineAPIExtensions()
 		if (!self || !tag) return nullptr;
 		const auto excluded = CollectQueryExclusions(self->gameObjects_, self->pendingDeletes_, self->pendingDespawns_);
 		for (const auto& obj : self->gameObjects_) {
-			if (obj.isActive && obj.tag == tag && excluded.count(obj.id) == 0) {
+			if (obj.isActive && obj.tag == tag && !IsExcluded(excluded, obj.id)) {
 				return self->GetOrUpdateScriptViewById(obj.id);
 			}
 		}
@@ -921,7 +910,7 @@ void EditorSuite::SetupEngineAPIExtensions()
 		int count = 0;
 		for (const auto& obj : self->gameObjects_) {
 			if (count >= maxCount) break;
-			if (obj.isActive && obj.tag == tag && excluded.count(obj.id) == 0) outIds[count++] = obj.id;
+			if (obj.isActive && obj.tag == tag && !IsExcluded(excluded, obj.id)) outIds[count++] = obj.id;
 		}
 		return count;
 	};
@@ -1175,7 +1164,7 @@ void EditorSuite::SetupEngineAPIExtensions()
 		if (!self) return;
 		self->navCellSize_ = (std::max)(cellSize, 0.05f);
 		self->navAgentRadius_ = (std::max)(agentRadius, 0.0f);
-		self->navGridValid_ = false; // rebuilt at the next FindPath, for that agent's floor
+		self->navMeshValid_ = false; // rebuilt at the next FindPath
 	};
 	engineApi_.getCamera = [](void* ctx, uint32_t id, ScriptCameraData* out) -> bool {
 		const GameObject* obj = ctx ? static_cast<EditorSuite*>(ctx)->FindGameObjectById(id, false) : nullptr;

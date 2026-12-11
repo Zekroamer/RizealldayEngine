@@ -7,8 +7,7 @@
 void EditorSuite::DrawMeshComponentInspector(GameObject& obj)
 {
 #ifdef USE_IMGUI
-	if (DrawComponentHeader("Mesh Filter & Renderer", ComponentKind::Mesh)) {
-		if (ImGui::Checkbox(TrId("Enabled##Mesh"), &obj.meshEnabled)) { isSceneDirty_ = true; PushUndoSnapshot(); }
+	if (DrawComponentHeader("Mesh Filter & Renderer", ComponentKind::Mesh, &obj.meshEnabled)) {
 		const char* meshTypes[] = { "Cube", "Sphere", "Plane", "Quad", "CustomModel" };
 		int currentMesh = static_cast<int>(obj.meshType);
 		if (ImGui::Combo(TrId("Mesh Prototype"), &currentMesh, meshTypes, 5)) {
@@ -23,14 +22,17 @@ void EditorSuite::DrawMeshComponentInspector(GameObject& obj)
 				obj.modelPath = modelBuf;
 				isSceneDirty_ = true;
 			}
-			if (ImGui::IsItemDeactivatedAfterEdit()) {
+			const bool modelDropped = AcceptAssetPathDrop(obj.modelPath);
+			if (ImGui::IsItemDeactivatedAfterEdit() || modelDropped) {
 				if (obj.hasBoxCollider) FitBoxColliderToMesh(obj); // a new model gets a box that fits it
+				isSceneDirty_ = true;
 				PushUndoSnapshot();
 			}
 		}
 
 		if (ImGui::ColorEdit4(TrId("Material Color"), &obj.materialColor.x)) { isSceneDirty_ = true; }
 		if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
+		DrawMixedMark("materialColor");
 
 		if (ImGui::Checkbox(TrId("Lit Material"), &obj.isLit)) { isSceneDirty_ = true; PushUndoSnapshot(); }
 
@@ -93,6 +95,11 @@ void EditorSuite::DrawMeshComponentInspector(GameObject& obj)
 			obj.textureHandle = TextureManager::GetInstance()->LoadTexture(ResolveAssetPath(obj.texturePath));
 			isSceneDirty_ = true;
 		}
+		if (AcceptAssetPathDrop(obj.texturePath)) {
+			obj.textureHandle = TextureManager::GetInstance()->LoadTexture(ResolveAssetPath(obj.texturePath));
+			isSceneDirty_ = true;
+			PushUndoSnapshot();
+		}
 		if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
 		ImGui::SetItemTooltip(Tr("Path to texture file (e.g. Resources/circle.png)"));
 
@@ -135,7 +142,7 @@ void EditorSuite::DrawMeshComponentInspector(GameObject& obj)
 	}
 
 	// ANIMATOR / SKELETAL ANIMATION SECTION
-	Model* activeModel = obj.editObject3d ? obj.editObject3d->GetModel() : (obj.gameObject3d ? obj.gameObject3d->GetModel() : nullptr);
+	Model* activeModel = obj.editObject3d ? obj.editObject3d->GetModel() : nullptr;
 	if (activeModel && activeModel->GetAnimationCount() > 0) {
 		if (ImGui::CollapsingHeader(TrId("Animator (FBX / glTF Animation)"), ImGuiTreeNodeFlags_DefaultOpen)) {
 			uint32_t animCount = static_cast<uint32_t>(activeModel->GetAnimationCount());
@@ -155,10 +162,6 @@ void EditorSuite::DrawMeshComponentInspector(GameObject& obj)
 					obj.editObject3d->SetCurrentAnimationIndex(static_cast<uint32_t>(curClip));
 					obj.editObject3d->ResetAnimationTime();
 				}
-				if (obj.gameObject3d) {
-					obj.gameObject3d->SetCurrentAnimationIndex(static_cast<uint32_t>(curClip));
-					obj.gameObject3d->ResetAnimationTime();
-				}
 				isSceneDirty_ = true;
 				PushUndoSnapshot();
 			}
@@ -175,7 +178,6 @@ void EditorSuite::DrawMeshComponentInspector(GameObject& obj)
 			ImGui::SameLine();
 			if (ImGui::Button(TrId("Restart Clip"))) {
 				if (obj.editObject3d) obj.editObject3d->ResetAnimationTime();
-				if (obj.gameObject3d) obj.gameObject3d->ResetAnimationTime();
 			}
 
 			if (ImGui::SliderFloat(TrId("Playback Speed"), &obj.animationSpeed, 0.0f, 3.0f, "%.2fx")) {
@@ -196,8 +198,7 @@ void EditorSuite::DrawMeshComponentInspector(GameObject& obj)
 void EditorSuite::DrawBoxColliderComponentInspector(GameObject& obj)
 {
 #ifdef USE_IMGUI
-	if (DrawComponentHeader("Box Collider", ComponentKind::BoxCollider)) {
-		if (ImGui::Checkbox(TrId("Enabled##BoxCol"), &obj.boxColliderEnabled)) { isSceneDirty_ = true; PushUndoSnapshot(); }
+	if (DrawComponentHeader("Box Collider", ComponentKind::BoxCollider, &obj.boxColliderEnabled)) {
 		ImGui::SameLine();
 		if (ImGui::Button(isEditingColliderBounds_ ? " [ Editing Bounds ] " : " Edit Bounds ")) {
 			isEditingColliderBounds_ = !isEditingColliderBounds_;
@@ -233,8 +234,7 @@ void EditorSuite::DrawBoxColliderComponentInspector(GameObject& obj)
 void EditorSuite::DrawSphereColliderComponentInspector(GameObject& obj)
 {
 #ifdef USE_IMGUI
-	if (DrawComponentHeader("Sphere Collider", ComponentKind::SphereCollider)) {
-		if (ImGui::Checkbox(TrId("Enabled##SphCol"), &obj.sphereColliderEnabled)) { isSceneDirty_ = true; PushUndoSnapshot(); }
+	if (DrawComponentHeader("Sphere Collider", ComponentKind::SphereCollider, &obj.sphereColliderEnabled)) {
 		if (ImGui::Checkbox(TrId("Is Trigger##Sph"), &obj.sphereIsTrigger)) { isSceneDirty_ = true; PushUndoSnapshot(); }
 		DrawVec3Control(TrId("Center##Sph"), obj.sphereCenter, 0.0f);
 		ImGui::SetItemTooltip(Tr("Center offset of sphere collider"));
@@ -251,8 +251,7 @@ void EditorSuite::DrawSphereColliderComponentInspector(GameObject& obj)
 void EditorSuite::DrawRigidbodyComponentInspector(GameObject& obj)
 {
 #ifdef USE_IMGUI
-	if (DrawComponentHeader("Rigidbody", ComponentKind::Rigidbody)) {
-		if (ImGui::Checkbox(TrId("Enabled##RB"), &obj.rbEnabled)) { isSceneDirty_ = true; PushUndoSnapshot(); }
+	if (DrawComponentHeader("Rigidbody", ComponentKind::Rigidbody, &obj.rbEnabled)) {
 
 		if (ImGui::DragFloat(TrId("Mass (kg)"), &obj.mass, 0.1f, 0.01f, 1000.0f, "%.2f")) isSceneDirty_ = true;
 		if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
@@ -294,8 +293,7 @@ void EditorSuite::DrawRigidbodyComponentInspector(GameObject& obj)
 void EditorSuite::DrawCameraComponentInspector(GameObject& obj)
 {
 #ifdef USE_IMGUI
-	if (DrawComponentHeader("Camera", ComponentKind::Camera)) {
-		if (ImGui::Checkbox(TrId("Enabled##Cam"), &obj.cameraEnabled)) { isSceneDirty_ = true; PushUndoSnapshot(); }
+	if (DrawComponentHeader("Camera", ComponentKind::Camera, &obj.cameraEnabled)) {
 		if (ImGui::Checkbox(TrId("Orthographic"), &obj.isOrthographic)) { isSceneDirty_ = true; PushUndoSnapshot(); }
 		ImGui::SetItemTooltip("%s", Tr("No perspective: far objects keep their size (isometric look)"));
 		if (obj.isOrthographic) {
@@ -318,8 +316,7 @@ void EditorSuite::DrawCameraComponentInspector(GameObject& obj)
 void EditorSuite::DrawLightComponentInspector(GameObject& obj)
 {
 #ifdef USE_IMGUI
-	if (DrawComponentHeader("Light", ComponentKind::Light)) {
-		if (ImGui::Checkbox(TrId("Enabled##Light"), &obj.lightEnabled)) { isSceneDirty_ = true; PushUndoSnapshot(); }
+	if (DrawComponentHeader("Light", ComponentKind::Light, &obj.lightEnabled)) {
 		const char* lightTypes[] = { "Directional", "Point", "Spot" };
 		int currentLight = static_cast<int>(obj.lightType);
 		if (ImGui::Combo(TrId("Light Type"), &currentLight, lightTypes, 3)) {
@@ -328,14 +325,17 @@ void EditorSuite::DrawLightComponentInspector(GameObject& obj)
 			PushUndoSnapshot();
 		}
 		ImGui::SetItemTooltip(Tr("Light emitter type: Directional, Point Light (03_00), or Spot Light (03_01)"));
+		DrawMixedMark("lightType");
 
 		if (ImGui::ColorEdit3(TrId("Color"), &obj.lightColor.x)) isSceneDirty_ = true;
 		if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
 		ImGui::SetItemTooltip(Tr("RGB light emission color"));
+		DrawMixedMark("lightColor");
 
 		if (ImGui::DragFloat(TrId("Intensity"), &obj.lightIntensity, 0.05f, 0.0f, 100.0f)) isSceneDirty_ = true;
 		if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
 		ImGui::SetItemTooltip(Tr("Light brightness multiplier"));
+		DrawMixedMark("lightIntensity");
 
 		if (obj.lightType == GameObject::LightType::Directional) {
 			if (DrawVec3Control(TrId("Direction"), obj.lightDirection, 0.0f)) {
@@ -353,22 +353,27 @@ void EditorSuite::DrawLightComponentInspector(GameObject& obj)
 
 			if (ImGui::Checkbox(TrId("Cast Shadows##Light"), &obj.lightCastShadow)) { isSceneDirty_ = true; PushUndoSnapshot(); }
 			ImGui::SetItemTooltip(Tr("Enable directional light shadow map rendering and attenuation"));
+			DrawMixedMark("lightCastShadow");
 
 			if (ImGui::SliderFloat(TrId("Shadow Bias"), &obj.lightShadowBias, 0.0001f, 0.02f, "%.4f")) isSceneDirty_ = true;
 			if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
 			ImGui::SetItemTooltip(Tr("Depth bias offset to prevent shadow acne (self-shadow artifacts)"));
+			DrawMixedMark("lightShadowBias");
 
 			if (ImGui::SliderFloat(TrId("Shadow Strength"), &obj.lightShadowStrength, 0.0f, 1.0f, "%.2f")) isSceneDirty_ = true;
 			if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
 			ImGui::SetItemTooltip(Tr("Intensity of the shadows cast by this light (1.0 = pitch black shadows, 0.0 = no shadow attenuation)"));
+			DrawMixedMark("lightShadowStrength");
 		} else {
 			if (ImGui::DragFloat(obj.lightType == GameObject::LightType::Point ? "Radius (Max Dist)" : "Distance", &obj.lightRange, 0.2f, 0.1f, 200.0f)) isSceneDirty_ = true;
 			if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
 			ImGui::SetItemTooltip(Tr("Maximum illumination radius / distance"));
+			DrawMixedMark("lightRange");
 
 			if (ImGui::DragFloat(TrId("Decay"), &obj.lightDecay, 0.1f, 0.0f, 10.0f)) isSceneDirty_ = true;
 			if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
 			ImGui::SetItemTooltip(Tr("Attenuation decay exponent"));
+			DrawMixedMark("lightDecay");
 
 			if (obj.lightType == GameObject::LightType::Spot) {
 				if (DrawVec3Control(TrId("Direction"), obj.lightDirection, 0.0f)) {
@@ -386,9 +391,11 @@ void EditorSuite::DrawLightComponentInspector(GameObject& obj)
 				if (ImGui::SliderFloat(TrId("Spot Angle"), &obj.lightSpotAngle, 1.0f, 90.0f)) isSceneDirty_ = true;
 				if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
 				ImGui::SetItemTooltip(Tr("Cone half-angle of spot light in degrees"));
+				DrawMixedMark("lightSpotAngle");
 
 				if (ImGui::SliderFloat(TrId("Falloff Start Angle"), &obj.lightSpotFalloffStart, 1.0f, obj.lightSpotAngle)) isSceneDirty_ = true;
 				if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
+				DrawMixedMark("lightSpotFalloffStart");
 			}
 		}
 	}
@@ -450,7 +457,9 @@ void EditorSuite::DrawAudioSourceComponentInspector(GameObject& obj)
 			obj.audioClipName = clipBuf;
 			isSceneDirty_ = true;
 		}
-		if (ImGui::IsItemDeactivatedAfterEdit()) {
+		const bool clipDropped = AcceptAssetPathDrop(obj.audioClipName);
+		if (ImGui::IsItemDeactivatedAfterEdit() || clipDropped) {
+			isSceneDirty_ = true;
 			if (obj.audioClipName != "None" && !obj.audioClipName.empty()) {
 				obj.runtimeSoundHandle = Audio::GetInstance()->LoadAudio(ResolveAssetPath(obj.audioClipName));
 			}

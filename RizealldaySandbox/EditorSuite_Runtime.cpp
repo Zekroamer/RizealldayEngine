@@ -110,13 +110,12 @@ bool EditorSuite::ProcessPendingSceneLoad()
 		runtimeSceneSwitched_ = true;
 	}
 
-	Audio::GetInstance()->StopAllAudio();
 	pendingDeletes_.clear();
 
 	// KeepAcrossScenes objects (with their children) step out before the scene is replaced; their scripts keep running
 	std::vector<GameObject> kept;
+	std::unordered_set<uint32_t> keep;
 	if (!persistentIds_.empty()) {
-		std::unordered_set<uint32_t> keep;
 		for (const auto& o : gameObjects_) {
 			if (persistentIds_.count(o.id) != 0) keep.insert(o.id);
 		}
@@ -132,25 +131,48 @@ bool EditorSuite::ProcessPendingSceneLoad()
 		gameObjects_ = std::move(rest);
 	}
 
+	// Sounds that go on: the music track (the next scene's PlayMusic of the same file continues it, another file replaces it)
+	// and the voices of kept objects (their Audio Source, sounds that follow them). Everything else stops.
+	std::vector<uint32_t> keepVoices;
+	std::vector<AudioFollower> keptFollowers;
+	for (const auto& o : kept) {
+		if (o.runtimeVoiceHandle != 0) keepVoices.push_back(o.runtimeVoiceHandle);
+	}
+	for (const AudioFollower& follower : audioFollowers_) {
+		if (keep.count(follower.objectId) != 0) {
+			keepVoices.push_back(follower.voice);
+			keptFollowers.push_back(follower);
+		}
+	}
+	const uint32_t musicVoice = musicVoice_;
+	const std::string musicPath = musicPath_;
+	if (musicVoice != 0) keepVoices.push_back(musicVoice);
+	musicVoice_ = 0; // ResetScriptRuntimeState (inside the load) would stop it
+	Audio::GetInstance()->StopAllAudio(keepVoices);
+
 	// Calls OnDestroy() on the old scene's scripts, clears spawns/pools/UI
 	if (!DeserializeSceneFromString(buffer.str())) {
 		LogMessage(std::format("[Scene] LoadScene('{}'): invalid scene file.", request), 2);
 		for (auto& o : kept) gameObjects_.push_back(std::move(o)); // the old scene stays; so do they
 		RebuildHierarchyLinks();
+		musicVoice_ = musicVoice;
+		musicPath_ = musicPath;
+		audioFollowers_ = std::move(keptFollowers);
 		return false;
 	}
+	musicVoice_ = musicVoice;
+	musicPath_ = musicPath;
 	currentScenePath_ = path.string();
 	currentSceneName_ = EditorSuiteDetail::SceneNameFromPath(path);
 	timeScale_ = 1.0f;
 	gameTime_ = 0.0;
 
-	// Same order as StartPlayMode: every object exists before any Initialize() runs
+	// The new scene's objects: only their scripts start (kept ones already run)
 	std::vector<uint32_t> ids;
 	ids.reserve(gameObjects_.size());
 	for (const auto& obj : gameObjects_) ids.push_back(obj.id);
-	for (uint32_t id : ids) StartScriptsOnSpawnedObject(id, true);
 
-	// Kept objects come back, with fresh ids where the new scene already uses theirs
+	// Kept objects come back before any Initialize() runs (FindWithTag finds them there), with fresh ids where the new scene already uses theirs
 	if (!kept.empty()) {
 		std::unordered_set<uint32_t> used;
 		for (const auto& o : gameObjects_) used.insert(o.id);
@@ -173,6 +195,10 @@ bool EditorSuite::ProcessPendingSceneLoad()
 			gameObjects_.push_back(std::move(o));
 		}
 		persistentIds_ = std::move(roots);
+		for (AudioFollower& follower : keptFollowers) {
+			follower.objectId = remap[follower.objectId];
+			audioFollowers_.push_back(follower);
+		}
 		RebuildHierarchyLinks();
 		UpdateWorldMatrices();
 	}
@@ -183,6 +209,8 @@ bool EditorSuite::ProcessPendingSceneLoad()
 			if (sc.instance) sc.instance->SetOwner(GetOrUpdateScriptViewById(o.id), o.id);
 		}
 	}
+	// Same order as StartPlayMode: every object exists before any Initialize() runs
+	for (uint32_t id : ids) StartScriptsOnSpawnedObject(id, true);
 
 	LogMessage(std::format("[Scene] Switched to '{}' ({} objects).", currentSceneName_, gameObjects_.size()), 0);
 	return true;

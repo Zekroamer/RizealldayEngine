@@ -183,6 +183,8 @@ void EditorSuite::DrawPostProcessSettingsUI()
 		ImGui::EndCombo();
 	}
 	ImGui::EndDisabled();
+	// A screen graph dragged from the Project panel goes to the end of the list
+	if (std::string dropped; !full && AcceptAssetPathDrop(dropped) && dropped.ends_with(".vfxscreen.json")) AddScreenEffectToScene(dropped);
 	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 		ImGui::SetTooltip("%s", full ? Tr("A scene has up to 16 screen effects.") : Tr("Adds a screen graph of the project or a ScreenEffect shader of the engine at the end of the list"));
 	}

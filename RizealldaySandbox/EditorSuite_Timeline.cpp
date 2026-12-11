@@ -142,6 +142,7 @@ void EditorSuite::UpdateTimelines(float deltaTime)
 		component->time = after;
 		if (finished) component->playing = false;
 		ApplyTimeline(*timeline, after);
+		if (after == before && !finished) continue; // frozen (hitstop, time scale 0): nothing is crossed
 		// From the very start, events at 0 count too
 		for (const TimelineEvent* event : timeline->EventsBetween(before <= 0.0f ? -1.0f : before, after)) {
 			++timelineEventsFired_;
@@ -150,72 +151,84 @@ void EditorSuite::UpdateTimelines(float deltaTime)
 	}
 }
 
+void EditorSuite::BeginTimelinePreview(const Timeline& timeline, uint32_t ownerId)
+{
+	if (timelinePreview_) return;
+	timelinePreview_ = true;
+	timelinePreviewOwner_ = ownerId;
+	timelineRestore_.clear();
+	for (const TimelineTrack& track : timeline.tracks) {
+		const GameObject* obj = (track.targetId != 0) ? FindGameObjectById(track.targetId, false) : nullptr;
+		if (!obj) obj = FindGameObjectByName(track.target, false);
+		if (obj) {
+			timelineRestore_.push_back({ obj->id, obj->translation, obj->rotation, obj->scale });
+		}
+	}
+}
+
+void EditorSuite::StopTimelinePreview()
+{
+	for (const TimelineRestore& restore : timelineRestore_) {
+		if (GameObject* obj = FindGameObjectById(restore.id, false)) {
+			obj->translation = restore.translation;
+			obj->rotation = restore.rotation;
+			obj->rotationQuat = Quaternion::FromEuler(restore.rotation);
+			obj->scale = restore.scale;
+		}
+	}
+	timelineRestore_.clear();
+	timelinePreview_ = false;
+	timelinePreviewOwner_ = 0;
+	timelinePreviewPlaying_ = false;
+}
+
+void EditorSuite::SyncTimelinePreview()
+{
+	if (!timelinePreview_) return;
+	const GameObject* selected = SelectedObject();
+	if (sceneState_ != EditorSceneState::Edit || !showTimelineWindow_ || !selected || selected->id != timelinePreviewOwner_) {
+		StopTimelinePreview(); // the moved objects must not stay where another object's (or no) preview left them
+	}
+}
+
 void EditorSuite::DrawTimelineWindow()
 {
 #ifdef USE_IMGUI
-	const auto stopPreview = [&] {
-		for (const TimelineRestore& restore : timelineRestore_) {
-			if (GameObject* obj = FindGameObjectById(restore.id, false)) {
-				obj->translation = restore.translation;
-				obj->rotation = restore.rotation;
-				obj->rotationQuat = Quaternion::FromEuler(restore.rotation);
-				obj->scale = restore.scale;
-			}
-		}
-		timelineRestore_.clear();
-		timelinePreview_ = false;
-		timelinePreviewPlaying_ = false;
-	};
-	const auto beginPreviewIfNeeded = [&](const Timeline& tl) {
-		if (timelinePreview_) return;
-		timelinePreview_ = true;
-		timelineRestore_.clear();
-		for (const TimelineTrack& track : tl.tracks) {
-			const GameObject* obj = (track.targetId != 0) ? FindGameObjectById(track.targetId, false) : nullptr;
-			if (!obj) obj = FindGameObjectByName(track.target, false);
-			if (obj) {
-				timelineRestore_.push_back({ obj->id, obj->translation, obj->rotation, obj->scale });
-			}
-		}
-	};
-
+	SyncTimelinePreview();
 	if (!ImGui::Begin(TrId("Timeline"), &showTimelineWindow_)) {
 		ImGui::End();
 		return;
 	}
-	if (!showTimelineWindow_ && timelinePreview_) stopPreview();
+	if (!showTimelineWindow_ && timelinePreview_) StopTimelinePreview();
 
 	GameObject* selected = (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) ? &gameObjects_[selectedObjectIndex_] : nullptr;
 	auto* component = selected ? selected->components.Get<TimelineComponent>(kTimelineComponent) : nullptr;
 	const std::shared_ptr<Timeline> timeline = component ? GetTimeline(component->timeline) : nullptr;
 	if (!timeline) {
 		ImGui::TextDisabled("%s", Tr("Select an object with a Timeline component that has an asset."));
-		if (timelinePreview_) stopPreview();
+		if (timelinePreview_) StopTimelinePreview();
 		ImGui::End();
 		return;
 	}
 	const std::string asset = component->timeline;
 	bool changed = false;
 
+	BeginStudioToolbar(ICON_MD_MOVIE, "Timeline", asset, false);
 	if (ImGui::Checkbox(TrId("Preview"), &timelinePreview_)) {
 		if (timelinePreview_) {
 			timelinePreview_ = false;
-			beginPreviewIfNeeded(*timeline);
+			BeginTimelinePreview(*timeline, selected->id);
 		} else {
-			stopPreview();
+			StopTimelinePreview();
 		}
 	}
 	ImGui::SetItemTooltip("%s", Tr("Shows the time on the slider in the scene. Turning it off puts the objects back."));
 	ImGui::SameLine();
-	if (ImGui::Button("|<")) {
-		timelineCursor_ = 0.0f;
-	}
-	ImGui::SetItemTooltip("%s", Tr("Rewind timeline cursor to 0.00 s"));
-	ImGui::SameLine();
-	if (ImGui::Button(TrId(timelinePreviewPlaying_ ? "Pause##TlPlay" : "Play##TlPlay"))) {
+	if (StudioToolButton(ICON_MD_SKIP_PREVIOUS, "TlRewind", Tr("Rewind timeline cursor to 0.00 s"))) timelineCursor_ = 0.0f;
+	if (StudioToolButton(timelinePreviewPlaying_ ? ICON_MD_PAUSE : ICON_MD_PLAY_ARROW, "TlPlay", timelinePreviewPlaying_ ? Tr("Pause") : Tr("Play"))) {
 		timelinePreviewPlaying_ = !timelinePreviewPlaying_;
 		if (timelinePreviewPlaying_) {
-			beginPreviewIfNeeded(*timeline);
+			BeginTimelinePreview(*timeline, selected->id);
 			if (timelineCursor_ >= timeline->duration) timelineCursor_ = 0.0f;
 		}
 	}
@@ -224,6 +237,7 @@ void EditorSuite::DrawTimelineWindow()
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(100.0f);
 	changed |= ImGui::DragFloat(TrId("Duration"), &timeline->duration, 0.05f, 0.01f, 3600.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+	EndStudioToolbar();
 
 	if (timelinePreviewPlaying_) {
 		bool finished = false;

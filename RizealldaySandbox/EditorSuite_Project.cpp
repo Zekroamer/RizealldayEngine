@@ -3,6 +3,7 @@
 #include "EngineUpdate.h"
 #include "MergeDriver.h"
 #include "base/EngineVersion.h"
+#include "base/TextureManager.h"
 
 namespace {
 	/// Writes ProjectSettings/project.json (names are escaped by the JSON writer).
@@ -868,6 +869,20 @@ bool EditorSuite::ExportStandaloneGame()
 				fs::copy(fbm, outDir / fbm, fs::copy_options::recursive | fs::copy_options::overwrite_existing, copyEc);
 			}
 		}
+
+		// Pictures also ship cooked (BC7 + mipmaps, a quarter of the memory); the originals stay for anything that reads them
+		// another way. shortcut: only the sRGB (colour) form is cooked; normal / ORM maps (loaded linear) decode at load time as before
+		size_t cookedTextures = 0;
+		for (const fs::path& dir : { outDir / "Assets", outDir / "Resources" }) {
+			std::error_code cookEc;
+			for (auto it = fs::recursive_directory_iterator(dir, cookEc); !cookEc && it != fs::recursive_directory_iterator(); it.increment(cookEc)) {
+				std::string ext = it->path().extension().string();
+				std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".bmp") continue;
+				if (TextureManager::CookTexture(it->path(), false, outDir / "Cooked" / TextureManager::CookedTextureName(it->path(), false))) ++cookedTextures;
+			}
+		}
+		LogMessage(std::format("[Build] Cooked {} textures (BC7).", cookedTextures), 0);
 
 		// Determine relative path for startup scene inside exported directory
 		std::string rawStartup = (buildStartupSceneBuf_[0] != '\0') ? buildStartupSceneBuf_ : "Assets/Scenes/SampleScene.scene.json";

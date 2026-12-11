@@ -295,12 +295,6 @@ void EditorSuite::ProcessPendingDeletes()
 		if (obj.editObject3d) {
 			obj.editObject3d.reset();
 		}
-		if (obj.gameObject3d) {
-			obj.gameObject3d.reset();
-		}
-		if (obj.shadowTransform) {
-			obj.shadowTransform.reset();
-		}
 		if (obj.runtimeVoiceHandle != 0) {
 			Audio::GetInstance()->StopAudio(obj.runtimeVoiceHandle);
 			obj.runtimeVoiceHandle = 0;

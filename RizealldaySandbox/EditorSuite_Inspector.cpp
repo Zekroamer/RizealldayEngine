@@ -1,5 +1,12 @@
 ﻿#include "EditorSuiteInternal.h"
 
+namespace {
+	constexpr const char* kMixedMark = "\xE2\x80\x94"; // em dash: the selected objects differ here
+}
+#ifdef USE_IMGUI
+#include "imgui_internal.h" // ImGuiItemFlags_MixedValue: the dash of a checkbox whose objects differ
+#endif
+
 void EditorSuite::DrawInspectorAndDetailsPanel()
 {
 #ifdef USE_IMGUI
@@ -21,16 +28,19 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 					ImGui::SetItemTooltip("%s", Tr("Skybox, lighting, post processing and fog of the scene"));
 				} else {
 					auto& obj = gameObjects_[selectedObjectIndex_];
+					BeginMultiEdit(); // with several objects selected, what is edited here happens to all of them
 
 					// Widgets take ~60% of the width so right-hand labels (e.g. "Geometry Shader Effect") are not clipped
 					const float inspectorLabelW = (std::max)(120.0f, ImGui::GetContentRegionAvail().x * 0.40f);
 					ImGui::PushItemWidth(-inspectorLabelW);
 
-					// Header: Active Checkbox + Object Name + Static
+					// Header: Active Checkbox + Object Name + Static (a dash = the selected objects differ)
+					ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, IsMixedInSelection("isActive"));
 					if (ImGui::Checkbox("##Active", &obj.isActive)) {
 						isSceneDirty_ = true;
 						PushUndoSnapshot();
 					}
+					ImGui::PopItemFlag();
 					ImGui::SameLine();
 					char nameBuf[128]{};
 					strncpy_s(nameBuf, obj.name.c_str(), sizeof(nameBuf) - 1);
@@ -44,16 +54,18 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 						PushUndoSnapshot();
 					}
 					ImGui::SameLine();
+					ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, IsMixedInSelection("isStatic"));
 					if (ImGui::Checkbox(TrId("Static"), &obj.isStatic)) {
 						isSceneDirty_ = true;
 						PushUndoSnapshot();
 					}
+					ImGui::PopItemFlag();
 
 					// Tag + collision layer / mask (layer names match ScriptLayer in ScriptAPI.h)
 					{
 						char tagBuf[64]{};
-						strncpy_s(tagBuf, obj.tag.c_str(), sizeof(tagBuf) - 1);
-						if (ImGui::InputText(TrId("Tag"), tagBuf, sizeof(tagBuf))) {
+						if (!IsMixedInSelection("tag")) strncpy_s(tagBuf, obj.tag.c_str(), sizeof(tagBuf) - 1);
+						if (ImGui::InputTextWithHint(TrId("Tag"), kMixedMark, tagBuf, sizeof(tagBuf))) {
 							obj.tag = tagBuf;
 							isSceneDirty_ = true;
 						}
@@ -63,7 +75,7 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 						ImGui::SetItemTooltip(Tr("Free-form tag scripts can compare (e.g. \"Enemy\")"));
 
 						const uint32_t layer = obj.layer & 31u;
-						if (ImGui::BeginCombo(TrId("Layer"), GetCollisionLayerName(layer).c_str())) {
+						if (ImGui::BeginCombo(TrId("Layer"), IsMixedInSelection("layer") ? kMixedMark : GetCollisionLayerName(layer).c_str())) {
 							for (uint32_t i = 0; i < 32; ++i) {
 								if (ImGui::Selectable(GetCollisionLayerName(i).c_str(), i == layer)) {
 									obj.layer = i;
@@ -88,6 +100,7 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 								}
 							}
 						}
+						if (IsMixedInSelection("collisionMask")) maskPreview = kMixedMark;
 						if (ImGui::BeginCombo(TrId("Collides With"), maskPreview.c_str())) {
 							if (ImGui::Selectable(TrId("Everything"))) { obj.collisionMask = 0xFFFFFFFFu; isSceneDirty_ = true; PushUndoSnapshot(); }
 							if (ImGui::Selectable(TrId("Nothing"))) { obj.collisionMask = 0u; isSceneDirty_ = true; PushUndoSnapshot(); }
@@ -139,7 +152,8 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 
 					DrawPrefabLinkInspector(obj);
 					if (!extraSelection_.empty()) {
-						ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), Tr("%d objects selected: the Inspector edits the first, the gizmo moves all."), static_cast<int>(SelectedIds().size()));
+						ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), multiEdit_.active ? Tr("%d objects selected: changes apply to all of them. A dash marks values that differ.")
+							: Tr("%d objects selected: the Inspector edits the first, the gizmo moves all."), static_cast<int>(SelectedIds().size()));
 					}
 					// 2..9. Built-in and data components, in registry order (EditorSuite_Components.cpp)
 					DrawComponentInspectors(obj);
@@ -148,10 +162,9 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 					EnsureEditModeScriptInstances();
 					for (size_t sIdx = 0; sIdx < obj.scripts.size(); ) {
 						ImGui::PushID(static_cast<int>(sIdx));
-						std::string headerLabel = std::format("{} (Script)##ScriptHeader_{}", obj.scripts[sIdx].className, sIdx);
-						bool open = ImGui::CollapsingHeader(headerLabel.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+						const std::string headerLabel = std::format("{} (Script)", obj.scripts[sIdx].className);
 						bool removeScript = false;
-						if (ImGui::BeginPopupContextItem("ScriptCompCtx")) {
+						const bool open = DrawComponentCard(headerLabel.c_str(), ICON_MD_CODE, nullptr, [&]() {
 							if (ImGui::MenuItem(TrId("Open Script (.cpp)"))) {
 								std::filesystem::path cppPath = ResolveGameScriptsDir() / "Scripts" / (obj.scripts[sIdx].className + ".cpp");
 								OpenFileInVisualStudio(cppPath);
@@ -164,8 +177,7 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 							if (ImGui::MenuItem(TrId("Remove Component"))) {
 								removeScript = true;
 							}
-							ImGui::EndPopup();
-						}
+						});
 						if (open) {
 							ImGui::Indent(8.0f);
 							auto& sc = obj.scripts[sIdx];
@@ -375,6 +387,7 @@ void EditorSuite::DrawInspectorAndDetailsPanel()
 						pendingDataComponentRemoval_.clear();
 					}
 
+					EndMultiEdit();
 					ImGui::PopItemWidth();
 				}
 				ImGui::EndTabItem();
@@ -596,8 +609,12 @@ bool EditorSuite::DrawVec3Control(const std::string& label, Vector3& values, flo
 		ImGui::PopStyleColor();
 		ImGui::SameLine(0.0f, 2.0f);
 		ImGui::SetNextItemWidth(itemWidth);
+		// A dash instead of the number when the selected objects differ on that axis
+		const auto axisFormat = [&](int axis) {
+			return (overrideKey && IsMixedInSelection(std::string(overrideKey) + "/" + std::to_string(axis))) ? kMixedMark : "%.2f";
+		};
 		float vx = values.x * safeScale;
-		if (ImGui::DragFloat("##X", &vx, dragSpeed, 0.0f, 0.0f, "%.2f")) {
+		if (ImGui::DragFloat("##X", &vx, dragSpeed, 0.0f, 0.0f, axisFormat(0))) {
 			values.x = vx / safeScale;
 			syncRotQuatIfNeeded();
 			modified = true;
@@ -621,7 +638,7 @@ bool EditorSuite::DrawVec3Control(const std::string& label, Vector3& values, flo
 		ImGui::SameLine(0.0f, 2.0f);
 		ImGui::SetNextItemWidth(itemWidth);
 		float vy = values.y * safeScale;
-		if (ImGui::DragFloat("##Y", &vy, dragSpeed, 0.0f, 0.0f, "%.2f")) {
+		if (ImGui::DragFloat("##Y", &vy, dragSpeed, 0.0f, 0.0f, axisFormat(1))) {
 			values.y = vy / safeScale;
 			syncRotQuatIfNeeded();
 			modified = true;
@@ -645,7 +662,7 @@ bool EditorSuite::DrawVec3Control(const std::string& label, Vector3& values, flo
 		ImGui::SameLine(0.0f, 2.0f);
 		ImGui::SetNextItemWidth(itemWidth);
 		float vz = values.z * safeScale;
-		if (ImGui::DragFloat("##Z", &vz, dragSpeed, 0.0f, 0.0f, "%.2f")) {
+		if (ImGui::DragFloat("##Z", &vz, dragSpeed, 0.0f, 0.0f, axisFormat(2))) {
 			values.z = vz / safeScale;
 			syncRotQuatIfNeeded();
 			modified = true;
@@ -664,14 +681,120 @@ bool EditorSuite::DrawVec3Control(const std::string& label, Vector3& values, flo
 }
 
 
-bool EditorSuite::DrawComponentHeader(const char* label, ComponentKind kind)
+void EditorSuite::DrawMixedMark(const char* key)
+{
+#ifdef USE_IMGUI
+	if (!IsMixedInSelection(key)) return;
+	ImGui::SameLine();
+	ImGui::TextDisabled(kMixedMark);
+	ImGui::SetItemTooltip("%s", Tr("The selected objects have different values"));
+#else
+	(void)key;
+#endif
+}
+
+bool EditorSuite::AcceptAssetPathDrop(std::string& path)
+{
+#ifdef USE_IMGUI
+	bool dropped = false;
+	if (ImGui::BeginDragDropTarget()) {
+		if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("RIZE_ASSET_PATH")) {
+			path.assign(static_cast<const char*>(payload->Data), strnlen(static_cast<const char*>(payload->Data), static_cast<size_t>(payload->DataSize)));
+			dropped = true;
+		}
+		ImGui::EndDragDropTarget();
+	}
+	return dropped;
+#else
+	(void)path;
+	return false;
+#endif
+}
+
+const char* EditorSuite::ComponentIcon(const ComponentInfo& info)
+{
+	switch (info.builtinKind) {
+	case static_cast<int>(ComponentKind::Mesh): return ICON_MD_VIEW_IN_AR;
+	case static_cast<int>(ComponentKind::BoxCollider): return ICON_MD_CHECK_BOX_OUTLINE_BLANK;
+	case static_cast<int>(ComponentKind::SphereCollider): return ICON_MD_RADIO_BUTTON_UNCHECKED;
+	case static_cast<int>(ComponentKind::Rigidbody): return ICON_MD_SPORTS_BASEBALL;
+	case static_cast<int>(ComponentKind::Camera): return ICON_MD_VIDEOCAM;
+	case static_cast<int>(ComponentKind::Light): return ICON_MD_LIGHTBULB;
+	case static_cast<int>(ComponentKind::AudioSource): return ICON_MD_VOLUME_UP;
+	case static_cast<int>(ComponentKind::Mapchip): return ICON_MD_GRID_ON;
+	default: break;
+	}
+	const auto has = [&](const char* word) { return info.name.find(word) != std::string::npos; };
+	if (has("Anim") || has("Bone")) return ICON_MD_DIRECTIONS_RUN;
+	if (has("Particle") || has("Trail") || has("Effect") || has("Decal")) return ICON_MD_AUTO_AWESOME;
+	if (has("Terrain")) return ICON_MD_TERRAIN;
+	if (has("Timeline")) return ICON_MD_MOVIE;
+	if (info.category == "Physics") return ICON_MD_SPORTS_BASEBALL;
+	if (info.category == "UI") return ICON_MD_DASHBOARD;
+	if (info.category == "Rendering") return ICON_MD_PALETTE;
+	return ICON_MD_EXTENSION;
+}
+
+bool EditorSuite::DrawComponentCard(const char* label, const char* icon, bool* enabled, const std::function<void()>& menu)
+{
+#ifdef USE_IMGUI
+	// Card header: [arrow icon name .......... [x] more]. The ### keeps the ID (and the open state) of the old header.
+	const std::string header = std::format("{}  {}###{}", icon, Tr(label), label);
+	ImGui::SetNextItemAllowOverlap();
+	const bool open = ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+	if (ImGui::BeginPopupContextItem()) {
+		menu();
+		ImGui::EndPopup();
+	}
+	const ImVec2 rMin = ImGui::GetItemRectMin();
+	const ImVec2 rMax = ImGui::GetItemRectMax();
+	const ImVec2 after = ImGui::GetCursorScreenPos();
+	const float h = rMax.y - rMin.y;
+	const float box = ImGui::GetFontSize();
+
+	ImGui::PushID(label);
+	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+	ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+	float x = rMax.x - h;
+	ImGui::SetCursorScreenPos(ImVec2(x, rMin.y));
+	if (ImGui::Button(ICON_MD_MORE_VERT, ImVec2(h, h))) ImGui::OpenPopup("##CardMenu");
+	ImGui::SetItemTooltip("%s", Tr("Component menu (also on right-click)"));
+	if (enabled) {
+		x -= box + ImGui::GetStyle().ItemSpacing.x;
+		ImGui::SetCursorScreenPos(ImVec2(x, rMin.y + (h - box) * 0.5f));
+		if (ImGui::Checkbox("##Enabled", enabled)) {
+			isSceneDirty_ = true;
+			PushUndoSnapshot();
+		}
+		ImGui::SetItemTooltip("%s", *enabled ? Tr("Enabled (click to disable)") : Tr("Disabled (click to enable)"));
+	}
+	ImGui::PopStyleColor();
+	ImGui::PopStyleVar();
+	if (ImGui::BeginPopup("##CardMenu")) {
+		menu();
+		ImGui::EndPopup();
+	}
+	ImGui::PopID();
+	ImGui::SetCursorScreenPos(after);
+	return open;
+#else
+	(void)label;
+	(void)icon;
+	(void)enabled;
+	(void)menu;
+	return false;
+#endif
+}
+
+bool EditorSuite::DrawComponentHeader(const char* label, ComponentKind kind, bool* enabled)
 {
 #ifdef USE_IMGUI
 	bool keep = true;
-	// Passing &keep adds the close (x) button on the right side of the header
-	const bool open = ImGui::CollapsingHeader(TrId(label), &keep, ImGuiTreeNodeFlags_DefaultOpen);
-	ImGui::SetItemTooltip("%s", Tr("Right-click or press x to remove this component"));
-	if (ImGui::BeginPopupContextItem()) {
+	const ComponentInfo* registered = nullptr;
+	for (const ComponentInfo& info : ComponentRegistry::Get().All()) {
+		if (info.builtinKind == static_cast<int>(kind)) { registered = &info; break; }
+	}
+	const bool open = DrawComponentCard(label, registered ? ComponentIcon(*registered) : ICON_MD_EXTENSION, enabled, [&]() {
 		if (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) {
 			GameObject& obj = gameObjects_[selectedObjectIndex_];
 			// Copy/paste go by registry name: some header labels differ ("Audio Source (XAudio2 + Media Foundation)")
@@ -690,8 +813,7 @@ bool EditorSuite::DrawComponentHeader(const char* label, ComponentKind kind)
 		if (ImGui::MenuItem(TrId("Remove Component"))) {
 			keep = false;
 		}
-		ImGui::EndPopup();
-	}
+	});
 	if (!keep) {
 		pendingComponentRemoval_ = static_cast<int>(kind);
 	}
@@ -699,6 +821,7 @@ bool EditorSuite::DrawComponentHeader(const char* label, ComponentKind kind)
 #else
 	(void)label;
 	(void)kind;
+	(void)enabled;
 	return false;
 #endif
 }
@@ -722,8 +845,6 @@ void EditorSuite::RemoveComponent(GameObject& obj, ComponentKind kind)
 		name = "Mesh Filter & Renderer";
 		obj.hasMesh = false;
 		obj.editObject3d.reset();
-		obj.gameObject3d.reset();
-		obj.shadowTransform.reset();
 		clearTypeIf({ GameObjectType::Cube, GameObjectType::Sphere, GameObjectType::Plane, GameObjectType::Quad });
 		break;
 	case ComponentKind::BoxCollider:

@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <memory>
 #include <filesystem>
+#include <functional>
 #include "math/VertexData.h"
 #include "math/MathUtil.h"
 #include "math/Frustum.h"
@@ -78,6 +79,9 @@ private:
 	struct PrivateTag {};
 
 public:
+	/// Skin matrices the GPU palette holds (gBones[128], Object3d::kMaxBones): influences of later bones are dropped at load
+	static constexpr uint32_t kMaxSkinBones = 128;
+
 	explicit Model(PrivateTag) {}
 	~Model();
 	static void StaticInitialize(DirectXCommon* dxCommon);
@@ -100,6 +104,9 @@ public:
 	// Vertices only, nothing bound: depth passes
 	void DrawGeometry(ID3D12GraphicsCommandList* cmdList, UINT instanceCount = 1);
 	const std::vector<MeshData>& GetMeshes() const { return meshes_; }
+	/// Changes the vertices of every mesh in place (same count) and uploads them to a new buffer; the old one waits for
+	/// the frames that may still draw it. For a model only one object uses (live terrain sculpting).
+	void UpdateVertices(const std::function<void(std::vector<VertexData>&)>& edit);
 	uint32_t GetTotalVertexCount() const;
 	uint32_t GetTotalTriangleCount() const;
 	void GetBounds(Vector3& outCenter, float& outMaxExtent) const;

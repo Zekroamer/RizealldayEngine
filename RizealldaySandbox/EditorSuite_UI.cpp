@@ -98,6 +98,7 @@ void EditorSuite::DrawEditorUI(float deltaTime)
 	if (showMergeConflictsWindow_) DrawMergeConflictsWindow();
 	else DiscardMergePreviews(); // closed without Apply: the scene shows mine again, the report stays
 	if (showUIEditorWindow_) DrawUIEditorWindow();
+	DrawCommandPalette(); // last: in front of every window
 #endif
 }
 
@@ -123,6 +124,68 @@ const char* EditorSuite::HierarchyIcon(const GameObject& obj)
 	if (obj.hasMesh) return ICON_MD_VIEW_IN_AR;
 	if (obj.hasAudioSource) return ICON_MD_VOLUME_UP;
 	return ICON_MD_CROP_FREE; // an empty frame: a group or a pivot
+}
+
+void EditorSuite::BeginStudioToolbar(const char* icon, const char* title, const std::string& asset, bool unsaved)
+{
+#ifdef USE_IMGUI
+	const ImGuiStyle& style = ImGui::GetStyle();
+	const ImVec2 at = ImGui::GetCursorScreenPos();
+	const float x0 = ImGui::GetWindowPos().x;
+	ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(x0, at.y - style.ItemSpacing.y * 0.5f),
+		ImVec2(x0 + ImGui::GetWindowWidth(), at.y + ImGui::GetFrameHeight() + style.ItemSpacing.y * 0.5f), ImGui::GetColorU32(ImGuiCol_MenuBarBg));
+	ImGui::AlignTextToFramePadding();
+	ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", icon);
+	ImGui::SameLine(0.0f, 4.0f);
+	ImGui::TextUnformatted(Tr(title));
+	if (!asset.empty()) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("|");
+		ImGui::SameLine();
+		const std::string name = std::filesystem::path(asset).filename().string();
+		ImGui::TextUnformatted(name.empty() ? asset.c_str() : name.c_str());
+		ImGui::SetItemTooltip("%s", asset.c_str());
+	}
+	if (unsaved) {
+		ImGui::SameLine(0.0f, 4.0f);
+		ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "\xE2\x97\x8F");
+		ImGui::SetItemTooltip("%s", Tr("Unsaved changes"));
+	}
+	ImGui::SameLine(0.0f, 16.0f);
+#else
+	(void)icon;
+	(void)title;
+	(void)asset;
+	(void)unsaved;
+#endif
+}
+
+void EditorSuite::EndStudioToolbar()
+{
+#ifdef USE_IMGUI
+	ImGui::SameLine(); // back onto the toolbar's line whether or not the last tool asked for it, then end it
+	ImGui::NewLine();
+	ImGui::Spacing();
+#endif
+}
+
+bool EditorSuite::StudioToolButton(const char* icon, const char* id, const char* tooltip, bool enabled)
+{
+#ifdef USE_IMGUI
+	ImGui::BeginDisabled(!enabled);
+	const float size = ImGui::GetFrameHeight();
+	const bool pressed = ImGui::Button(std::format("{}##{}", icon, id).c_str(), ImVec2(size, size));
+	ImGui::EndDisabled();
+	ImGui::SetItemTooltip("%s", tooltip);
+	ImGui::SameLine();
+	return pressed && enabled;
+#else
+	(void)icon;
+	(void)id;
+	(void)tooltip;
+	(void)enabled;
+	return false;
+#endif
 }
 
 const char* EditorSuite::AssetIcon(const std::string& filename)
@@ -578,8 +641,25 @@ void EditorSuite::DrawHierarchyPanel()
 		ImGui::SetItemTooltip("%s", Tr("Create a new GameObject (or right-click empty space)"));
 
 		ImGui::SameLine();
-		ImGui::SetNextItemWidth(-1.0f);
+		const float filterW = ImGui::GetFrameHeight();
+		ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - filterW - ImGui::GetStyle().ItemSpacing.x);
 		ImGui::InputTextWithHint("##SearchHierarchy", Tr("Search..."), hierarchySearchBuf_, sizeof(hierarchySearchBuf_));
+
+		// Type filter: a filtered list is flat, like a search
+		static const char* const kFilterNames[] = { "All", "Mesh", "Prefab", "Light", "Camera", "VFX", "UI" };
+		static_assert(std::size(kFilterNames) == static_cast<size_t>(HierarchyFilter::Count));
+		ImGui::SameLine();
+		const bool filtering = hierarchyFilter_ != HierarchyFilter::All;
+		if (filtering) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+		if (ImGui::Button(ICON_MD_FILTER_LIST "##HierarchyFilter", ImVec2(filterW, 0.0f))) ImGui::OpenPopup("##HierarchyFilterMenu");
+		if (filtering) ImGui::PopStyleColor();
+		ImGui::SetItemTooltip(Tr("Show only: %s"), Tr(kFilterNames[static_cast<int>(hierarchyFilter_)]));
+		if (ImGui::BeginPopup("##HierarchyFilterMenu")) {
+			for (int f = 0; f < static_cast<int>(HierarchyFilter::Count); ++f) {
+				if (ImGui::MenuItem(TrId(kFilterNames[f]), nullptr, static_cast<int>(hierarchyFilter_) == f)) hierarchyFilter_ = static_cast<HierarchyFilter>(f);
+			}
+			ImGui::EndPopup();
+		}
 
 		ImGui::Separator();
 
@@ -627,7 +707,7 @@ void EditorSuite::DrawHierarchyPanel()
 			}
 
 			if (nodeOpen) {
-				const bool searching = (hierarchySearchBuf_[0] != '\0');
+				const bool searching = (hierarchySearchBuf_[0] != '\0') || hierarchyFilter_ != HierarchyFilter::All;
 
 				// Reparenting is deferred until after the rows are drawn so the tree is not modified while iterating it
 				bool hasPendingReparent = false;
@@ -719,6 +799,8 @@ void EditorSuite::DrawHierarchyPanel()
 					const bool nodeIsOpen = conflictCount > 0 ? ImGui::TreeNodeEx("##Row", nodeFlags, "%s %s  (!)", rowIcon, obj.name.c_str())
 						: ImGui::TreeNodeEx("##Row", nodeFlags, "%s %s", rowIcon, obj.name.c_str());
 					if (coloured) ImGui::PopStyleColor();
+					const bool rowHovered = ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImVec2(ImGui::GetItemRectMin().x + rowW, ImGui::GetItemRectMax().y)) &&
+						ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
 					if (conflictCount > 0 && ImGui::IsItemHovered()) ImGui::SetTooltip("%s: %d %s", Tr("Merge conflict"), conflictCount, Tr("field(s)"));
 					if (obj.id == hierarchyScrollToId_) {
 						ImGui::SetScrollHereY(0.5f);
@@ -799,14 +881,21 @@ void EditorSuite::DrawHierarchyPanel()
 						ImGui::SameLine(typeX);
 						ImGui::TextDisabled("%s", typeName);
 					}
-					ImGui::SameLine(toggleX);
-					ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
-					if (ImGui::Checkbox("##Active", &obj.isActive)) {
-						isSceneDirty_ = true;
-						PushUndoSnapshot();
+					// Eye: shown while the row is hovered, and always on hidden objects so their state stays visible
+					if (rowHovered || !obj.isActive) {
+						ImGui::SameLine(toggleX);
+						ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+						ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+						ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(obj.isActive ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+						if (ImGui::SmallButton(obj.isActive ? ICON_MD_VISIBILITY "##Active" : ICON_MD_VISIBILITY_OFF "##Active")) {
+							obj.isActive = !obj.isActive;
+							isSceneDirty_ = true;
+							PushUndoSnapshot();
+						}
+						ImGui::PopStyleColor(2);
+						ImGui::PopStyleVar();
+						ImGui::SetItemTooltip("%s", obj.isActive ? Tr("Active (click to disable)") : Tr("Inactive (click to enable)"));
 					}
-					ImGui::PopStyleVar();
-					ImGui::SetItemTooltip(obj.isActive ? "Active (click to disable)" : "Inactive (click to enable)");
 
 					if (kids && nodeIsOpen) {
 						for (size_t child : *kids) {
@@ -831,6 +920,7 @@ void EditorSuite::DrawHierarchyPanel()
 				if (searching) {
 					for (size_t i = 0; i < gameObjects_.size(); ++i) {
 						if (gameObjects_[i].name.find(hierarchySearchBuf_) == std::string::npos) continue;
+						if (!HierarchyFilterMatches(gameObjects_[i], hierarchyFilter_)) continue;
 						drawRow(drawRow, i);
 					}
 				} else {
@@ -1009,6 +1099,7 @@ void EditorSuite::DrawHierarchyCreationMenu()
 		if (ImGui::MenuItem(TrId("Text"))) CreateUIObject(UIObjectKind::Text);
 		if (ImGui::MenuItem(TrId("Progress Bar"))) CreateUIObject(UIObjectKind::ProgressBar);
 		if (ImGui::MenuItem(TrId("Button"))) CreateUIObject(UIObjectKind::Button);
+		if (ImGui::MenuItem(TrId("Scroll View"))) CreateUIObject(UIObjectKind::ScrollView);
 		ImGui::EndMenu();
 	}
 
@@ -1053,14 +1144,25 @@ void EditorSuite::DrawViewportsPanel()
 			// TAB 2: GAME VIEW (Player Camera)
 			if (ImGui::BeginTabItem(TrId("Game"))) {
 				gameViewShown_ = true;
-				ImVec2 avail = ImGui::GetContentRegionAvail();
-				ImVec2 imgPos = ImGui::GetCursorScreenPos();
+				const ImVec2 area = ImGui::GetContentRegionAvail();
+				const ImVec2 areaPos = ImGui::GetCursorScreenPos();
+				// Aspect lock: the picture keeps the chosen shape inside the panel (bars around it), like the exported game's window
+				const ScenePicking::FitRect fit = ScenePicking::FitToAspect(area.x, area.y, ScenePicking::GameAspectValue(gameAspectChoice_));
+				const ImVec2 avail(fit.width, fit.height);
+				const ImVec2 imgPos(areaPos.x + fit.x, areaPos.y + fit.y);
+				if (fit.x > 0.0f || fit.y > 0.0f) ImGui::GetWindowDrawList()->AddRectFilled(areaPos, ImVec2(areaPos.x + area.x, areaPos.y + area.y), IM_COL32(0, 0, 0, 255));
+				ImGui::SetCursorScreenPos(imgPos);
 				ImGui::Image(ImTextureRef((ImTextureID)gameViewRT_.GetSrvGPUHandle().ptr), avail);
 				RecordGameViewRect(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectSize().x, ImGui::GetItemRectSize().y);
 
 				if (isTetrisActive_) {
 					DrawTetrisHUD(imgPos, avail);
 				}
+				const char* aspects[ScenePicking::kGameAspectCount] = { Tr("Free Aspect"), "16:9", "16:10", "4:3", "21:9" };
+				ImGui::SetCursorScreenPos(ImVec2(areaPos.x + area.x - 118.0f, areaPos.y + 6.0f));
+				ImGui::SetNextItemWidth(112.0f);
+				ImGui::Combo("##GameAspect", &gameAspectChoice_, aspects, ScenePicking::kGameAspectCount);
+				ImGui::SetItemTooltip("%s", Tr("Shape of the Game view. Free follows the panel; the others show the game as a window of that shape would."));
 				ImGui::EndTabItem();
 			}
 
@@ -1242,6 +1344,7 @@ void EditorSuite::DrawInteractiveSceneImage(const ImVec2& size)
 	ImGui::Image(ImTextureRef((ImTextureID)editViewRT_.GetSrvGPUHandle().ptr), size);
 
 	bool isHovered = ImGui::IsItemHovered();
+	AcceptSceneViewDrop(imgPos, size);
 
 	// Flight Camera Navigation (RMB held inside # Scene)
 	if (isHovered && ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
@@ -1252,7 +1355,7 @@ void EditorSuite::DrawInteractiveSceneImage(const ImVec2& size)
 		editorCamera_.rotation.x += mouseDelta.y * rotSpeed;
 		editorCamera_.rotation.x = std::clamp(editorCamera_.rotation.x, -1.5f, 1.5f);
 
-		float moveSpeed = 8.0f * io.DeltaTime;
+		float moveSpeed = sceneCameraSpeed_ * io.DeltaTime;
 		if (io.KeyShift) moveSpeed *= 2.5f;
 
 		Vector3 forward = { std::sin(editorCamera_.rotation.y), 0.0f, std::cos(editorCamera_.rotation.y) };
@@ -1276,14 +1379,17 @@ void EditorSuite::DrawInteractiveSceneImage(const ImVec2& size)
 		editorCamera_.translation.y += io.MouseDelta.y * panSpeed;
 	}
 
-	// Mouse Wheel Zoom
-	if (isHovered && io.MouseWheel != 0.0f) {
+	// Mouse Wheel Zoom (over the orientation widget the wheel sets the fly speed instead)
+	const ImVec2 widget = OrientationWidgetCenter(imgPos, size);
+	const bool overWidget = (io.MousePos.x - widget.x) * (io.MousePos.x - widget.x) + (io.MousePos.y - widget.y) * (io.MousePos.y - widget.y) < 36.0f * 36.0f;
+	if (isHovered && !overWidget && io.MouseWheel != 0.0f) {
 		Vector3 forward = { std::sin(editorCamera_.rotation.y), -std::sin(editorCamera_.rotation.x), std::cos(editorCamera_.rotation.y) };
 		editorCamera_.translation = editorCamera_.translation + (forward * (io.MouseWheel * 1.5f));
 	}
 
 	UpdateTerrainSculptInput(imgPos, size, isHovered);
 	DrawSceneViewOverlays(imgPos, size);
+	HandleSceneViewMouse(imgPos, size, isHovered);
 #else
 	(void)size;
 #endif

@@ -1,4 +1,4 @@
-#include "Object3d.hlsli"
+﻿#include "Object3d.hlsli"
 
 struct Material
 {
@@ -320,7 +320,8 @@ PixelShaderOutput main(VertexShaderOutput input)
 
     // The surface: Mesh Renderer colour x texture, or what a Mesh-domain Material Graph says
     float32_t4 surfaceColor = gMaterial.color * texColor;
-    float32_t3 surfaceEmissive = float32_t3(0.0f, 0.0f, 0.0f);
+    // The material's own glow, in every lighting mode (B28: only PBR added it, so an unlit PBR object lost it)
+    float32_t3 surfaceEmissive = gEmissiveMap.Sample(gSampler, uv).rgb * gMaterial.emissiveColor * gMaterial.emissiveStrength;
 #ifdef RIZE_MESH_GRAPH
     const MeshSurface surface = MeshGraphSurface(input);
     surfaceColor = float32_t4(surface.baseColor, surface.alpha);
@@ -440,11 +441,7 @@ PixelShaderOutput main(VertexShaderOutput input)
         const float32_t3 ambient = (irradiance + ambientColor * ambientIntensity) * diffuseColor
             + prefiltered * EnvironmentBrdf(F0, roughness, NdotV);
         pbrColor += ambient * environmentIntensity * orm.r;
-#ifdef RIZE_MESH_GRAPH
         pbrColor += surfaceEmissive;
-#else
-        pbrColor += gEmissiveMap.Sample(gSampler, uv).rgb * gMaterial.emissiveColor * gMaterial.emissiveStrength;
-#endif
         output.color = float32_t4(pbrColor, surfaceColor.a);
         return output;
     }

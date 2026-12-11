@@ -134,8 +134,7 @@ bool EditorSuite::GenerateTerrain(GameObject& obj, const TerrainHeights* sculpte
 	const std::string previous = obj.modelPath;
 	if (previous.find("_terrain") != std::string::npos && previous.rfind("Assets/Models/", 0) == 0) {
 		if (terrainPreviewBakes_.erase(previous) > 0) {
-			obj.editObject3d.reset(); // they point at the cached model released below
-			obj.gameObject3d.reset();
+			obj.editObject3d.reset(); // it points at the cached model released below
 			Model::ReleaseCached(currentProjectRoot_ / std::filesystem::path(previous));
 			std::filesystem::remove(currentProjectRoot_ / std::filesystem::path(previous), ec);
 			std::filesystem::remove(currentProjectRoot_ / std::filesystem::path(previous + ".meta"), ec);
@@ -151,7 +150,6 @@ bool EditorSuite::GenerateTerrain(GameObject& obj, const TerrainHeights* sculpte
 	obj.meshType = GameObject::MeshType::CustomModel;
 	obj.modelPath = assetPath;
 	obj.editObject3d.reset();
-	obj.gameObject3d.reset();
 	obj.isStatic = true;
 	obj.hasBoxCollider = false;
 	obj.hasSphereCollider = false;
@@ -164,6 +162,23 @@ bool EditorSuite::GenerateTerrain(GameObject& obj, const TerrainHeights* sculpte
 		undoMergeAllowed_ = false;
 	}
 	if (!sculpted) LogMessage(std::format("[Terrain] Generated {} ({} x {} vertices)", assetPath, heights.resolution, heights.resolution), 0);
+	return true;
+}
+
+bool EditorSuite::ShowTerrainSculptPreview(GameObject& obj)
+{
+	const TerrainSculptState& sculpt = terrainSculpt_;
+	const auto* terrain = obj.components.Get<TerrainComponent>(kTerrainComponent);
+	if (!terrain || sculpt.objectId != obj.id || currentProjectRoot_.empty()) return false;
+	// Never the stroke's starting mesh: Undo brings that file back, so its cached model must stay as it was
+	if (!terrainPreviewBakes_.contains(obj.modelPath)) {
+		const TerrainHeights heights = sculpt.heights;
+		return GenerateTerrain(obj, &heights, true);
+	}
+	const std::filesystem::path file = currentProjectRoot_ / std::filesystem::path(obj.modelPath);
+	Model* model = Model::CreateFromFile(file.parent_path().string(), file.filename().string());
+	if (!model) return false;
+	model->UpdateVertices([&](std::vector<VertexData>& vertices) { ApplyTerrainHeights(vertices, sculpt.heights, terrain->size, terrain->height); });
 	return true;
 }
 
@@ -365,12 +380,11 @@ void EditorSuite::UpdateTerrainSculptInput(const ImVec2& imagePos, const ImVec2&
 		const Vector3 farPoint = unprojectAt(1.0f);
 		SculptTerrainAt(sculpt.objectId, nearPoint, farPoint - nearPoint);
 		sculpt.brush = savedBrush;
-		// Show the shape while dragging, a few times a second (each bake writes a mesh file)
+		// Show the shape while dragging (an upload of the whole mesh, so not every frame)
 		const double now = ImGui::GetTime();
-		if (sculpt.changed && now - sculpt.lastBake > 0.15) {
+		if (sculpt.changed && now - sculpt.lastBake > 1.0 / 30.0) {
 			sculpt.lastBake = now;
-			const TerrainHeights heights = sculpt.heights;
-			GenerateTerrain(*selected, &heights, true);
+			ShowTerrainSculptPreview(*selected);
 		}
 	} else if (sculpt.changed && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
 		FinishTerrainSculpt();

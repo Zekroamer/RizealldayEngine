@@ -57,9 +57,9 @@ bool MergePrefabOverride(SceneJson::Json& node, const SceneJson::Json& old, cons
 			return true;
 		}
 		const std::string field = rest.substr(slash + 1);
-		const Json* oldField = (value && value->is_object()) ? SceneJson::Find(*value, field.c_str()) : nullptr;
-		if (!oldField || !components.contains(component) || !components[component].is_object()) return false;
-		components[component][field] = *oldField;
+		if (!value || !value->is_object() || !components.contains(component) || !components[component].is_object()) return false;
+		if (const Json* oldField = SceneJson::Find(*value, field.c_str())) components[component][field] = *oldField;
+		else components[component].erase(field); // the source does not have the field: neither may the node
 		return true;
 	}
 	if (const size_t slash = key.find('/'); slash != std::string::npos) {
@@ -70,9 +70,10 @@ bool MergePrefabOverride(SceneJson::Json& node, const SceneJson::Json& old, cons
 		node[name][axis] = (*value)[axis];
 		return true;
 	}
-	const Json* value = SceneJson::Find(old, key.c_str());
-	if (!value) return false;
-	node[key] = *value;
+	// Not written by the source (a cleared asset with no GUID, a value at its default such as outlineWidth 0):
+	// the node must not keep its own, or e.g. the base's textureGuid brings the base texture back
+	if (const Json* value = SceneJson::Find(old, key.c_str())) node[key] = *value;
+	else node.erase(key);
 	return true;
 }
 

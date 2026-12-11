@@ -126,6 +126,12 @@ void EditorSuite::DrawEffectStudioWindow()
 	// One preview owner: the effect in the Viewer, or the open graph (on its own, or from Advanced)
 	previewLastUsed_ = studioShowsEffect_ && !graphShown() ? PreviewClaimant::EffectEditor : PreviewClaimant::GraphWindow;
 
+	if (studioShowsEffect_) {
+		BeginStudioToolbar(ICON_MD_AUTO_AWESOME, "Effect", prefabMode_.active ? prefabMode_.prefab : root->name, isSceneDirty_);
+		ImGui::TextDisabled("%s", Tr("Pick a node on the left, edit it on the right; the timeline below sets when each node plays."));
+		EndStudioToolbar();
+	}
+
 	// ---- Areas ----
 	constexpr float kDivider = 6.0f;
 	const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -539,21 +545,15 @@ void EditorSuite::DrawShaderCodePane()
 #ifdef USE_IMGUI
 	// Toolbar: save, close, what the compiler says
 	const bool edited = shaderEditorText_ != shaderEditorSavedText_;
-	ImGui::BeginDisabled(!edited);
-	if (ImGui::Button(TrId("Save"))) SaveShaderFile();
-	ImGui::EndDisabled();
-	ImGui::SetItemTooltip("%s", Tr("Ctrl+S. Every graph that calls a function of this file is rebuilt."));
-	ImGui::SameLine();
-	if (ImGui::Button(TrId("Close##ShaderFile"))) {
+	BeginStudioToolbar(ICON_MD_CODE, "Shader File", shaderEditorPath_, edited);
+	if (StudioToolButton(ICON_MD_SAVE, "ShaderSave", Tr("Save (Ctrl+S). Every graph that calls a function of this file is rebuilt."), edited)) SaveShaderFile();
+	if (StudioToolButton(ICON_MD_CLOSE, "ShaderClose", Tr("Close the file (it is saved first)"))) {
+		EndStudioToolbar();
 		CloseShaderFile();
 		return;
 	}
-	ImGui::SameLine();
-	ImGui::TextDisabled("%s", shaderEditorPath_.c_str());
-	if (shaderEditorErrors_.empty()) {
-		ImGui::SameLine();
-		ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.5f, 1.0f), "%s", Tr("Compiles"));
-	}
+	if (shaderEditorErrors_.empty()) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.5f, 1.0f), "%s", Tr("Compiles"));
+	EndStudioToolbar();
 	for (size_t i = 0; i < shaderEditorErrors_.size() && i < 4; ++i) {
 		const ShaderFileError& e = shaderEditorErrors_[i];
 		const std::string text = e.line > 0 ? std::format("{} {}: {}", Tr("Line"), e.line, e.message) : e.message;

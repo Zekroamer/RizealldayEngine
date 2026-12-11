@@ -34,7 +34,7 @@ bool EditorSuite::UIElementRect(uint32_t id, const UILayout::Rect& canvasRect, U
 		o = o->parentId >= 0 ? FindGameObjectById(static_cast<uint32_t>(o->parentId), false) : nullptr;
 	}
 	if (!o || chain.empty()) return false;
-	const float scale = UILayout::CanvasScale(canvasRect.height);
+	const float scale = UILayout::CanvasScale(canvasRect.width, canvasRect.height);
 	UILayout::Rect parent = canvasRect;
 	for (size_t i = chain.size(); i-- > 1;) parent = UILayout::Place(parent, *chain[i], scale);
 	rect = UILayout::Place(parent, *chain[0], scale);
@@ -47,7 +47,7 @@ std::vector<std::pair<uint32_t, UILayout::Rect>> EditorSuite::UIEditorElementRec
 	std::vector<std::pair<uint32_t, UILayout::Rect>> out;
 	const GameObject* canvas = FindGameObjectById(canvasId, false);
 	if (!canvas) return out;
-	const float scale = UILayout::CanvasScale(canvasRect.height);
+	const float scale = UILayout::CanvasScale(canvasRect.width, canvasRect.height);
 	const auto visit = [&](auto& self, const GameObject& parent, const UILayout::Rect& parentRect, int depth) -> void {
 		if (depth > 64) return;
 		for (const uint32_t childId : parent.childrenIds) {
@@ -68,7 +68,7 @@ bool EditorSuite::MoveUIElement(uint32_t id, float dx, float dy, const UILayout:
 {
 	UILayout::Rect r;
 	if (!UIElementRect(id, canvasRect, r)) return false;
-	UIEditing::Move(*FindGameObjectById(id, false)->components.Get<UIRectComponent>(kUIRectComponent), dx, dy, UILayout::CanvasScale(canvasRect.height));
+	UIEditing::Move(*FindGameObjectById(id, false)->components.Get<UIRectComponent>(kUIRectComponent), dx, dy, UILayout::CanvasScale(canvasRect.width, canvasRect.height));
 	isSceneDirty_ = true;
 	return true;
 }
@@ -78,7 +78,7 @@ bool EditorSuite::ResizeUIElement(uint32_t id, int edges, float dx, float dy, co
 	UILayout::Rect r, parent;
 	if (!UIElementRect(id, canvasRect, r, &parent)) return false;
 	UIEditing::Resize(*FindGameObjectById(id, false)->components.Get<UIRectComponent>(kUIRectComponent), parent,
-		UILayout::CanvasScale(canvasRect.height), edges, dx, dy);
+		UILayout::CanvasScale(canvasRect.width, canvasRect.height), edges, dx, dy);
 	isSceneDirty_ = true;
 	return true;
 }
@@ -89,7 +89,7 @@ bool EditorSuite::ApplyUIAnchorPreset(uint32_t id, int column, int row)
 	UILayout::Rect r, parent;
 	if (!UIElementRect(id, canvas, r, &parent)) return false;
 	UIEditing::ApplyAnchorPreset(*FindGameObjectById(id, false)->components.Get<UIRectComponent>(kUIRectComponent), parent,
-		UILayout::CanvasScale(canvas.height), column, row);
+		UILayout::CanvasScale(canvas.width, canvas.height), column, row);
 	isSceneDirty_ = true;
 	PushUndoSnapshot();
 	return true;
@@ -151,20 +151,19 @@ void EditorSuite::DrawUIEditorWindow()
 		ImGui::End();
 		return;
 	}
+	const uint32_t canvasId = UIEditorCanvasId();
+	const GameObject* canvasObj = canvasId ? FindGameObjectById(canvasId, false) : nullptr;
+	BeginStudioToolbar(ICON_MD_DASHBOARD, "UI Editor", canvasObj ? canvasObj->name : std::string(), false);
 	static const char* const kAspects[] = { "16:9", "16:10", "4:3" };
 	ImGui::SetNextItemWidth(100.0f);
 	ImGui::Combo(TrId("Aspect"), &uiEditorAspect_, kAspects, IM_ARRAYSIZE(kAspects));
 	uiEditorAspect_ = std::clamp(uiEditorAspect_, 0, 2);
-
-	const uint32_t canvasId = UIEditorCanvasId();
-	const GameObject* canvasObj = canvasId ? FindGameObjectById(canvasId, false) : nullptr;
+	EndStudioToolbar();
 	if (!canvasObj) {
 		ImGui::TextWrapped("%s", Tr("No canvas in the scene. Add one with GameObject > UI > Canvas."));
 		ImGui::End();
 		return;
 	}
-	ImGui::SameLine();
-	ImGui::TextDisabled("%s", canvasObj->name.c_str());
 
 	const ImVec2 avail = ImGui::GetContentRegionAvail();
 	const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -189,7 +188,7 @@ void EditorSuite::DrawUIEditorWindow()
 	dl->PushClipRect(c0, c1, true);
 
 	// The elements with their look, roughly as the Game view draws them (textures as their tint)
-	const float scale = UILayout::CanvasScale(canvas.height);
+	const float scale = UILayout::CanvasScale(canvas.width, canvas.height);
 	const auto elements = UIEditorElementRects(canvasId, canvas);
 	for (const auto& [id, r] : elements) {
 		const GameObject* obj = FindGameObjectById(id, false);

@@ -572,7 +572,7 @@ namespace {
 	}
 
 	/// ItemOperations.OpenFile(file) + MainWindow.Activate()
-	bool DteOpenFile(IDispatch* dte, const std::filesystem::path& file)
+	bool DteOpenFile(IDispatch* dte, const std::filesystem::path& file, int line = 0)
 	{
 		Microsoft::WRL::ComPtr<IDispatch> itemOps = DispGetObject(dte, L"ItemOperations");
 		if (!itemOps) return false;
@@ -582,6 +582,19 @@ namespace {
 		arg.bstrVal = SysAllocString(file.wstring().c_str());
 		const bool opened = DispInvoke(itemOps.Get(), L"OpenFile", DISPATCH_METHOD, &arg, 1, nullptr);
 		VariantClear(&arg);
+		if (opened && line > 0) {
+			// DTE.ExecuteCommand("Edit.GoTo", "<line>"): arguments go in reverse order
+			VARIANT go[2];
+			VariantInit(&go[0]);
+			VariantInit(&go[1]);
+			go[0].vt = VT_BSTR;
+			go[0].bstrVal = SysAllocString(std::to_wstring(line).c_str());
+			go[1].vt = VT_BSTR;
+			go[1].bstrVal = SysAllocString(L"Edit.GoTo");
+			DispInvoke(dte, L"ExecuteCommand", DISPATCH_METHOD, go, 2, nullptr);
+			VariantClear(&go[0]);
+			VariantClear(&go[1]);
+		}
 		if (Microsoft::WRL::ComPtr<IDispatch> mainWindow = DispGetObject(dte, L"MainWindow")) {
 			DispInvoke(mainWindow.Get(), L"Activate", DISPATCH_METHOD, nullptr, 0, nullptr);
 		}
@@ -603,7 +616,7 @@ namespace {
 
 // Opens a script inside the scripts solution (engine or project), so IntelliSense knows the GameScripts include paths
 // (a file opened on its own lands in "Miscellaneous Files" and gets no completion for ScriptAPI.h).
-void EditorSuite::OpenFileInVisualStudio(const std::filesystem::path& filePath)
+void EditorSuite::OpenFileInVisualStudio(const std::filesystem::path& filePath, int line)
 {
 	std::error_code ec;
 	if (!std::filesystem::exists(filePath, ec)) {
@@ -615,7 +628,7 @@ void EditorSuite::OpenFileInVisualStudio(const std::filesystem::path& filePath)
 	if (ec) absFile = std::filesystem::absolute(filePath, ec);
 
 	const std::filesystem::path solution = ResolveSolutionFilePath();
-	std::thread([this, absFile, solution]() {
+	std::thread([this, absFile, solution, line]() {
 		auto logAsync = [this](const std::string& text, int type = 0) {
 			std::lock_guard<std::mutex> lock(buildLogMutex_);
 			pendingBuildLogs_.push_back({ text, type });
@@ -628,7 +641,7 @@ void EditorSuite::OpenFileInVisualStudio(const std::filesystem::path& filePath)
 		// 1. A Visual Studio that already has the engine solution open
 		auto openInSolutionInstance = [&]() {
 			for (const auto& dte : RunningVisualStudios()) {
-				if (SamePath(DteSolutionPath(dte.Get()), solution) && DteOpenFile(dte.Get(), absFile)) return true;
+				if (SamePath(DteSolutionPath(dte.Get()), solution) && DteOpenFile(dte.Get(), absFile, line)) return true;
 			}
 			return false;
 		};
@@ -674,7 +687,7 @@ void EditorSuite::OpenFileInVisualStudio(const std::filesystem::path& filePath)
 		// 3. No solution found: any running Visual Studio
 		if (!opened && comInitialized) {
 			for (const auto& dte : RunningVisualStudios()) {
-				if (DteOpenFile(dte.Get(), absFile)) {
+				if (DteOpenFile(dte.Get(), absFile, line)) {
 					opened = true;
 					logAsync(std::format("[Scripts] Opened '{}' outside the engine solution (IntelliSense may be limited).", fileName), 1);
 					break;

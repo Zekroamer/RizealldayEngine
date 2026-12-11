@@ -2,8 +2,16 @@
 #include "base/Log.h"
 #include "base/ConvertString.h"
 #include <filesystem>
+#include <fstream>
 #include <vector>
 namespace {
+	uint64_t Fnv(const void* data, size_t size, uint64_t hash)
+	{
+		const auto* bytes = static_cast<const uint8_t*>(data);
+		for (size_t i = 0; i < size; ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
+		return hash;
+	}
+
 #ifdef USE_IMGUI
 	// Editor builds: debuggable shaders (PIX shows the source) and fast compiles while editing graphs
 	constexpr LPCWSTR kShaderBuildFlags[] = { L"-Zi", L"-Qembed_debug", L"-Od" };
@@ -24,6 +32,59 @@ void DXCManager::Initialize()
 
 	hr = dxcUtils->CreateDefaultIncludeHandler(&includeHandler);
 	assert(SUCCEEDED(hr));
+#ifndef USE_IMGUI
+	// shortcut: a game installed in a read-only folder cannot write it and compiles every start; move it to LOCALAPPDATA if games ship that way
+	SetCacheDirectory("shaders/cache");
+#endif
+}
+
+uint64_t DXCManager::CacheKey(const void* source, size_t size, const std::wstring& profile, const std::vector<std::wstring>& includeDirs) const
+{
+	uint64_t key = Fnv(source, size, 1469598103934665603ull);
+	key = Fnv(profile.data(), profile.size() * sizeof(wchar_t), key);
+	for (LPCWSTR flag : kShaderBuildFlags) key = Fnv(flag, wcslen(flag) * sizeof(wchar_t), key);
+	// Any file an #include may reach: its name, size and write time
+	std::error_code ec;
+	for (const std::wstring& dir : includeDirs) {
+		for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+			if (!entry.is_regular_file(ec)) continue;
+			const std::wstring name = entry.path().filename().wstring();
+			const uint64_t stamp[2] = { static_cast<uint64_t>(entry.file_size(ec)), static_cast<uint64_t>(entry.last_write_time(ec).time_since_epoch().count()) };
+			key = Fnv(name.data(), name.size() * sizeof(wchar_t), key);
+			key = Fnv(stamp, sizeof(stamp), key);
+		}
+	}
+	return key;
+}
+
+Microsoft::WRL::ComPtr<IDxcBlob> DXCManager::LoadCached(uint64_t key)
+{
+	if (cacheDir_.empty() || !dxcUtils) return nullptr;
+	std::ifstream file(cacheDir_ / std::format("{:016x}.dxil", key), std::ios::binary);
+	if (!file) return nullptr;
+	const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	Microsoft::WRL::ComPtr<IDxcBlobEncoding> blob;
+	if (bytes.empty() || FAILED(dxcUtils->CreateBlob(bytes.data(), static_cast<UINT32>(bytes.size()), DXC_CP_ACP, &blob))) return nullptr;
+	++cacheHits_;
+	return blob;
+}
+
+void DXCManager::SaveCached(uint64_t key, IDxcBlob* blob) const
+{
+	if (cacheDir_.empty() || !blob) return;
+	std::error_code ec;
+	std::filesystem::create_directories(cacheDir_, ec);
+	// Written beside and renamed, so a crash never leaves half a shader that a later start would load
+	const std::filesystem::path target = cacheDir_ / std::format("{:016x}.dxil", key);
+	const std::filesystem::path temp = target.string() + ".tmp";
+	{
+		std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+		if (!file) return;
+		file.write(static_cast<const char*>(blob->GetBufferPointer()), static_cast<std::streamsize>(blob->GetBufferSize()));
+		if (!file) return;
+	}
+	std::filesystem::rename(temp, target, ec);
+	if (ec) std::filesystem::remove(temp, ec);
 }
 
 Microsoft::WRL::ComPtr<IDxcBlob> DXCManager::CompileShader(const std::wstring& filePath, const wchar_t* profile, IDxcUtils* dxcUtils, IDxcCompiler3* dxcCompiler, IDxcIncludeHandler* includeHandler)
@@ -98,6 +159,8 @@ Microsoft::WRL::ComPtr<IDxcBlob> DXCManager::CompileShader(const std::wstring& f
 	// Extract directory for include resolving
 	std::filesystem::path shaderPath(resolvedPath);
 	std::wstring includeDir = shaderPath.parent_path().wstring();
+	const uint64_t cacheKey = cacheDir_.empty() ? 0 : CacheKey(shaderSourceBuffer.Ptr, shaderSourceBuffer.Size, profile, { includeDir });
+	if (Microsoft::WRL::ComPtr<IDxcBlob> cached = cacheDir_.empty() ? nullptr : LoadCached(cacheKey)) return cached;
 
 	// Compile arguments
 	std::vector<LPCWSTR> arguments;
@@ -131,6 +194,7 @@ Microsoft::WRL::ComPtr<IDxcBlob> DXCManager::CompileShader(const std::wstring& f
 	hr = shaderResult->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&compiledShader), nullptr);
 	assert(SUCCEEDED(hr));
 	logger->logOutput(std::format("Shader Compile Succeeded, Path: {}, profile: {}\n", converter.ConvertString(resolvedPath), converter.ConvertString(profile)));
+	if (!cacheDir_.empty()) SaveCached(cacheKey, compiledShader.Get());
 
 	return compiledShader;
 }
@@ -156,6 +220,8 @@ Microsoft::WRL::ComPtr<IDxcBlob> DXCManager::TryCompileShaderSource(const std::s
 		if (error) *error = "The shader compiler is not initialized";
 		return nullptr;
 	}
+	const uint64_t cacheKey = cacheDir_.empty() ? 0 : CacheKey(source.data(), source.size(), profile, { includeDir, L"shaders" });
+	if (Microsoft::WRL::ComPtr<IDxcBlob> cached = cacheDir_.empty() ? nullptr : LoadCached(cacheKey)) return cached;
 	DxcBuffer buffer{ source.data(), source.size(), DXC_CP_UTF8 };
 	// Same arguments as CompileShader
 #ifdef USE_IMGUI
@@ -175,5 +241,6 @@ Microsoft::WRL::ComPtr<IDxcBlob> DXCManager::TryCompileShaderSource(const std::s
 	Microsoft::WRL::ComPtr<IDxcBlob> compiled;
 	result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&compiled), nullptr);
 	if (!compiled && error) *error = "No shader object produced for " + converter.ConvertString(name);
+	if (compiled) SaveCached(cacheKey, compiled.Get());
 	return compiled;
 }

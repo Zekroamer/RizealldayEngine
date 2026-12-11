@@ -192,7 +192,7 @@ Model* EditorSuite::ResolveClipModelPath(const std::string& clipModel)
 
 void EditorSuite::ApplyAnimatorState(GameObject& obj, const AnimatorComponent& animator, const AnimState& state, float fadeSeconds)
 {
-	if (!obj.editObject3d) return;
+	if (!EnsureEditObject3d(obj)) return;
 	if (!state.blendClips.empty()) {
 		std::vector<AnimationPlayer::Track::BlendClip> clips;
 		Model* model = obj.editObject3d->GetModel();
@@ -219,7 +219,7 @@ void EditorSuite::UpdateAnimations(float deltaTime, bool runStateMachines)
 	RIZE_PROFILE_CPU("Animation");
 	std::vector<std::pair<uint32_t, std::string>> events;
 	for (GameObject& obj : gameObjects_) {
-		if (!obj.isActive || !obj.editObject3d) continue;
+		if (!obj.isActive || !EnsureEditObject3d(obj)) continue;
 		Object3d& o3d = *obj.editObject3d;
 		Model* model = o3d.GetModel();
 		if (!model || !model->HasBones()) continue;
@@ -232,14 +232,13 @@ void EditorSuite::UpdateAnimations(float deltaTime, bool runStateMachines)
 			AnimationPlayer& player = o3d.GetAnimationPlayer();
 			player.SetRootMotion(runStateMachines && animator->rootMotion);
 			const auto updateBlend = [&](const AnimState& state) {
-				std::vector<AnimationPlayer::Track::BlendClip>& clips = player.Current().blend;
-				if (clips.size() != state.blendClips.size()) return;
+				if (player.Current().blend.size() != state.blendClips.size()) return;
 				const auto valueOf = [&](const std::string& name) {
 					const AnimParameter* parameter = controller->FindParameter(name);
 					return runStateMachines ? animator->runtime.GetValue(name) : (parameter ? parameter->defaultValue : 0.0f);
 				};
 				state.BlendWeights(valueOf(state.blendParameter), state.IsBlend2D() ? valueOf(state.blendParameterY) : 0.0f, blendWeights_);
-				for (size_t i = 0; i < clips.size(); ++i) clips[i].weight = blendWeights_[i];
+				player.SetBlendWeights(blendWeights_, model);
 			};
 			if (runStateMachines) {
 				AnimatorRuntime& rt = animator->runtime;
@@ -318,7 +317,8 @@ void EditorSuite::ApplyRootMotion(GameObject& obj, AnimationPlayer& player, cons
 GameObject* EditorSuite::FindAnimatedObject(uint32_t id, Model*& outModel)
 {
 	GameObject* obj = FindGameObjectById(id, false);
-	outModel = (obj && obj->editObject3d) ? obj->editObject3d->GetModel() : nullptr;
+	Object3d* o3d = obj ? EnsureEditObject3d(*obj) : nullptr;
+	outModel = o3d ? o3d->GetModel() : nullptr;
 	return (outModel && outModel->HasBones()) ? obj : nullptr;
 }
 
@@ -431,7 +431,7 @@ bool EditorSuite::ScriptSetRagdoll(uint32_t id, bool enabled)
 		part.parent = bone.parentPart;
 		parts.push_back(part);
 	}
-	ragdoll.handle = physicsWorld_->CreateRagdoll(parts);
+	ragdoll.handle = physicsWorld_->CreateRagdoll(parts, id); // queries hit the parts as this object
 	std::vector<Physics::BodyState> states;
 	physicsWorld_->GetRagdollPose(ragdoll.handle, states);
 	if (states.size() != bones.size()) return false;

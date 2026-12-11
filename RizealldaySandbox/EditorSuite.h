@@ -21,6 +21,9 @@
 #include "StudioLayout.h"
 #include "EditorLayout.h"
 #include "SceneTabs.h"
+#include "ScenePicking.h"
+#include "ProjectBrowser.h"
+#include "EditorCommandPalette.h"
 #include <atomic>
 #include <future>
 #include "Timeline.h"
@@ -45,7 +48,7 @@
 #include "AssetDatabase.h"
 #include "AnimatorController.h"
 #include "InputActions.h"
-#include "NavGrid.h"
+#include "navigation/NavMesh.h"
 #include "SceneMerge.h"
 #include "GitBranches.h"
 #ifdef USE_IMGUI
@@ -183,9 +186,7 @@ struct GameObject {
 	float uvRotation = 0.0f;
 	float outlineWidth = 0.0f;                         // Mesh Renderer outline (world units, 0 = none)
 	Vector4 outlineColor = { 0.0f, 0.0f, 0.0f, 1.0f };
-	std::unique_ptr<Object3d> editObject3d;
-	std::unique_ptr<Object3d> gameObject3d;
-	std::unique_ptr<WorldTransform> shadowTransform;
+	std::unique_ptr<Object3d> editObject3d; // draws the object in every view (each view sets it up again before drawing)
 
 	// Animator / Skeletal Animation Component
 	int animationIndex = 0;
@@ -440,7 +441,9 @@ public:
 	int uiEditorDragEdges_ = -1; // -1 = no drag, 0 = move, else UIEditing::Edge flags
 	void DrawUIEditorWindow();
 	/// Every active UI element with its screen rectangle, in draw order (later = on top), for a view of this size (pixels)
-	void ForEachGameUIElement(float viewWidth, float viewHeight, const std::function<void(const GameObject&, const UILayout::Rect&)>& fn);
+	/// Every drawn UI element in draw order with its rectangle and the area it may show in (`clip`: the view, or the
+	/// overlap of the Scroll Views around it). Keeps each Scroll View's `scroll` within its children.
+	void ForEachGameUIElement(float viewWidth, float viewHeight, const std::function<void(const GameObject&, const UILayout::Rect& rect, const UILayout::Rect& clip)>& fn);
 	/// Topmost active UI element under a view pixel, or nullptr. Shared by button input and the UI Editor.
 	const GameObject* HitTestGameUI(float x, float y, float viewWidth, float viewHeight);
 	/// UI Button hover / press / click for one frame. Clicks call ScriptBase::OnUIButton only in Play and the exported game.
@@ -452,6 +455,7 @@ public:
 	uint32_t uiPressedId_ = 0;        // UI Button the left button went down on
 	uint32_t uiSelectedButtonId_ = 0; // set by scripts (SelectUIButton): drawn as hovered, clicked by Enter / pad A
 	bool uiPointerWasDown_ = false;
+	bool uiStickWasTilted_ = false; // the left stick moves the UI focus once per tilt
 	/// During Play: advances every Timeline component and applies its tracks and events
 	void UpdateTimelines(float deltaTime);
 	std::shared_ptr<Timeline> GetTimeline(const std::string& assetPath);
@@ -459,6 +463,11 @@ public:
 	std::string CreateTimelineAsset(const std::string& name);
 	void ApplyTimeline(const Timeline& timeline, float time);
 	void DrawTimelineWindow();
+	/// Timeline window preview: remembers the transforms of the timeline's objects, then lets the window move them; Stop puts them back
+	void BeginTimelinePreview(const Timeline& timeline, uint32_t ownerId);
+	void StopTimelinePreview();
+	/// Stops the preview outside Edit, when the window is closed, or when another object than its owner is selected
+	void SyncTimelinePreview();
 	/// Bakes the object's Terrain component into a mesh file and makes it the object's model. False: nothing changed.
 	/// heights: what to bake (a sculpt in progress); null = from the component (sculpted data, heightmap or noise)
 	/// preview: a bake shown while dragging a brush (replaced, not kept for Undo)
@@ -473,6 +482,8 @@ public:
 	bool SculptTerrainAt(uint32_t objectId, const Vector3& rayOrigin, const Vector3& rayDirection);
 	/// Writes the sculpted heights next to the scene's assets and bakes the mesh once more
 	bool FinishTerrainSculpt();
+	/// Shows the stroke in progress: the first call bakes a preview mesh of its own, later ones move its vertices (no file)
+	bool ShowTerrainSculptPreview(GameObject& obj);
 	/// Points of the brush circle on the surface (world space), around where the ray meets the terrain
 	bool TerrainBrushOutline(uint32_t objectId, const Vector3& rayOrigin, const Vector3& rayDirection, std::vector<Vector3>& ring);
 	bool HitSculptedTerrain(const GameObject& obj, const TerrainComponent& terrain, const Vector3& rayOrigin, const Vector3& rayDirection, float& u, float& v);
@@ -561,7 +572,9 @@ public:
 	// Effect Editor layer list (selected, undoable). Layers are children of the effect root.
 	enum class EffectLayerKind { Particles, Trail, Mesh, Decal, Empty, Model, Screen }; // Node Tree: Sprite, Ribbon, Mesh, Decal, Empty, Model (mesh particles), Screen
 	/// Mesh / Decal layers outside their time window are not drawn (an effect evaluated this session)
-	bool EffectLayerHidden(uint32_t objectId) const { return effectHiddenLayers_.count(objectId) > 0; }
+	bool EffectLayerHidden(uint32_t objectId) const { return effectHiddenLayers_.count(objectId) > 0 || EffectPreviewSilenced(objectId); }
+	/// Muted (or not the solo) in the previewed effect: not drawn at all, also while the preview is paused
+	bool EffectPreviewSilenced(uint32_t objectId) const;
 	/// What Effect Curves multiply the layer's scale / decal opacity by now (1 = unchanged)
 	float EffectLayerScale(uint32_t objectId) const { const auto it = effectLayerScale_.find(objectId); return it != effectLayerScale_.end() ? it->second : 1.0f; }
 	float EffectLayerOpacity(uint32_t objectId) const { const auto it = effectLayerOpacity_.find(objectId); return it != effectLayerOpacity_.end() ? it->second : 1.0f; }
@@ -675,6 +688,8 @@ public:
 	PostProcessSettings EffectivePostSettings() const;
 	void DrawAnimatorWindow();
 	void DrawSkeletonOverlay(const ImVec2& vpPos, const ImVec2& vpSize);
+	/// Scene view "Nav" toggle: the navigation mesh FindPath uses; rebuilt in Edit when Static colliders change
+	void DrawNavMeshOverlay(const ImVec2& vpPos, const ImVec2& vpSize);
 	// Animator window helpers (EditorSuite_AnimatorWindow.cpp)
 	void AnimatorCommit();
 	void AnimatorLoadWorking(const std::string& assetPath);
@@ -690,6 +705,8 @@ public:
 	void ComputeBoxColliderCorners(const GameObject& obj, Vector3 outCorners[8]) const;
 	void ComputeSphereColliderWorld(const GameObject& obj, Vector3& outCenter, float& outRadius) const;
 	bool ComputeCapsuleColliderWorld(const GameObject& obj, Vector3& outCenter, float& outRadius, float& outHalfHeight) const;
+	/// An enabled box, sphere, capsule or mesh collider (a Rigidbody alone only has a tiny body to move with)
+	static bool HasEnabledCollider(const GameObject& obj);
 	Vector3 GetWorldPositionOf(const GameObject& obj) const;
 	// Gizmo math, snapping, local/world axes, and camera framing (EditorSuite_Gizmos.cpp)
 	static float SnapValue(float value, float step);
@@ -701,7 +718,20 @@ public:
 	static float ProjectGizmoDrag(const ImVec2& mouseDelta, const ImVec2& screenAxisFromOrigin, float probeMeters = 1.0f);
 	void GetGizmoAxes(const GameObject& obj, Vector3& outAxisX, Vector3& outAxisY, Vector3& outAxisZ) const;
 	bool FocusSelectedObject();
-	bool AcceptQueryHit(uint32_t id, uint32_t layerMask, uint32_t ignoreId, const std::unordered_set<uint32_t>& excluded) const;
+	// Scene view mouse (U3, EditorSuite_ScenePicking.cpp). ndc: -1..1, y up. The camera's matrices must be current.
+	std::vector<ScenePicking::Hit> PickObjectsAt(const Camera& camera, float ndcX, float ndcY);
+	/// Click: the nearest object under the point (cycle = the one behind the selected one). additive = Ctrl/Shift. Nothing hit clears.
+	uint32_t ClickSelect(const Camera& camera, float ndcX, float ndcY, bool additive, bool cycle);
+	/// Selection box: objects whose centre is inside. additive keeps the current selection.
+	void BoxSelect(const Camera& camera, float ndcAX, float ndcAY, float ndcBX, float ndcBY, bool additive);
+	/// A Project asset dropped on the Scene view (Edit only): prefab / model placed there, scene opened, screen graph added to the
+	/// scene, texture / .material.json / mesh or particle graph onto the object under the point. False = nothing took it.
+	bool DropAssetInScene(const std::string& assetPath, const Camera& camera, float ndcX, float ndcY);
+	/// A new object showing the model, standing on `position`; records undo. Returns its id.
+	uint32_t SpawnModelObject(const std::string& modelPath, const Vector3& position);
+	/// Orientation widget: the Scene camera looks from that side at the selection (else at the point 10 m ahead).
+	void SetSceneViewSide(ScenePicking::ViewSide side);
+	bool AcceptQueryHit(uint32_t id, uint32_t layerMask, uint32_t ignoreId, const std::vector<uint32_t>& excluded) const; // excluded: sorted
 	bool ScriptRaycast(const Vector3& origin, const Vector3& direction, float maxDistance, uint32_t layerMask, uint32_t ignoreId, ScriptRaycastHit& outHit);
 	bool ScriptPlayAnimationLayer(uint32_t id, int layer, const char* clipName, const char* maskBone, bool loop, float speed, float fadeSeconds);
 	bool ScriptStopAnimationLayer(uint32_t id, int layer, float fadeSeconds);
@@ -712,9 +742,10 @@ public:
 	int ScriptOverlapSphere(const Vector3& center, float radius, uint32_t layerMask, uint32_t* outIds, int maxCount);
 	/// MoveCharacter (PhysicsWorld, Jolt CharacterVirtual) against every other non-trigger collider the object collides with
 	bool ScriptMoveCharacter(uint32_t id, const Vector3& motion, float stepHeight, ScriptCharacterMove& out);
-	/// A* path over the navigation grid (static colliders above the floor block); returns the full point count
+	/// Shortest path over the navigation mesh (Recast, from Static colliders); returns the full point count
 	int ScriptFindPath(const Vector3& from, const Vector3& to, Vector3* outPoints, int maxPoints);
-	void BuildNavGrid(const Vector3& agentPosition);
+	std::vector<Physics::BodyDesc> CollectNavBodies();
+	void BuildNavMesh(const std::vector<Physics::BodyDesc>& bodies, bool quiet);
 	const GameObject* FindNearestObject(const Vector3& position, const char* tag, float maxDistance, uint32_t ignoreId) const;
 	// Script requests that run outside script callbacks: timers, reparenting, particle bursts, music
 	void SetupEngineAPIExtensions();
@@ -998,7 +1029,7 @@ public:
 	/// Every 0.5 s: a changed .hlsl/.hlsli in RizealldayEngine/shaders (or ./shaders) is copied to ./shaders and reloaded
 	void PollShaderWatcher(float deltaTime);
 	void DrainScriptBuildLogs();
-	void OpenFileInVisualStudio(const std::filesystem::path& filePath);
+	void OpenFileInVisualStudio(const std::filesystem::path& filePath, int line = 0); // line > 0: the caret goes there
 	std::filesystem::path ResolveGameScriptsDir() const;
 	std::filesystem::path ResolveGameScriptsVcxproj() const;
 	std::filesystem::path ResolveSolutionFilePath() const;
@@ -1056,6 +1087,9 @@ public:
 	void DiscardUnsavedChanges();
 	const std::string& GetCurrentSceneName() const { return currentSceneName_; }
 	bool IsSceneDirty() const { return isSceneDirty_; }
+	/// Inspector edits of an object that uses a .material.json go to the asset (every user follows). Edit mode only:
+	/// values a script set during Play are not edits. writeNow = the widget was released.
+	void SyncMaterialAsset(const PbrMaterialComponent& material, bool writeNow);
 	void SetOnRequestTitleScene(std::function<void()> callback) { onRequestTitleScene_ = std::move(callback); }
 
 	// Project Management & Native Folder Picker
@@ -1185,6 +1219,9 @@ private:
 	};
 	int ComputeShadowCascades(const Camera& camera, ShadowCascade outCascades[4]);
 	Model* ResolveMeshModel(const GameObject& obj);
+	/// The Scene view object that owns the animation pose, created with its model when it does not exist yet
+	/// (it used to appear only when the Scene view drew, so Initialize and the first frame had no bones). nullptr without a mesh.
+	Object3d* EnsureEditObject3d(GameObject& obj);
 	void RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& camera, bool isEditView);
 	/// Options > Theme: one of kEditorThemes (EditorTheme.h); unknown names get the first one
 	void ApplyEditorTheme(const std::string& name);
@@ -1203,7 +1240,8 @@ private:
 	static bool CanCopyComponentKind(ComponentKind kind) { return kind != ComponentKind::Mesh && kind != ComponentKind::Mapchip; }
 	/// Component header with a close (x) button and a right-click "Remove Component" menu.
 	/// A removal is only queued here and applied after the Inspector finished drawing.
-	bool DrawComponentHeader(const char* label, ComponentKind kind);
+	bool DrawComponentHeader(const char* label, ComponentKind kind, bool* enabled = nullptr);
+	static const char* ComponentIcon(const ComponentInfo& info);
 	void RemoveComponent(GameObject& obj, ComponentKind kind);
 	int pendingComponentRemoval_ = -1; // ComponentKind queued by DrawComponentHeader, -1 = none
 	std::string pendingDataComponentRemoval_; // data component name queued for removal, "" = none
@@ -1250,8 +1288,18 @@ private:
 	// Viewport Overlays and Gizmos
 	void DrawSceneViewOverlays(const ImVec2& vpPos, const ImVec2& vpSize);
 	void DrawInteractiveSceneImage(const ImVec2& size); // Scene image + camera controls + gizmos (Scene tab, Dual Split)
+	void AcceptSceneViewDrop(const ImVec2& imgPos, const ImVec2& size);
+	void HandleSceneViewMouse(const ImVec2& imgPos, const ImVec2& size, bool hovered);
+	bool PickableInScene(const GameObject& obj, size_t index) const;
+	struct ScenePress { bool active = false; bool boxing = false; float startX = 0.0f; float startY = 0.0f; };
+	ScenePress scenePress_;
+	float lastPickX_ = -1e9f; // where the last click selected (a second click there goes one object deeper)
+	float lastPickY_ = -1e9f;
+	float sceneCameraSpeed_ = 8.0f; // fly speed in m/s (scroll over the orientation widget)
+	int gameAspectChoice_ = 0;      // ScenePicking::GameAspectValue: 0 = Free
 	void DrawFloatingToolStrip(const ImVec2& vpPos, const ImVec2& vpSize);
 	void DrawOrientationCompass(const ImVec2& vpPos, const ImVec2& vpSize);
+	static ImVec2 OrientationWidgetCenter(const ImVec2& vpPos, const ImVec2& vpSize);
 	void DrawFloatingBottomBar(const ImVec2& vpPos, const ImVec2& vpSize);
 	void DrawTransformGizmo(const ImVec2& vpPos, const ImVec2& vpSize);
 	void DrawColliderWireframes(const ImVec2& vpPos, const ImVec2& vpSize);
@@ -1304,8 +1352,11 @@ private:
 	char newTileSetPathBuf_[256] = "";
 
 	// Asset Browser File System helpers
-	void DrawDirectoryTreeNode(const std::filesystem::path& dirPath);
 	void RefreshAssetBrowser();
+	/// Project panel: opens a folder and records it for Back / Forward
+	void NavigateAssetFolder(const std::filesystem::path& dir);
+	/// Double-click on a file in the Project panel (scene, shader, script, graph, prefab)
+	void OpenAssetEntry(const std::filesystem::path& file);
 
 	// C++ Class Generator I/O
 	bool GenerateCppScriptFiles(const std::string& className, const std::string& folderPath, bool includeCollision);
@@ -1385,15 +1436,17 @@ private:
 		Quaternion previousRotation = Quaternion::Identity();
 		Vector3 simPosition{};
 		Quaternion simRotation = Quaternion::Identity();
+		Vector3 shownPosition{}; // the blended pose written into the object: a later write (root motion, Timeline) is the difference
+		Quaternion shownRotation = Quaternion::Identity();
 	};
 	std::unordered_map<uint32_t, RenderPose> renderPoses_; // rigidbodies; simulated pose kept while the blended one is shown
 	bool renderPosesApplied_ = false;
-	// Navigation grid for FindPath, built from static colliders on first use (EditorSuite_ScriptQueries.cpp)
-	NavGrid navGrid_;
-	bool navGridValid_ = false;
+	// Navigation mesh for FindPath, built from static colliders on first use (EditorSuite_ScriptQueries.cpp)
+	NavMesh navMesh_;
+	bool navMeshValid_ = false;
+	bool navOpenField_ = false; // no static collider at all: every way is open
 	float navCellSize_ = 0.5f;
 	float navAgentRadius_ = 0.4f;
-	float navFloorY_ = 0.0f;  // floor height the grid was built for
 	// Input actions
 	InputActions inputActions_ = InputActions::Defaults();
 	std::filesystem::path inputActionsRoot_;
@@ -1457,7 +1510,54 @@ private:
 	}
 public:
 	/// Pure helpers (tested): the Material Icon a Hierarchy row / a Project panel file shows (EditorIcons.h)
+	// Command palette (Ctrl+K, EditorSuite_CommandPalette.cpp)
+	struct PaletteCommand {
+		std::string label;    // English: the Tr key
+		std::string shortcut;
+		std::function<void()> run;
+	};
+	std::vector<PaletteCommand> PaletteCommands();
+	void OpenCommandPalette();  // gathers commands, scenes, objects and assets
+	void DrawCommandPalette();
+	bool RunPaletteItem(const CommandPalette::Item& item, bool openAsset = false);
+	bool commandPaletteOpen_ = false;
+	bool commandPaletteJustOpened_ = false;
+	char commandPaletteBuf_[128] = "";
+	int commandPaletteSelection_ = 0;
+	std::vector<CommandPalette::Item> commandPaletteItems_;
+	std::vector<PaletteCommand> commandPaletteCommands_;
 	static const char* HierarchyIcon(const GameObject& obj);
+	/// Studio windows share one toolbar look (U6): a strip with [icon Title | asset (dot = unsaved)], then the
+	/// window's own tools as icon buttons. End closes the strip.
+	static void BeginStudioToolbar(const char* icon, const char* title, const std::string& asset, bool unsaved);
+	static void EndStudioToolbar();
+	static bool StudioToolButton(const char* icon, const char* id, const char* tooltip, bool enabled = true);
+	/// Hierarchy type filter (U4): which objects a filter shows. The order is the filter menu's.
+	enum class HierarchyFilter { All, Mesh, Prefab, Light, Camera, Vfx, UI, Count };
+	static bool HierarchyFilterMatches(const GameObject& obj, HierarchyFilter filter);
+	HierarchyFilter hierarchyFilter_ = HierarchyFilter::All;
+	/// Multi-object editing (U4): what the Inspector does to the primary object between Begin and End also happens to
+	/// every other selected object (per field / per axis, the prefab-override diff), recorded as one undo step.
+	void BeginMultiEdit();
+	void EndMultiEdit();
+	/// Inspector: the value (key as in prefab overrides: "isStatic", "translation/0", "rotation/1") differs across the selection
+	bool IsMixedInSelection(const std::string& key) const;
+	/// A dash after the last item when the key differs across the selection (for widgets without a mixed state)
+	void DrawMixedMark(const char* key);
+	/// Drop target on the last item for a file dragged from the Project panel; true when one was dropped into path
+	static bool AcceptAssetPathDrop(std::string& path);
+	struct MultiEditState {
+		bool active = false;
+		uint32_t sourceId = 0;
+		std::string before; // the primary's JSON when the Inspector started drawing
+		std::vector<std::string> mixed;
+	};
+	MultiEditState multiEdit_;
+	bool deferUndoPush_ = false;   // set while a multi-edit frame runs: the Inspector's PushUndoSnapshot waits for EndMultiEdit
+	bool undoPushDeferred_ = false;
+	/// One component card header: [arrow icon name ....... [x] enabled  more]. menu draws the card's menu items.
+	/// Returns whether the card is open.
+	bool DrawComponentCard(const char* label, const char* icon, bool* enabled, const std::function<void()>& menu);
 	static const char* AssetIcon(const std::string& filename);
 	/// Pure helper (tested): the window of an exported game whose client is clientWidth x clientHeight, centred in the work area.
 	/// frame = AdjustWindowRect of an empty rect (borders). A client that does not fit shrinks with its aspect ratio kept.
@@ -1492,6 +1592,7 @@ private:
 		bool dirty = false;
 		bool failed = false;
 	};
+	bool playModeStartDirty_ = false; // isSceneDirty_ when Play started: Stop gives it back
 	std::unordered_map<std::string, MaterialAssetEntry> materialAssets_; // by asset path; every object using one follows it
 	std::unordered_map<std::string, EffectMaterialEntry> graphCaches_[kGraphKindCount]; // by GraphKind, then asset path
 	float graphShaderTime_ = 0.0f; // what graphs read as time this frame: Game time in Play, Wall clock in Edit
@@ -1912,6 +2013,13 @@ private:
 	std::filesystem::path currentDirectory_ = "Resources";
 	std::filesystem::path selectedAssetPath_ = "";
 	char assetSearchBuf_[128] = "";
+	ProjectBrowser::History assetHistory_;
+	ProjectBrowser::ListingCache assetListing_;
+	std::unordered_map<std::string, ProjectBrowser::ListingCache> folderTreeCache_; // sub-folders of the folder tree's nodes
+	unsigned assetListingGeneration_ = 0; // Refresh reads every folder again
+	std::filesystem::path assetTreeReveal_; // the folder tree opens down to this folder once
+	bool assetGridView_ = true;
+	float assetTileSize_ = 72.0f;
 	mutable AssetDatabase assetDatabase_;
 	// Animator (EditorSuite_Animator.cpp / EditorSuite_AnimatorWindow.cpp)
 	struct CachedAnimatorController {
@@ -2040,6 +2148,7 @@ private:
 	int timelineEventsFired_ = 0;
 	float timelineCursor_ = 0.0f;
 	bool timelinePreview_ = false;
+	uint32_t timelinePreviewOwner_ = 0; // the object whose Timeline component the preview shows
 	bool timelinePreviewPlaying_ = false;
 	bool timelinePreviewLoop_ = true;
 	int timelineSelectedTrack_ = -1;
@@ -2056,6 +2165,9 @@ private:
 	std::string copiedComponentName_;
 	std::string copiedComponentJson_;
 	bool showSkeletonOverlay_ = false;
+	bool showNavMeshOverlay_ = false;
+	uint64_t navOverlaySignature_ = 0;  // static colliders the shown navigation mesh was built from
+	double navOverlayCheckTime_ = -1.0;
 	uint32_t animatorPreviewObject_ = 0; // Edit mode: object whose Animator previews animatorPreviewState_
 	uint32_t animatorPreviewState_ = 0;
 	// Animator window (canvas state and selection)
@@ -2086,7 +2198,13 @@ private:
 		std::string message;
 		int type = 0; // 0: Info, 1: Warning, 2: Error
 		std::string timestamp;
+		std::string text;       // message without the time, what Search and Collapse compare
+		std::string sourceFile; // a compiler message's file and line: clicking the row opens it there
+		int sourceLine = 0;
 	};
+	void OpenLogSource(const LogEntry& log);
+	unsigned consoleTypeMask_ = ProjectBrowser::kConsoleAll;
+	char consoleSearchBuf_[128] = "";
 	std::vector<LogEntry> consoleLogs_;
 	int infoCount_ = 0;
 	int warningCount_ = 0;

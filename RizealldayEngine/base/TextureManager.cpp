@@ -6,6 +6,8 @@
 #include <cassert>
 #include <vector>
 #include <filesystem>
+#include <format>
+#include <fstream>
 
 TextureManager* TextureManager::GetInstance()
 {
@@ -19,6 +21,9 @@ void TextureManager::Initialize(DirectXCommon* dxCommon)
 	textureResources_.assign(DirectXCommon::kMaxSrvDescriptors, nullptr);
 	textureMetadatas_.assign(DirectXCommon::kMaxSrvDescriptors, DirectX::TexMetadata{});
 	textureCache_.clear();
+#ifndef USE_IMGUI
+	SetCookedDirectory("Cooked"); // written by the editor's game export
+#endif
 
 	fallbackMetadata_ = {};
 	fallbackMetadata_.width = 1;
@@ -112,6 +117,43 @@ ID3D12Resource* TextureManager::GetResource(uint32_t textureHandle) const
 	return textureHandle < textureResources_.size() ? textureResources_[textureHandle].Get() : nullptr;
 }
 
+std::string TextureManager::CookedTextureName(const std::filesystem::path& source, bool linear)
+{
+	std::ifstream file(source, std::ios::binary);
+	uint64_t hash = 1469598103934665603ull;
+	char block[64 * 1024];
+	while (file.read(block, sizeof(block)) || file.gcount() > 0) {
+		for (std::streamsize i = 0; i < file.gcount(); ++i) hash = (hash ^ static_cast<uint8_t>(block[i])) * 1099511628211ull;
+	}
+	return std::format("{:016x}{}.dds", hash, linear ? "_linear" : "");
+}
+
+bool TextureManager::CookTexture(const std::filesystem::path& source, bool linear, const std::filesystem::path& outFile)
+{
+	DirectX::ScratchImage image;
+	if (FAILED(DirectX::LoadFromWICFile(source.c_str(), linear ? DirectX::WIC_FLAGS_IGNORE_SRGB : DirectX::WIC_FLAGS_FORCE_SRGB, nullptr, image))) return false;
+	const DirectX::TexMetadata& meta = image.GetMetadata();
+	if (meta.width < 256 || meta.height < 256 || meta.width % 4 != 0 || meta.height % 4 != 0 || meta.IsCubemap() || meta.arraySize != 1) return false;
+	// Keep the sRGB-ness WIC gave (a PNG without an sRGB chunk loads as UNORM), so the cooked copy looks like the plain load
+	const bool srgb = DirectX::IsSRGB(meta.format);
+	const DXGI_FORMAT rgba = srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+	if (meta.format != rgba) {
+		DirectX::ScratchImage converted;
+		if (FAILED(DirectX::Convert(image.GetImages(), image.GetImageCount(), meta, rgba, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, converted))) return false;
+		image = std::move(converted);
+	}
+	// The same mip chain LoadTexture makes, then compressed
+	DirectX::ScratchImage mips;
+	if (FAILED(DirectX::GenerateMipMaps(image.GetImages(), image.GetImageCount(), image.GetMetadata(), linear ? DirectX::TEX_FILTER_LINEAR : DirectX::TEX_FILTER_SRGB, 0, mips))) return false;
+	DirectX::ScratchImage compressed;
+	const DXGI_FORMAT bc = srgb ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM;
+	const DirectX::TEX_COMPRESS_FLAGS flags = DirectX::TEX_COMPRESS_BC7_QUICK | DirectX::TEX_COMPRESS_PARALLEL | (srgb ? DirectX::TEX_COMPRESS_SRGB : DirectX::TEX_COMPRESS_DEFAULT);
+	if (FAILED(DirectX::Compress(mips.GetImages(), mips.GetImageCount(), mips.GetMetadata(), bc, flags, DirectX::TEX_THRESHOLD_DEFAULT, compressed))) return false;
+	std::error_code ec;
+	std::filesystem::create_directories(outFile.parent_path(), ec);
+	return SUCCEEDED(DirectX::SaveToDDSFile(compressed.GetImages(), compressed.GetImageCount(), compressed.GetMetadata(), DirectX::DDS_FLAGS_NONE, outFile.c_str()));
+}
+
 uint32_t TextureManager::LoadTextureFile(const std::string& filePath, bool linear, bool keepPrecision)
 {
 	if (!dxCommon_ || dxCommon_->IsDeviceLost()) {
@@ -144,7 +186,16 @@ uint32_t TextureManager::LoadTextureFile(const std::string& filePath, bool linea
 	DirectX::ScratchImage image{};
 	std::wstring filePathW = convertString.ConvertString(filePath);
 
-	HRESULT hr = DirectX::LoadFromWICFile(filePathW.c_str(), linear ? DirectX::WIC_FLAGS_IGNORE_SRGB : DirectX::WIC_FLAGS_FORCE_SRGB, nullptr, image);
+	// A cooked copy already has its mipmaps and is compressed
+	HRESULT hr = E_FAIL;
+	bool cooked = false;
+	if (!keepPrecision && !cookedDir_.empty()) {
+		const std::filesystem::path cookedFile = cookedDir_ / CookedTextureName(filePathW, linear);
+		std::error_code ec;
+		cooked = std::filesystem::exists(cookedFile, ec) && SUCCEEDED(DirectX::LoadFromDDSFile(cookedFile.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, image));
+		if (cooked) hr = S_OK;
+	}
+	if (!cooked) hr = DirectX::LoadFromWICFile(filePathW.c_str(), linear ? DirectX::WIC_FLAGS_IGNORE_SRGB : DirectX::WIC_FLAGS_FORCE_SRGB, nullptr, image);
 	if (FAILED(hr)) {
 		hr = DirectX::LoadFromDDSFile(filePathW.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, image);
 	}
@@ -179,7 +230,7 @@ uint32_t TextureManager::LoadTextureFile(const std::string& filePath, bool linea
 	}
 
 	DirectX::ScratchImage mipImages{};
-	hr = keepPrecision ? E_FAIL // a data texture is read texel by texel: no mipmaps
+	hr = (keepPrecision || cooked) ? E_FAIL // a data texture is read texel by texel: no mipmaps; a cooked one has them
 		: DirectX::GenerateMipMaps(image.GetImages(), image.GetImageCount(), image.GetMetadata(), linear ? DirectX::TEX_FILTER_LINEAR : DirectX::TEX_FILTER_SRGB, 0, mipImages);
 	const DirectX::ScratchImage& finalImg = SUCCEEDED(hr) ? mipImages : image;
 	const DirectX::TexMetadata& metadata = finalImg.GetMetadata();

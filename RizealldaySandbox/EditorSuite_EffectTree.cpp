@@ -125,6 +125,13 @@ void EditorSuite::SetEffectLayerMuted(uint32_t layerId, bool muted)
 	else effectMutedLayers_.erase(layerId);
 }
 
+bool EditorSuite::EffectPreviewSilenced(uint32_t objectId) const
+{
+	if (effectSoloLayer_ == 0 && effectMutedLayers_.empty()) return false;
+	if (sceneState_ != EditorSceneState::Edit || effectPreviewRoot_ == 0 || !EffectLayerSilenced(objectId)) return false;
+	return const_cast<EditorSuite*>(this)->EffectRootOf(objectId) == effectPreviewRoot_; // solo leaves the rest of the scene alone
+}
+
 void EditorSuite::SetEffectLayerSolo(uint32_t layerId)
 {
 	effectSoloLayer_ = layerId;

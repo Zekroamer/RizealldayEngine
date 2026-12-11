@@ -243,7 +243,7 @@ bool EditorSuite::BuildMapchipObjects(uint32_t mapId)
 				o = kind->shape == MapchipShape::Marker ? &CreateGameObject(name, GameObjectType::Empty) : &CreateCube(name, pos);
 				o->scale = { mapTileSize_, mapTileSize_, mapTileSize_ };
 				if (o->hasMesh) o->materialColor = { kind->color[0], kind->color[1], kind->color[2], kind->color[3] };
-				o->isStatic = kind->shape == MapchipShape::Block;    // never moves: static body, a NavGrid blocker
+				o->isStatic = kind->shape == MapchipShape::Block;    // never moves: static body, part of the navigation mesh
 				o->isTrigger = kind->shape == MapchipShape::Trigger; // reports OnCollisionEnter without blocking
 			}
 			o->name = name;

@@ -58,6 +58,18 @@ void AnimationPlayer::AdvanceTrack(Track& track, float deltaTime, const Model* t
 	}
 }
 
+void AnimationPlayer::SetBlendWeights(const std::vector<float>& weights, const Model* target)
+{
+	if (current_.blend.size() != weights.size()) return;
+	const float before = Duration(current_, target);
+	for (size_t i = 0; i < weights.size(); ++i) current_.blend[i].weight = weights[i];
+	const float after = Duration(current_, target);
+	if (before > 0.0f && after > 0.0f) {
+		current_.time *= after / before;
+		current_.elapsed *= after / before;
+	}
+}
+
 void AnimationPlayer::Advance(float deltaTime, const Model* target)
 {
 	if (target) lastTarget_ = target;
@@ -115,6 +127,13 @@ void AnimationPlayer::StopLayer(int layer, float fadeSeconds)
 		l.weight = 0.0f;
 		l.track = Track{};
 	}
+}
+
+void AnimationPlayer::ClearScriptRequests()
+{
+	ik_.clear();
+	for (int layer = 0; layer < kMaxLayers; ++layer) StopLayer(layer, 0.0f);
+	overrides_.clear();
 }
 
 bool AnimationPlayer::IsLayerPlaying(int layer) const

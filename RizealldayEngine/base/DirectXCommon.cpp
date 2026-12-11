@@ -745,6 +745,8 @@ DirectXCommon::UploadAllocation DirectXCommon::AllocateUpload(size_t sizeInBytes
 	if (fb.cpu && aligned + sizeInBytes <= kFrameUploadBufferSize) {
 		result.cpu = fb.cpu + aligned;
 		result.gpu = fb.gpu + aligned;
+		result.resource = fb.resource.Get();
+		result.offset = aligned;
 		fb.offset = aligned + sizeInBytes;
 		return result;
 	}
@@ -761,6 +763,7 @@ DirectXCommon::UploadAllocation DirectXCommon::AllocateUpload(size_t sizeInBytes
 	transient->Map(0, nullptr, &mapped);
 	result.cpu = mapped;
 	result.gpu = transient->GetGPUVirtualAddress();
+	result.resource = transient.Get();
 	DeferRelease(transient);
 	return result;
 }

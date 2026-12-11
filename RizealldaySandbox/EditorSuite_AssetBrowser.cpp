@@ -274,6 +274,98 @@ bool EditorSuite::DeleteAssetToRecycleBin(const std::string& path)
 	return true;
 }
 
+#ifdef USE_IMGUI
+namespace {
+	// Colour of a file's icon in the Project panel, by kind
+	ImVec4 AssetBadgeColor(const std::string& filename)
+	{
+		std::string ext = std::filesystem::path(filename).extension().string();
+		std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".dds") return ImVec4(0.9f, 0.4f, 0.6f, 1.0f);
+		if (ext == ".obj" || ext == ".fbx" || ext == ".gltf" || ext == ".glb") return ImVec4(0.3f, 0.8f, 0.9f, 1.0f);
+		if (GraphDomainForFile(filename)) return ImVec4(1.0f, 0.7f, 0.3f, 1.0f);
+		if (filename.ends_with(".prefab.json")) return ImVec4(0.4f, 0.65f, 1.0f, 1.0f);
+		if (ext == ".json") return ImVec4(0.9f, 0.5f, 0.2f, 1.0f);
+		if (ext == ".csv") return ImVec4(0.2f, 0.8f, 0.3f, 1.0f);
+		if (ext == ".hlsl" || ext == ".hlsli") return ImVec4(0.7f, 0.5f, 0.95f, 1.0f);
+		if (ext == ".wav" || ext == ".mp3" || ext == ".ogg" || ext == ".m4a" || ext == ".wma") return ImVec4(0.4f, 0.9f, 0.7f, 1.0f);
+		if (ext == ".cpp") return ImVec4(0.35f, 0.75f, 1.0f, 1.0f);
+		if (ext == ".h" || ext == ".hpp") return ImVec4(0.65f, 0.55f, 1.0f, 1.0f);
+		return ImVec4(0.7f, 0.7f, 0.7f, 1.0f);
+	}
+}
+#endif
+
+void EditorSuite::NavigateAssetFolder(const std::filesystem::path& dir)
+{
+	std::error_code ec;
+	if (!std::filesystem::is_directory(dir, ec)) return;
+	assetHistory_.Visit(currentDirectory_, dir);
+	currentDirectory_ = dir;
+	assetTreeReveal_ = dir;
+}
+
+void EditorSuite::OpenAssetEntry(const std::filesystem::path& file)
+{
+	const std::string filename = file.filename().string();
+	std::string ext = file.extension().string();
+	std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	std::error_code ec;
+	const std::string assetPath = AssetDb().ToAssetPath(std::filesystem::absolute(file, ec).string());
+	if (IsSceneFile(file) && !IsPathInsideProject(file)) {
+		LogMessage(std::format("[Scene] '{}' is outside the current project and cannot be opened.", filename), 1);
+	} else if (IsSceneFile(file)) {
+		RequestSceneSwitch([this, path = file.string()] { return LoadScene(path); });
+	} else if (ext == ".hlsl") {
+		OpenShaderFile(assetPath); // the Studio's code tab
+	} else if (ext == ".cpp" || ext == ".h" || ext == ".hpp") {
+		OpenFileInVisualStudio(file);
+	} else if (GraphDomainForFile(filename)) {
+		showEffectEditor_ = false; // the graph on its own (the layer area waits behind its button)
+		OpenMaterialGraph(assetPath);
+	} else if (filename.ends_with(".prefab.json")) {
+		// An effect opens in the Effect Studio, any other prefab gets one instance at the origin
+		const std::string prefabName = filename.substr(0, filename.size() - std::string_view(".prefab.json").size());
+		std::ifstream prefabFile(file, std::ios::binary);
+		const std::string prefabText((std::istreambuf_iterator<char>(prefabFile)), std::istreambuf_iterator<char>());
+		if (prefabText.find(std::string("\"") + kEffectTimingComponent + "\"") != std::string::npos) {
+			OpenEffectAsset(prefabName);
+		} else if (const uint32_t newId = InstantiatePrefabNow(prefabName, { 0.0f, 0.0f, 0.0f }); newId != 0) {
+			selectedObjectIndex_ = FindGameObjectIndexById(newId);
+			isSceneDirty_ = true;
+			if (sceneState_ == EditorSceneState::Edit) PushUndoSnapshot();
+		}
+	}
+}
+
+void EditorSuite::OpenLogSource(const LogEntry& log)
+{
+	std::filesystem::path file = log.sourceFile;
+	std::error_code ec;
+	if (file.is_relative() && !std::filesystem::exists(file, ec)) {
+		// Compilers print paths relative to the project they built
+		for (const std::filesystem::path& base : { ResolveGameScriptsDir(), currentProjectRoot_, std::filesystem::path("..") }) {
+			if (!base.empty() && std::filesystem::exists(base / file, ec)) {
+				file = base / file;
+				break;
+			}
+		}
+	}
+	if (!std::filesystem::exists(file, ec)) {
+		LogMessage(std::format("[Console] Cannot find {}.", log.sourceFile), 1);
+		return;
+	}
+	std::string ext = file.extension().string();
+	std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	if (ext == ".hlsl" || ext == ".hlsli") {
+		if (const std::string assetPath = AssetDb().ToAssetPath(std::filesystem::absolute(file, ec).string()); !assetPath.empty()) {
+			OpenShaderFile(assetPath); // project shaders are edited in the Studio's code tab
+			return;
+		}
+	}
+	OpenFileInVisualStudio(file, log.sourceLine);
+}
+
 void EditorSuite::DrawProjectAndConsolePanel()
 {
 #ifdef USE_IMGUI
@@ -339,15 +431,36 @@ void EditorSuite::DrawProjectAndConsolePanel()
 					}
 				};
 
-				if (ImGui::Button(TrId("< Back"))) {
-					std::filesystem::path parent = currentDirectory_.parent_path();
-					if (!parent.empty() && parent != currentDirectory_) {
-						currentDirectory_ = parent;
-					} else if (currentDirectory_ != ".") {
-						currentDirectory_ = ".";
+				// Dropping an asset on a folder (tree node, breadcrumb, tile) moves it there
+				auto acceptMoveInto = [&](const std::filesystem::path& folder) {
+					if (!ImGui::BeginDragDropTarget()) return;
+					if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("RIZE_ASSET_PATH")) {
+						const std::string target = managedAssetPath(folder);
+						const std::string from = static_cast<const char*>(payload->Data);
+						if (!target.empty()) {
+							pendingMoveFrom = from;
+							pendingMoveTo = target + "/" + std::filesystem::path(from).filename().string();
+						}
 					}
+					ImGui::EndDragDropTarget();
+				};
+
+				// ---- Top bar: Back / Forward / Up, breadcrumbs ............ search, view, zoom, import, refresh
+				ImGui::BeginDisabled(assetHistory_.back.empty());
+				if (ImGui::Button(ICON_MD_ARROW_BACK "##AssetBack")) assetHistory_.GoBack(currentDirectory_);
+				ImGui::EndDisabled();
+				ImGui::SetItemTooltip("%s", Tr("Back"));
+				ImGui::SameLine(0.0f, 2.0f);
+				ImGui::BeginDisabled(assetHistory_.forward.empty());
+				if (ImGui::Button(ICON_MD_ARROW_FORWARD "##AssetForward")) assetHistory_.GoForward(currentDirectory_);
+				ImGui::EndDisabled();
+				ImGui::SetItemTooltip("%s", Tr("Forward"));
+				ImGui::SameLine(0.0f, 2.0f);
+				if (ImGui::Button(ICON_MD_ARROW_UPWARD "##AssetUp")) {
+					const std::filesystem::path parent = currentDirectory_.lexically_normal().parent_path();
+					NavigateAssetFolder(parent.empty() || parent == currentDirectory_ ? std::filesystem::path(".") : parent);
 				}
-				ImGui::SetItemTooltip("%s", Tr("Navigate to parent directory (drop an asset here to move it up one folder)"));
+				ImGui::SetItemTooltip("%s", Tr("Up one folder (drop an asset here to move it up one folder)"));
 				if (ImGui::BeginDragDropTarget()) {
 					if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("RIZE_ASSET_PATH")) {
 						const std::filesystem::path from = static_cast<const char*>(payload->Data);
@@ -360,13 +473,63 @@ void EditorSuite::DrawProjectAndConsolePanel()
 					ImGui::EndDragDropTarget();
 				}
 
-				ImGui::SameLine();
-				if (ImGui::Button(TrId("Refresh"))) {
-					assetDb.Refresh();
-					LogMessage(std::format("[Assets] Rescanned Assets/: {} asset(s) with a GUID.", assetDb.Count()), 0);
-				}
-				ImGui::SetItemTooltip("%s", Tr("Rescan the project's Assets folder (.meta GUID files)"));
+				const ImGuiStyle& style = ImGui::GetStyle();
+				const float searchW = 170.0f;
+				const float iconW = ImGui::GetFrameHeight();
+				const float zoomW = assetGridView_ ? 84.0f + style.ItemSpacing.x : 0.0f;
+				const float importW = ImGui::CalcTextSize(Tr("Import...")).x + style.FramePadding.x * 2.0f;
+				const float rightW = searchW + iconW * 2.0f + zoomW + importW + style.ItemSpacing.x * 4.0f;
+				const float rightX = (std::max)(ImGui::GetCursorPosX() + 120.0f, ImGui::GetWindowContentRegionMax().x - rightW);
 
+				// Breadcrumbs: the leading ones give way when the path is long
+				ImGui::SameLine();
+				{
+					const std::vector<ProjectBrowser::Crumb> crumbs = ProjectBrowser::Breadcrumbs(currentDirectory_, currentProjectRoot_);
+					const float sep = ImGui::CalcTextSize(ICON_MD_CHEVRON_RIGHT).x + 4.0f;
+					float room = rightX - ImGui::GetCursorPosX() - style.ItemSpacing.x;
+					size_t first = crumbs.size();
+					while (first > 0) {
+						const float w = ImGui::CalcTextSize(crumbs[first - 1].label.c_str()).x + style.FramePadding.x * 2.0f + sep;
+						if (w > room && first < crumbs.size()) break;
+						room -= w;
+						--first;
+					}
+					ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+					for (size_t c = first; c < crumbs.size(); ++c) {
+						ImGui::PushID(static_cast<int>(c));
+						if (c > first || first > 0) {
+							ImGui::TextDisabled("%s", c == first ? "\xE2\x80\xA6" ICON_MD_CHEVRON_RIGHT : ICON_MD_CHEVRON_RIGHT);
+							ImGui::SameLine(0.0f, 2.0f);
+						}
+						const bool last = c + 1 == crumbs.size();
+						if (last) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+						if (ImGui::Button(crumbs[c].label.c_str())) NavigateAssetFolder(crumbs[c].path);
+						if (last) ImGui::PopStyleColor();
+						ImGui::SetItemTooltip("%s", crumbs[c].path.string().c_str());
+						acceptMoveInto(crumbs[c].path);
+						ImGui::PopID();
+						ImGui::SameLine(0.0f, 2.0f);
+					}
+					ImGui::PopStyleColor();
+				}
+
+				ImGui::SameLine(rightX);
+				ImGui::SetNextItemWidth(searchW);
+				ImGui::InputTextWithHint("##AssetSearch", (std::string(ICON_MD_SEARCH " ") + Tr("Search...")).c_str(), assetSearchBuf_, sizeof(assetSearchBuf_));
+				ImGui::SetItemTooltip("%s", Tr("Filter this folder by name"));
+				ImGui::SameLine();
+				if (ImGui::Button(assetGridView_ ? ICON_MD_VIEW_LIST "##AssetView" : ICON_MD_GRID_VIEW "##AssetView", ImVec2(iconW, 0.0f))) {
+					assetGridView_ = !assetGridView_;
+					if (!isRunningTests_) Localization::SetEditorSettingBool("assetGridView", assetGridView_);
+				}
+				ImGui::SetItemTooltip("%s", assetGridView_ ? Tr("Show as a list") : Tr("Show as tiles"));
+				if (assetGridView_) {
+					ImGui::SameLine();
+					ImGui::SetNextItemWidth(84.0f);
+					ImGui::SliderFloat("##TileZoom", &assetTileSize_, 48.0f, 112.0f, "%.0f px");
+					if (ImGui::IsItemDeactivatedAfterEdit() && !isRunningTests_) Localization::SetEditorSettingString("assetTileSize", std::format("{:.0f}", assetTileSize_));
+					ImGui::SetItemTooltip("%s", Tr("Tile size"));
+				}
 				ImGui::SameLine();
 				ImGui::BeginDisabled(currentProjectRoot_.empty());
 				if (ImGui::Button(TrId("Import..."))) {
@@ -375,153 +538,154 @@ void EditorSuite::DrawProjectAndConsolePanel()
 				}
 				ImGui::EndDisabled();
 				ImGui::SetItemTooltip("%s", Tr("Copy files into this folder (or drag files from Explorer onto the editor window)"));
-
 				ImGui::SameLine();
-				if (ImGui::Button(TrId("Root"))) {
-					currentDirectory_ = ".";
+				if (ImGui::Button(ICON_MD_REFRESH "##AssetRefresh", ImVec2(iconW, 0.0f))) {
+					RefreshAssetBrowser();
+					LogMessage(std::format("[Assets] Rescanned Assets/: {} asset(s) with a GUID.", assetDb.Count()), 0);
 				}
-				ImGui::SetItemTooltip("%s", Tr("Browse workspace root (Resources, shaders, Assets)"));
+				ImGui::SetItemTooltip("%s", Tr("Rescan the project's Assets folder (Ctrl+R)"));
 
-				ImGui::SameLine();
-				if (ImGui::Button(TrId("Resources"))) {
-					if (std::filesystem::exists("Resources")) currentDirectory_ = "Resources";
-				}
-				ImGui::SameLine();
-				if (ImGui::Button(TrId("Scripts"))) {
-					std::filesystem::path scriptsDir = ResolveGameScriptsDir() / "Scripts";
-					if (std::filesystem::exists(scriptsDir)) {
-						currentDirectory_ = scriptsDir;
-					}
-				}
-				ImGui::SetItemTooltip("%s", Tr("Browse GameScripts/Scripts (.cpp / .h)"));
+				// ---- Folder tree | folder contents
+				const auto skipEntry = [](const std::filesystem::path& p) {
+					return AssetDatabase::IsMetaFile(p) || p.filename().native().starts_with(L'.'); // .meta, .gitkeep
+				};
+				if (ImGui::BeginTable("##ProjectSplit", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV, ImVec2(0.0f, ImGui::GetContentRegionAvail().y))) {
+					ImGui::TableSetupColumn("##Folders", ImGuiTableColumnFlags_WidthFixed, 200.0f);
+					ImGui::TableSetupColumn("##Files", ImGuiTableColumnFlags_WidthStretch);
+					ImGui::TableNextRow();
 
-				ImGui::SameLine();
-				if (ImGui::Button(TrId("shaders"))) {
-					if (std::filesystem::exists("shaders")) currentDirectory_ = "shaders";
-					else if (std::filesystem::exists("../RizealldayEngine/shaders")) currentDirectory_ = "../RizealldayEngine/shaders";
-				}
-				if (!currentProjectRoot_.empty() && std::filesystem::exists(currentProjectRoot_)) {
-					ImGui::SameLine();
-					if (ImGui::Button(TrId("Project Root"))) {
-						currentDirectory_ = currentProjectRoot_;
-					}
-				}
-
-				ImGui::SameLine();
-				ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), Tr("Directory: %s"), currentDirectory_.string().c_str());
-				ImGui::SameLine((std::max)(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - 200.0f));
-				ImGui::SetNextItemWidth(190.0f);
-				ImGui::InputTextWithHint("##AssetSearch", Tr("Search Assets..."), assetSearchBuf_, sizeof(assetSearchBuf_));
-
-				ImGui::Separator();
-
-				ImGui::BeginChild("ProjectAssetsScrollArea", ImVec2(0, 0), false);
-				try {
-					if (std::filesystem::exists(currentDirectory_) && std::filesystem::is_directory(currentDirectory_)) {
-						std::vector<std::filesystem::directory_entry> dirs;
-						std::vector<std::filesystem::directory_entry> files;
-						for (const auto& entry : std::filesystem::directory_iterator(currentDirectory_)) {
-							std::string filename = entry.path().filename().string();
-							if (AssetDatabase::IsMetaFile(entry.path()) || entry.path().filename().native().starts_with(L'.')) continue; // .meta, .gitkeep
-							if (assetSearchBuf_[0] != '\0' && filename.find(assetSearchBuf_) == std::string::npos) continue;
-							if (entry.is_directory()) dirs.push_back(entry);
-							else files.push_back(entry);
+					ImGui::TableNextColumn();
+					ImGui::BeginChild("##FolderTree");
+					auto drawFolder = [&](auto&& self, const std::filesystem::path& dir, const std::string& label) -> void {
+						ProjectBrowser::ListingCache& listing = folderTreeCache_[dir.generic_string()];
+						listing.Update(dir, assetListingGeneration_, skipEntry);
+						const bool hasChildren = std::any_of(listing.entries.begin(), listing.entries.end(), [](const ProjectBrowser::Entry& e) { return e.directory; });
+						const bool current = ProjectBrowser::SamePath(dir, currentDirectory_);
+						ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAvailWidth;
+						if (!hasChildren) flags |= ImGuiTreeNodeFlags_Leaf;
+						if (current) flags |= ImGuiTreeNodeFlags_Selected;
+						if (!assetTreeReveal_.empty() && !current) {
+							const std::filesystem::path rel = assetTreeReveal_.lexically_normal().lexically_relative(dir.lexically_normal());
+							if (!rel.empty() && rel != "." && *rel.begin() != "..") ImGui::SetNextItemOpen(true);
 						}
-
-						// Render directories first (double-click to enter subfolder)
-						for (const auto& entry : dirs) {
-							std::string filename = entry.path().filename().string();
-							ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.3f, 1.0f), "%s", ICON_MD_FOLDER);
-							ImGui::SameLine();
-							bool isSel = (selectedAssetPath_ == entry.path());
-							if (ImGui::Selectable(filename.c_str(), isSel, ImGuiSelectableFlags_AllowDoubleClick)) {
-								if (selectedAssetPath_ != entry.path()) {
-									ReleasePreviewResources();
-									selectedAssetPath_ = entry.path();
-								}
-								if (ImGui::IsMouseDoubleClicked(0)) {
-									currentDirectory_ = entry.path();
-								}
+						ImGui::PushID(dir.generic_string().c_str());
+						const bool open = ImGui::TreeNodeEx("##Folder", flags, "%s %s", current ? ICON_MD_FOLDER_OPEN : ICON_MD_FOLDER, label.c_str());
+						if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) NavigateAssetFolder(dir);
+						acceptMoveInto(dir);
+						if (open) {
+							std::vector<ProjectBrowser::Entry> subfolders; // copied: a child's Update may rehash the cache map
+							for (const ProjectBrowser::Entry& e : listing.entries) {
+								if (e.directory) subfolders.push_back(e);
 							}
-							ImGui::SetItemTooltip(Tr("Double-click to open folder '%s'. Drop assets here to move them."), filename.c_str());
-							assetItemInteractions(entry.path(), managedAssetPath(entry.path()), true);
+							for (const ProjectBrowser::Entry& e : subfolders) self(self, e.path, e.name);
+							ImGui::TreePop();
 						}
+						ImGui::PopID();
+					};
+					std::error_code fec;
+					if (!currentProjectRoot_.empty() && std::filesystem::is_directory(currentProjectRoot_ / "Assets", fec)) drawFolder(drawFolder, currentProjectRoot_ / "Assets", "Assets");
+					if (std::filesystem::is_directory("Resources", fec)) drawFolder(drawFolder, "Resources", "Resources");
+					if (const std::filesystem::path scripts = ResolveGameScriptsDir() / "Scripts"; std::filesystem::is_directory(scripts, fec)) drawFolder(drawFolder, scripts, "Scripts");
+					if (std::filesystem::is_directory("shaders", fec)) drawFolder(drawFolder, "shaders", "shaders");
+					else if (std::filesystem::is_directory("../RizealldayEngine/shaders", fec)) drawFolder(drawFolder, "../RizealldayEngine/shaders", "shaders");
+					if (!currentProjectRoot_.empty() && std::filesystem::is_directory(currentProjectRoot_, fec)) drawFolder(drawFolder, currentProjectRoot_, Tr("Project Root"));
+					drawFolder(drawFolder, ".", Tr("Workspace"));
+					assetTreeReveal_.clear();
+					ImGui::EndChild();
 
-						// Render files
-						for (const auto& entry : files) {
-							std::string filename = entry.path().filename().string();
-							std::string ext = entry.path().extension().string();
-							std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+					ImGui::TableNextColumn();
+					ImGui::BeginChild("ProjectAssetsScrollArea");
+					if (assetListing_.Update(currentDirectory_, assetListingGeneration_, skipEntry)) {
+						// Files dropped in from Explorer get their .meta when the folder is read
+						for (const ProjectBrowser::Entry& e : assetListing_.entries) {
+							if (e.directory) continue;
+							if (const std::string assetPath = managedAssetPath(e.path); !assetPath.empty()) assetDb.GuidForPath(assetPath);
+						}
+					}
+					std::vector<const ProjectBrowser::Entry*> shown;
+					for (const ProjectBrowser::Entry& e : assetListing_.entries) {
+						if (ProjectBrowser::ContainsNoCase(e.name, assetSearchBuf_)) shown.push_back(&e);
+					}
+					if (shown.empty()) {
+						ImGui::TextDisabled("%s", assetSearchBuf_[0] != '\0' ? Tr("Nothing in this folder matches the search.") : Tr("This folder is empty. Import files or drag them here from Explorer."));
+					}
 
-							std::string badge = AssetIcon(filename);
-							ImVec4 badgeCol = ImVec4(0.7f, 0.7f, 0.7f, 1.0f);
+					auto clickEntry = [&](const ProjectBrowser::Entry& e) {
+						const bool twice = ImGui::IsMouseDoubleClicked(0);
+						if (e.directory) {
+							if (selectedAssetPath_ != e.path) {
+								ReleasePreviewResources();
+								selectedAssetPath_ = e.path;
+							}
+							if (twice) NavigateAssetFolder(e.path);
+						} else {
+							SelectAssetForPreview(e.path);
+							if (twice) OpenAssetEntry(e.path);
+						}
+					};
+					auto entryTooltip = [&](const ProjectBrowser::Entry& e) {
+						if (e.directory) {
+							ImGui::SetItemTooltip(Tr("Double-click to open folder '%s'. Drop assets here to move them."), e.name.c_str());
+						} else if (e.name.ends_with(".prefab.json")) {
+							ImGui::SetItemTooltip(Tr("Double-click to place in the scene (an effect opens in the Effect Studio). Scripts: InstantiatePrefab(\"%s\")"),
+								e.name.substr(0, e.name.size() - 12).c_str());
+						} else {
+							ImGui::SetItemTooltip("%s", e.name.c_str());
+						}
+					};
 
-							if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".dds") {
-								badgeCol = ImVec4(0.9f, 0.4f, 0.6f, 1.0f);
-							} else if (ext == ".obj" || ext == ".fbx" || ext == ".gltf" || ext == ".glb") {
-								badgeCol = ImVec4(0.3f, 0.8f, 0.9f, 1.0f);
-							} else if (const GraphDomainInfo* graphDomain = GraphDomainForFile(filename)) {
+					if (assetGridView_) {
+						const float tile = assetTileSize_;
+						const float cellW = tile + 24.0f;
+						const float lineH = ImGui::GetTextLineHeight();
+						const float cellH = tile + lineH * 2.0f + 8.0f;
+						const int columns = (std::max)(1, static_cast<int>((ImGui::GetContentRegionAvail().x + style.ItemSpacing.x) / (cellW + style.ItemSpacing.x)));
+						ImFont* font = ImGui::GetFont();
+						ImDrawList* dl = ImGui::GetWindowDrawList();
+						for (size_t k = 0; k < shown.size(); ++k) {
+							const ProjectBrowser::Entry& e = *shown[k];
+							ImGui::PushID(e.name.c_str());
+							if (k % static_cast<size_t>(columns) != 0) ImGui::SameLine();
+							if (ImGui::Selectable("##Tile", selectedAssetPath_ == e.path, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(cellW, cellH))) clickEntry(e);
+							entryTooltip(e);
+							assetItemInteractions(e.path, managedAssetPath(e.path), e.directory);
+							if (ImGui::IsItemVisible()) {
+								const ImVec2 at = ImGui::GetItemRectMin();
+								const char* icon = e.directory ? ICON_MD_FOLDER : AssetIcon(e.name);
+								const ImVec4 colour = e.directory ? ImVec4(0.9f, 0.8f, 0.3f, 1.0f) : AssetBadgeColor(e.name);
+								const ImVec2 iconDim = font->CalcTextSizeA(tile * 0.8f, FLT_MAX, 0.0f, icon);
+								dl->AddText(font, tile * 0.8f, ImVec2(at.x + (cellW - iconDim.x) * 0.5f, at.y + 4.0f + (tile - iconDim.y) * 0.5f), ImGui::GetColorU32(colour), icon);
+								if (const GraphDomainInfo* graphDomain = e.directory ? nullptr : GraphDomainForFile(e.name)) {
+									dl->AddText(ImVec2(at.x + 3.0f, at.y + 2.0f), ImGui::GetColorU32(colour), graphDomain->projectTag);
+								}
+								// Name: one centred line, or two wrapped lines cut at the tile's edge
+								const float nameY = at.y + tile + 6.0f;
+								const float textW = ImGui::CalcTextSize(e.name.c_str()).x;
+								const ImVec4 clip(at.x + 2.0f, nameY, at.x + cellW - 2.0f, nameY + lineH * 2.0f);
+								const float x = textW <= cellW - 4.0f ? at.x + (cellW - textW) * 0.5f : at.x + 2.0f;
+								dl->AddText(font, ImGui::GetFontSize(), ImVec2(x, nameY), ImGui::GetColorU32(ImGuiCol_Text), e.name.c_str(), nullptr, cellW - 4.0f, &clip);
+							}
+							ImGui::PopID();
+						}
+					} else {
+						for (const ProjectBrowser::Entry* entry : shown) {
+							const ProjectBrowser::Entry& e = *entry;
+							ImGui::PushID(e.name.c_str());
+							std::string badge = e.directory ? ICON_MD_FOLDER : AssetIcon(e.name);
+							if (const GraphDomainInfo* graphDomain = e.directory ? nullptr : GraphDomainForFile(e.name)) {
 								badge += std::string(" ") + graphDomain->projectTag; // [MAT] / [PFX] / [MSH] stay readable
-								badgeCol = ImVec4(1.0f, 0.7f, 0.3f, 1.0f);
-							} else if (filename.ends_with(".prefab.json")) {
-								badgeCol = ImVec4(0.4f, 0.65f, 1.0f, 1.0f);
-							} else if (filename.find(".scene.json") != std::string::npos || ext == ".json") {
-								badgeCol = ImVec4(0.9f, 0.5f, 0.2f, 1.0f);
-							} else if (ext == ".csv") {
-								badgeCol = ImVec4(0.2f, 0.8f, 0.3f, 1.0f);
-							} else if (ext == ".hlsl" || ext == ".hlsli") {
-								badgeCol = ImVec4(0.7f, 0.5f, 0.95f, 1.0f);
-							} else if (ext == ".wav" || ext == ".mp3" || ext == ".ogg" || ext == ".m4a" || ext == ".wma") {
-								badgeCol = ImVec4(0.4f, 0.9f, 0.7f, 1.0f);
-							} else if (ext == ".cpp") {
-								badgeCol = ImVec4(0.35f, 0.75f, 1.0f, 1.0f);
-							} else if (ext == ".h" || ext == ".hpp") {
-								badgeCol = ImVec4(0.65f, 0.55f, 1.0f, 1.0f);
 							}
-
-							ImGui::TextColored(badgeCol, "%s", badge.c_str());
+							ImGui::TextColored(e.directory ? ImVec4(0.9f, 0.8f, 0.3f, 1.0f) : AssetBadgeColor(e.name), "%s", badge.c_str());
 							ImGui::SameLine();
-							bool isSel = (selectedAssetPath_ == entry.path());
-							if (ImGui::Selectable(filename.c_str(), isSel, ImGuiSelectableFlags_AllowDoubleClick)) {
-								SelectAssetForPreview(entry.path());
-								if (ImGui::IsMouseDoubleClicked(0)) {
-									if (IsSceneFile(entry.path()) && !IsPathInsideProject(entry.path())) {
-										LogMessage(std::format("[Scene] '{}' is outside the current project and cannot be opened.", filename), 1);
-									} else if (IsSceneFile(entry.path())) {
-										RequestSceneSwitch([this, path = entry.path().string()] { return LoadScene(path); });
-									} else if (ext == ".hlsl") {
-										OpenShaderFile(managedAssetPath(entry.path())); // the Studio's code tab
-									} else if (ext == ".cpp" || ext == ".h" || ext == ".hpp") {
-										OpenFileInVisualStudio(entry.path());
-									} else if (GraphDomainForFile(filename)) {
-										showEffectEditor_ = false; // the graph on its own (the layer area waits behind its button)
-										OpenMaterialGraph(managedAssetPath(entry.path()));
-									} else if (filename.ends_with(".prefab.json")) {
-										// Double-click: an effect opens in the Effect Studio, any other prefab gets one instance at the origin
-										const std::string prefabName = filename.substr(0, filename.size() - std::string_view(".prefab.json").size());
-										std::ifstream prefabFile(entry.path(), std::ios::binary);
-										const std::string prefabText((std::istreambuf_iterator<char>(prefabFile)), std::istreambuf_iterator<char>());
-										if (prefabText.find(std::string("\"") + kEffectTimingComponent + "\"") != std::string::npos) {
-											OpenEffectAsset(prefabName);
-										} else if (const uint32_t newId = InstantiatePrefabNow(prefabName, { 0.0f, 0.0f, 0.0f }); newId != 0) {
-											selectedObjectIndex_ = FindGameObjectIndexById(newId);
-											isSceneDirty_ = true;
-											if (sceneState_ == EditorSceneState::Edit) PushUndoSnapshot();
-										}
-									}
-								}
-								if (filename.ends_with(".prefab.json")) {
-									ImGui::SetItemTooltip(Tr("Double-click to place in the scene (an effect opens in the Effect Studio). Scripts: InstantiatePrefab(\"%s\")"),
-										filename.substr(0, filename.size() - 12).c_str());
-								}
-							}
-							const std::string assetPath = managedAssetPath(entry.path());
-							if (!assetPath.empty()) assetDb.GuidForPath(assetPath); // files dropped in from Explorer get their .meta here
-							assetItemInteractions(entry.path(), assetPath, false);
+							if (ImGui::Selectable(e.name.c_str(), selectedAssetPath_ == e.path, ImGuiSelectableFlags_AllowDoubleClick)) clickEntry(e);
+							entryTooltip(e);
+							assetItemInteractions(e.path, managedAssetPath(e.path), e.directory);
+							ImGui::PopID();
 						}
 					}
-				} catch (...) {}
-				ImGui::EndChild();
+					ImGui::EndChild();
+					ImGui::EndTable();
+				}
 
 				if (!pendingMoveFrom.empty()) {
 					MoveAssetAndUpdateReferences(pendingMoveFrom, pendingMoveTo);
@@ -580,20 +744,63 @@ void EditorSuite::DrawProjectAndConsolePanel()
 				}
 				ImGui::SameLine();
 				ImGui::Checkbox(TrId("Collapse"), &collapseLogs_);
-				ImGui::SameLine(ImGui::GetContentRegionAvail().x - 180.0f);
-				ImGui::TextColored(ImVec4(0.4f, 0.8f, 0.4f, 1.0f), Tr("Info: %d"), infoCount_);
+				ImGui::SetItemTooltip("%s", Tr("Show repeated messages once, with how many times they came"));
 				ImGui::SameLine();
-				ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.3f, 1.0f), Tr("Warn: %d"), warningCount_);
-				ImGui::SameLine();
-				ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), Tr("Error: %d"), errorCount_);
+				ImGui::SetNextItemWidth(220.0f);
+				ImGui::InputTextWithHint("##ConsoleSearch", (std::string(ICON_MD_SEARCH " ") + Tr("Search...")).c_str(), consoleSearchBuf_, sizeof(consoleSearchBuf_));
+
+				// Type filters: a button per type with its count, lit while that type is shown
+				struct TypeToggle { unsigned bit; const char* icon; ImVec4 colour; int count; const char* tip; };
+				const TypeToggle toggles[] = {
+					{ ProjectBrowser::kConsoleInfo, ICON_MD_INFO, ImVec4(0.4f, 0.8f, 0.4f, 1.0f), infoCount_, Tr("Show info messages") },
+					{ ProjectBrowser::kConsoleWarning, ICON_MD_WARNING, ImVec4(0.95f, 0.8f, 0.3f, 1.0f), warningCount_, Tr("Show warnings") },
+					{ ProjectBrowser::kConsoleError, ICON_MD_ERROR, ImVec4(1.0f, 0.4f, 0.4f, 1.0f), errorCount_, Tr("Show errors") },
+				};
+				float togglesW = 0.0f;
+				for (const TypeToggle& t : toggles) togglesW += ImGui::CalcTextSize(std::format("{} {}", t.icon, t.count).c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetStyle().ItemSpacing.x;
+				ImGui::SameLine((std::max)(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - togglesW));
+				for (const TypeToggle& t : toggles) {
+					const bool on = (consoleTypeMask_ & t.bit) != 0;
+					ImGui::PushStyleColor(ImGuiCol_Button, on ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive) : ImVec4(0, 0, 0, 0));
+					ImGui::PushStyleColor(ImGuiCol_Text, on ? t.colour : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+					if (ImGui::Button(std::format("{} {}##Type{}", t.icon, t.count, t.bit).c_str())) consoleTypeMask_ ^= t.bit;
+					ImGui::PopStyleColor(2);
+					ImGui::SetItemTooltip("%s", t.tip);
+					ImGui::SameLine();
+				}
+				ImGui::NewLine();
 
 				ImGui::Separator();
 				ImGui::BeginChild("ConsoleScrollArea", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar);
-				for (const auto& log : consoleLogs_) {
-					ImVec4 col = ImVec4(0.85f, 0.85f, 0.85f, 1.0f);
-					if (log.type == 1) col = ImVec4(0.95f, 0.85f, 0.3f, 1.0f);
-					else if (log.type == 2) col = ImVec4(1.0f, 0.35f, 0.35f, 1.0f);
-					ImGui::TextColored(col, "%s", log.message.c_str());
+				const std::vector<ProjectBrowser::ConsoleRow> rows = ProjectBrowser::BuildConsoleRows(consoleLogs_,
+					[](const LogEntry& e) { return std::string_view(e.text.empty() ? e.message : e.text); },
+					[](const LogEntry& e) { return e.type; }, consoleTypeMask_, consoleSearchBuf_, collapseLogs_);
+				if (rows.empty() && !consoleLogs_.empty()) ImGui::TextDisabled("%s", Tr("No message matches the search and the type buttons."));
+				ImGuiListClipper clipper;
+				clipper.Begin(static_cast<int>(rows.size()));
+				while (clipper.Step()) {
+					for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
+						const LogEntry& log = consoleLogs_[rows[r].index];
+						ImGui::PushID(r);
+						const ImVec4 col = log.type == 2 ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f) : log.type == 1 ? ImVec4(0.95f, 0.85f, 0.3f, 1.0f) : ImVec4(0.85f, 0.85f, 0.85f, 1.0f);
+						ImGui::TextColored(col, "%s", log.type == 2 ? ICON_MD_ERROR : log.type == 1 ? ICON_MD_WARNING : ICON_MD_INFO);
+						ImGui::SameLine();
+						if (rows[r].count > 1) {
+							ImGui::TextDisabled(Tr("(x%d)"), rows[r].count);
+							ImGui::SameLine();
+						}
+						ImGui::PushStyleColor(ImGuiCol_Text, col);
+						if (log.sourceLine > 0) {
+							// A compiler message: click opens the file at its line
+							if (ImGui::Selectable(log.message.c_str(), false, ImGuiSelectableFlags_AllowOverlap)) OpenLogSource(log);
+							if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+							ImGui::SetItemTooltip(Tr("Open %s at line %d"), log.sourceFile.c_str(), log.sourceLine);
+						} else {
+							ImGui::TextUnformatted(log.message.c_str());
+						}
+						ImGui::PopStyleColor();
+						ImGui::PopID();
+					}
 				}
 				if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
 				ImGui::EndChild();

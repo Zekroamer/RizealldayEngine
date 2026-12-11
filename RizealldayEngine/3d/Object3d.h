@@ -53,7 +53,6 @@ public:
 	const AnimationPlayer& GetAnimationPlayer() const { return player_; }
 	/// Advances animation time only (game update). Update() then evaluates the pose without moving time again.
 	void AdvanceAnimation(float deltaTime);
-	void CopyBonePaletteFrom(const Object3d& other);
 	/// Uploads this frame's bone palette (b1 VS, 128 matrices) and returns its GPU address.
 	/// Meshes without bones share one identity palette per frame instead of uploading 8 KB each.
 	D3D12_GPU_VIRTUAL_ADDRESS UploadBonePalette() const;
@@ -106,7 +105,7 @@ private:
 	// Per-draw constants are kept on the CPU and uploaded through DirectXCommon's per-frame allocator
 	Material material_{};
 
-	// Bone palette (128 matrices * 64 bytes = 8192 bytes); only uploaded for meshes that have bones
+	// Bone palette (128 matrices * 64 bytes = 8192 bytes): only models with bones have one
 	static constexpr size_t kMaxBones = 128;
 	std::vector<Matrix4x4> bonePalette_;
 	std::vector<Matrix4x4> boneTransforms_;

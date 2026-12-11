@@ -460,6 +460,9 @@ bool EditorSuite::DeserializeSceneFromString(const std::string& content)
 
 	if (content.empty()) return false;
 	extraSelection_.clear(); // ids of the old scene mean other objects in the new one
+	timelineRestore_.clear();
+	timelinePreview_ = false;
+	timelinePreviewPlaying_ = false;
 
 	// Parse first: a broken file must never wipe the scene that is currently open
 	std::string parseError;
@@ -1004,6 +1007,7 @@ bool EditorSuiteDetail::WriteFileAtomic(const std::filesystem::path& file, std::
 
 bool EditorSuite::SaveScene(const std::string& filePath)
 {
+	RestoreSimulatedPoses(); // physics running in Edit: save the simulated pose, not the one blended for drawing
 	// Every save path (Ctrl+S, File > Save, the close prompt) writes the open prefab instead of a scene
 	if (prefabMode_.active && (filePath.empty() || filePath == currentScenePath_)) return SavePrefabMode();
 	std::string targetPath = filePath.empty() ? currentScenePath_ : filePath;
@@ -1161,6 +1165,9 @@ void EditorSuite::NewScene()
 	UIRenderer::GetInstance()->Clear();
 	pendingDuplicateIndex_ = -1;
 	extraSelection_.clear();
+	timelineRestore_.clear(); // the preview's saved transforms belong to the old scene's ids
+	timelinePreview_ = false;
+	timelinePreviewPlaying_ = false;
 	gameObjects_.clear();
 	mergeConflicts_ = {};
 	openFileRecord_ = {};
@@ -1286,6 +1293,10 @@ EditorSuite::UndoSceneState EditorSuite::CaptureUndoState() const
 void EditorSuite::PushUndoSnapshot()
 {
 	undoPushPending_ = false;
+	if (deferUndoPush_) {
+		undoPushDeferred_ = true; // EndMultiEdit records the whole selection's change as one step
+		return;
+	}
 
 	// Play-mode changes are reverted by the play snapshot, so they never enter the history
 	if (sceneState_ != EditorSceneState::Edit || IsStandaloneMode()) {

@@ -116,7 +116,9 @@ public:
 	// Slides the character (convex shapes of `desc`, mesh shapes are ignored) from desc.position by `motion`, climbing up to
 	// stepHeight while on the ground. `blocks` says which bodies stop it; sensors never do. The result is not written anywhere.
 	bool MoveCharacter(const BodyDesc& desc, const Vector3& motion, float stepHeight, const QueryFilter& blocks, CharacterMoveResult& out);
-	uint32_t CreateRagdoll(const std::vector<RagdollPart>& parts);
+	// Parts report `ownerId` to queries (Raycast, OverlapSphere, MoveCharacter), never to Contacts(). Parts of one ragdoll
+	// ignore each other; two ragdolls collide.
+	uint32_t CreateRagdoll(const std::vector<RagdollPart>& parts, uint32_t ownerId = 0);
 	// Pose of each part in creation order: position and rotation only
 	void GetRagdollPose(uint32_t handle, std::vector<BodyState>& out) const;
 	void DestroyRagdoll(uint32_t handle);
@@ -128,6 +130,8 @@ public:
 	const std::vector<Contact>& Contacts() const { return contacts_; }
 	void Clear();
 	size_t BodyCount() const;
+	// Jolt mesh shapes built so far: bodies that share a TriangleMesh share one shape
+	size_t MeshShapesBuilt() const;
 
 private:
 	struct Impl;

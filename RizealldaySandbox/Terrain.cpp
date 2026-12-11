@@ -156,14 +156,8 @@ std::string BuildTerrainObj(const TerrainHeights& heights, float size, float hei
 	}
 	for (int z = 0; z < n; ++z) {
 		for (int x = 0; x < n; ++x) {
-			const float dx = (heights.At((std::min)(x + 1, n - 1), z) - heights.At((std::max)(x - 1, 0), z)) * height;
-			const float dz = (heights.At(x, (std::min)(z + 1, n - 1)) - heights.At(x, (std::max)(z - 1, 0))) * height;
-			const float spanX = step * static_cast<float>((std::min)(x + 1, n - 1) - (std::max)(x - 1, 0));
-			const float spanZ = step * static_cast<float>((std::min)(z + 1, n - 1) - (std::max)(z - 1, 0));
-			const float nx = -dx / spanX;
-			const float nz = -dz / spanZ;
-			const float length = std::sqrt(nx * nx + 1.0f + nz * nz);
-			obj += std::format("vn {:.4f} {:.4f} {:.4f}\n", nx / length, 1.0f / length, nz / length);
+			const Vector3 normal = TerrainNormalAt(heights, x, z, size, height);
+			obj += std::format("vn {:.4f} {:.4f} {:.4f}\n", normal.x, normal.y, normal.z);
 		}
 	}
 	const auto face = [&](int a, int b, int c) { obj += std::format("f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}\n", a, b, c); };
@@ -175,6 +169,34 @@ std::string BuildTerrainObj(const TerrainHeights& heights, float size, float hei
 		}
 	}
 	return obj;
+}
+
+Vector3 TerrainNormalAt(const TerrainHeights& heights, int x, int z, float size, float height)
+{
+	const int n = heights.resolution;
+	const float step = size / static_cast<float>(n - 1);
+	const float dx = (heights.At((std::min)(x + 1, n - 1), z) - heights.At((std::max)(x - 1, 0), z)) * height;
+	const float dz = (heights.At(x, (std::min)(z + 1, n - 1)) - heights.At(x, (std::max)(z - 1, 0))) * height;
+	const float spanX = step * static_cast<float>((std::min)(x + 1, n - 1) - (std::max)(x - 1, 0));
+	const float spanZ = step * static_cast<float>((std::min)(z + 1, n - 1) - (std::max)(z - 1, 0));
+	const float nx = -dx / spanX;
+	const float nz = -dz / spanZ;
+	const float length = std::sqrt(nx * nx + 1.0f + nz * nz);
+	return { nx / length, 1.0f / length, nz / length };
+}
+
+void ApplyTerrainHeights(std::vector<VertexData>& vertices, const TerrainHeights& heights, float size, float height)
+{
+	const int n = heights.resolution;
+	if (n < 2 || heights.values.size() < static_cast<size_t>(n) * n || !(size > 0.0f)) return;
+	const float scale = static_cast<float>(n - 1) / size;
+	for (VertexData& v : vertices) {
+		// Positions as Assimp loads the file: the grid point under each vertex
+		const int gz = std::clamp(static_cast<int>(std::lround((v.position.z + size * 0.5f) * scale)), 0, n - 1);
+		const int gx = std::clamp(static_cast<int>(std::lround((v.position.x + size * 0.5f) * scale)), 0, n - 1);
+		v.position.y = heights.At(gx, gz) * height;
+		v.normal = TerrainNormalAt(heights, gx, gz, size, height);
+	}
 }
 
 namespace {

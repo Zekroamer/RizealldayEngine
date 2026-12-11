@@ -232,9 +232,7 @@ void EditorSuite::DrawDataComponentInspector(GameObject& obj, const ComponentInf
 
 	ImGui::PushID(info.name.c_str());
 	bool keep = true;
-	const bool open = ImGui::CollapsingHeader(TrId(info.name.c_str()), &keep, ImGuiTreeNodeFlags_DefaultOpen);
-	ImGui::SetItemTooltip("%s", Tr("Right-click or press x to remove this component"));
-	if (ImGui::BeginPopupContextItem()) {
+	const bool open = DrawComponentCard(info.name.c_str(), ComponentIcon(info), nullptr, [&]() {
 		if (ImGui::MenuItem(TrId("Copy Component"))) {
 			CopyComponent(obj, info.name);
 		}
@@ -250,8 +248,7 @@ void EditorSuite::DrawDataComponentInspector(GameObject& obj, const ComponentInf
 			isSceneDirty_ = true;
 			PushUndoSnapshot();
 		}
-		ImGui::EndPopup();
-	}
+	});
 	if (!keep) pendingDataComponentRemoval_ = info.name;
 
 	if (open && keep && data) {

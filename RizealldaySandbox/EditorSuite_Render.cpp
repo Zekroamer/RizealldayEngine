@@ -135,6 +135,19 @@ Model* EditorSuite::ResolveMeshModel(const GameObject& obj)
 	}
 }
 
+Object3d* EditorSuite::EnsureEditObject3d(GameObject& obj)
+{
+	if (!obj.hasMesh || obj.meshType != GameObject::MeshType::CustomModel) return obj.editObject3d.get(); // only models carry bones
+	if (!obj.editObject3d) {
+		obj.editObject3d = std::make_unique<Object3d>();
+		obj.editObject3d->Initialize();
+	}
+	if (!obj.editObject3d->GetModel()) {
+		if (Model* model = ResolveMeshModel(obj)) obj.editObject3d->SetModel(model);
+	}
+	return obj.editObject3d.get();
+}
+
 int EditorSuite::ComputeShadowCascades(const Camera& camera, ShadowCascade outCascades[LightGroup::kMaxCascades])
 {
 	if (postSettings_.shadowCascades <= 0) {
@@ -302,6 +315,8 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 
 	shadowMap_.BeginShadowPass(cmdList);
 	std::unordered_map<Model*, std::vector<Matrix4x4>> instances;
+	WorldTransform shadowTransform; // one for every caster: Upload copies its matrices per draw
+	shadowTransform.Initialize();
 	for (int cascade = 0; cascade < cascadeCount; ++cascade) {
 		const Matrix4x4& lightViewProjection = cascades[cascade].lightViewProjection;
 		shadowMap_.SetCascadeTile(cmdList, cascade);
@@ -316,25 +331,21 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 				continue;
 			}
 			GameObject& obj = *caster.obj;
-			if (!obj.shadowTransform) {
-				obj.shadowTransform = std::make_unique<WorldTransform>();
-				obj.shadowTransform->Initialize();
-			}
 			Vector3 wPos{};
 			Quaternion wRot = Quaternion::Identity();
 			Vector3 wScale{};
 			GetWorldTRS(obj, wPos, wRot, wScale);
-			obj.shadowTransform->translation = wPos;
-			obj.shadowTransform->rotation = (obj.parentId == -1) ? obj.rotation : wRot.ToEuler();
-			obj.shadowTransform->scale = wScale;
-			obj.shadowTransform->rotationQuat = wRot;
-			obj.shadowTransform->UpdateMatrix(lightViewProjection);
+			shadowTransform.translation = wPos;
+			shadowTransform.rotation = (obj.parentId == -1) ? obj.rotation : wRot.ToEuler();
+			shadowTransform.scale = wScale;
+			shadowTransform.rotationQuat = wRot;
+			shadowTransform.UpdateMatrix(lightViewProjection);
 
-			const D3D12_GPU_VIRTUAL_ADDRESS shadowTransformAddr = obj.shadowTransform->Upload();
+			const D3D12_GPU_VIRTUAL_ADDRESS shadowTransformAddr = shadowTransform.Upload(); // copied into this frame's upload memory
 			if (shadowTransformAddr == 0) continue;
 			cmdList->SetGraphicsRootConstantBufferView(1, shadowTransformAddr);
-			// Skinned casters use the animated palette of the edit (or game) instance; others get the shared identity
-			const Object3d* paletteSource = obj.editObject3d ? obj.editObject3d.get() : obj.gameObject3d.get();
+			// Skinned casters use their object's animated palette; others get the shared identity
+			const Object3d* paletteSource = obj.editObject3d.get();
 			const D3D12_GPU_VIRTUAL_ADDRESS boneAddr = paletteSource ? paletteSource->UploadBonePalette() : 0;
 			if (boneAddr == 0) continue; // first frame of this object: drawing without a palette would read a null constant buffer
 			cmdList->SetGraphicsRootConstantBufferView(4, boneAddr);
@@ -343,7 +354,7 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 				continue;
 			}
 			// The graph's clip runs in the shadow too: it reads the graph time, the material and the texture slots
-			Object3d* look = obj.editObject3d ? obj.editObject3d.get() : obj.gameObject3d.get();
+			Object3d* look = obj.editObject3d.get();
 			const D3D12_GPU_VIRTUAL_ADDRESS materialAddr = look ? dxCommon_->UploadConstants(*look->GetMaterial()) : dxCommon_->UploadConstants(Material{});
 			const D3D12_GPU_VIRTUAL_ADDRESS cameraAddr = camera.GetGPUVirtualAddress();
 			if (materialAddr == 0 || cameraAddr == 0) continue;
@@ -403,10 +414,12 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 			continue;
 		}
 
-		auto& obj3d = isEditView ? obj.editObject3d : obj.gameObject3d;
+		auto& obj3d = obj.editObject3d; // one object for every view: all of it is set again below
+		bool freshObject = false;
 		if (!obj3d) {
 			obj3d = std::make_unique<Object3d>();
 			obj3d->Initialize();
+			freshObject = true;
 		}
 
 		// Bind Model Primitive or Custom 3D Mesh
@@ -414,6 +427,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 
 		if (model && obj3d->GetModel() != model) {
 			obj3d->SetModel(model);
+			freshObject = true;
 		}
 
 		Material* mat = obj3d->GetMaterial();
@@ -479,28 +493,10 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		}
 		obj3d->SetCamera(&camera);
 
-		// Animation time is advanced by UpdateAnimations (game time); rendering only evaluates the pose.
-		// The game copy takes the Scene view object's player and pose instead of skinning again.
-		bool poseEvaluated = sceneViewRenderedThisFrame_;
-		if (!isEditView && model && model->HasBones()) {
-			// The Animator advances the Scene view object: keep it even while only the Game view is drawn
-			if (!obj.editObject3d) {
-				obj.editObject3d = std::make_unique<Object3d>();
-				obj.editObject3d->Initialize();
-				poseEvaluated = false;
-			}
-			if (obj.editObject3d->GetModel() != model) {
-				obj.editObject3d->SetModel(model);
-				poseEvaluated = false;
-			}
-		}
-		if (isEditView || !obj.editObject3d || !model || !model->HasBones()) {
-			obj3d->Update(0.0f);
-		} else {
-			obj3d->CopyBonePaletteFrom(*obj.editObject3d);
-			if (poseEvaluated) obj3d->worldTransform.UpdateMatrix(camera.GetViewProjectionMatrix());
-			else obj3d->Update(0.0f); // the Scene view was not drawn: evaluate the copied player here
-		}
+		// Animation time is advanced by UpdateAnimations (game time); rendering only evaluates the pose, once a frame:
+		// in the Scene view, or in the Game view when the Scene view did not draw it
+		if (isEditView || freshObject || !sceneViewRenderedThisFrame_) obj3d->Update(0.0f);
+		else obj3d->worldTransform.UpdateMatrix(camera.GetViewProjectionMatrix());
 
 		if (enableFrustumCulling_ && model) {
 			AABB worldBox = CullingBounds(obj, *model, obj3d->worldTransform.matWorld, model->GetAnimationCount() > 0);

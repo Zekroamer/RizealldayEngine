@@ -30,6 +30,9 @@
     <ClCompile Include="Scripts\RotateScript.cpp">
       <Filter>Scripts</Filter>
     </ClCompile>
+    <ClCompile Include="Scripts\TestTagProbe.cpp">
+      <Filter>Scripts</Filter>
+    </ClCompile>
     <ClCompile Include="Scripts\SpawnStressTest.cpp">
       <Filter>Scripts</Filter>
     </ClCompile>
@@ -54,6 +57,9 @@
       <Filter>Scripts</Filter>
     </ClInclude>
     <ClInclude Include="Scripts\RotateScript.h">
+      <Filter>Scripts</Filter>
+    </ClInclude>
+    <ClInclude Include="Scripts\TestTagProbe.h">
       <Filter>Scripts</Filter>
     </ClInclude>
     <ClInclude Include="Scripts\PlayerController.h">

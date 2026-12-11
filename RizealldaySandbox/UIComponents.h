@@ -10,8 +10,9 @@ inline constexpr const char* kUIImageComponent = "UI Image";
 inline constexpr const char* kUITextComponent = "UI Text";
 inline constexpr const char* kUIProgressBarComponent = "UI Progress Bar";
 inline constexpr const char* kUIButtonComponent = "UI Button";
+inline constexpr const char* kUIScrollViewComponent = "UI Scroll View";
 
-/// Root of a game screen: a 1280x720 reference area scaled to the view's height (UILayout::CanvasScale)
+/// Root of a game screen: a 1280x720 reference area scaled to fit the view (UILayout::CanvasScale)
 struct CanvasComponent {};
 
 using UIRectComponent = UILayout::Placement;
@@ -46,8 +47,15 @@ struct UIButtonComponent {
 	Vector4 pressedColor{ 0.95f, 0.75f, 0.2f, 1.0f };
 };
 
+/// Shows its children only inside its own rectangle and scrolls them up and down: mouse wheel over it, and a button
+/// selected with the arrows / pad is scrolled into view. Scripts can set `scroll` (setComponentField).
+struct UIScrollViewComponent {
+	float scroll = 0.0f;     // reference pixels the children are moved up; kept between 0 and how far they reach below
+	float wheelStep = 60.0f; // reference pixels per wheel notch
+};
+
 /// What GameObject > UI creates
-enum class UIObjectKind { Canvas, Panel, Image, Text, ProgressBar, Button };
+enum class UIObjectKind { Canvas, Panel, Image, Text, ProgressBar, Button, ScrollView };
 
 /// One frame of pointer input for the game UI, in view pixels (origin top-left)
 struct GameUIPointer {
@@ -58,4 +66,7 @@ struct GameUIPointer {
 	bool inside = false;  // the mouse is over the view
 	bool down = false;    // left button held
 	bool confirm = false; // Enter / Space / pad A pressed this frame (clicks the button selected by script)
+	int navX = 0;         // arrow keys / d-pad / left stick pressed this frame: -1 left, 1 right
+	int navY = 0;         // -1 up, 1 down (screen axes)
+	float wheel = 0.0f;   // mouse wheel notches this frame, positive = away from the user (scrolls up)
 };

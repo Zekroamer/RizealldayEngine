@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <d3d12.h>
 #include <wrl.h>
+#include <filesystem>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -25,6 +26,15 @@ public:
 	uint32_t LoadDataTexture(const std::string& filePath);
 	/// The GPU texture of a handle (tests read it back); nullptr when unknown
 	ID3D12Resource* GetResource(uint32_t textureHandle) const;
+
+	// ---- Cooked textures (game export) ----
+	/// Name of a picture's cooked file: the hash of the source file's bytes, so a renamed or moved copy still matches
+	static std::string CookedTextureName(const std::filesystem::path& source, bool linear);
+	/// Mipmapped and BC7-compressed DDS (a quarter of RGBA8 in memory and VRAM). False = left as it is: smaller than
+	/// 256 px, a size that is not a multiple of 4, or not a picture. CPU only (no device needed).
+	static bool CookTexture(const std::filesystem::path& source, bool linear, const std::filesystem::path& outFile);
+	/// LoadTexture takes `<dir>/<CookedTextureName>` instead of decoding the source when it exists (the game: "Cooked")
+	void SetCookedDirectory(const std::filesystem::path& dir) { cookedDir_ = dir; }
 
 	/// Create (or return the cached) RGBA8 texture from memory, e.g. a generated font atlas.
 	/// `cacheKey` must be unique and is never a file path. rgba holds width * height * 4 bytes, top row first.
@@ -87,6 +97,7 @@ private:
 	static const uint32_t kPreviewSrvBaseIndex = 133;
 	static const uint32_t kPreviewSrvSlotCount = 4;
 	DirectXCommon* dxCommon_ = nullptr;
+	std::filesystem::path cookedDir_;
 	uint32_t defaultWhiteHandle_ = 0;
 	uint32_t defaultNormalHandle_ = 0;
 	uint32_t defaultCubemapHandle_ = 0;

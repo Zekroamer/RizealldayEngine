@@ -59,6 +59,8 @@ public:
 	struct UploadAllocation {
 		void* cpu = nullptr;
 		D3D12_GPU_VIRTUAL_ADDRESS gpu = 0;
+		ID3D12Resource* resource = nullptr; // the buffer and where in it: copy sources (CopyTextureRegion)
+		uint64_t offset = 0;
 	};
 	static constexpr size_t kConstantBufferAlignment = 256;
 	UploadAllocation AllocateUpload(size_t sizeInBytes, size_t alignment = kConstantBufferAlignment);

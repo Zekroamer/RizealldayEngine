@@ -142,6 +142,7 @@ void EditorSuite::DrawSceneViewOverlays(const ImVec2& vpPos, const ImVec2& vpSiz
 	// The ground grid is rendered in 3D with depth testing (see RenderViewports), not as an overlay
 	if (showWireframe_ || isEditingColliderBounds_ || (showGizmos_ && selectedObjectIndex_ >= 0)) DrawColliderWireframes(vpPos, vpSize);
 	if (showSkeletonOverlay_) DrawSkeletonOverlay(vpPos, vpSize);
+	if (showNavMeshOverlay_) DrawNavMeshOverlay(vpPos, vpSize);
 
 	if (selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(gameObjects_.size())) {
 		const auto& sel = gameObjects_[selectedObjectIndex_];
@@ -166,66 +167,150 @@ void EditorSuite::DrawSceneViewOverlays(const ImVec2& vpPos, const ImVec2& vpSiz
 void EditorSuite::DrawFloatingToolStrip(const ImVec2& vpPos, const ImVec2& vpSize)
 {
 #ifdef USE_IMGUI
+	(void)vpSize;
+	// Top-left pill: the gizmo tools, then Local/World, Snap (+ its steps) and Post FX
 	ImDrawList* drawList = ImGui::GetWindowDrawList();
-	ImVec2 stripPos = ImVec2(vpPos.x + 12.0f, vpPos.y + 12.0f);
-	float btnW = 28.0f;
-	float btnH = 24.0f;
+	const ImVec2 stripPos = ImVec2(vpPos.x + 12.0f, vpPos.y + 12.0f);
+	constexpr float btnW = 28.0f;
+	constexpr float btnH = 24.0f;
+	constexpr float gap = 2.0f;
+	constexpr float groupGap = 8.0f;
+	constexpr int kTools = 6;
+	constexpr int kToggles = 4; // Local/World, Snap, Snap steps, Post FX
+	const float width = 8.0f + kTools * (btnW + gap) + groupGap + kToggles * (btnW + gap) - gap;
+	drawList->AddRectFilled(stripPos, ImVec2(stripPos.x + width, stripPos.y + btnH + 8.0f), IM_COL32(28, 28, 30, 220), 12.0f);
 
-	drawList->AddRectFilled(stripPos, ImVec2(stripPos.x + btnW * 6.0f + 20.0f, stripPos.y + btnH + 8.0f), IM_COL32(28, 28, 30, 220), 4.0f);
-
-	const char* toolLabels[] = { ICON_MD_PAN_TOOL, ICON_MD_OPEN_WITH, ICON_MD_ROTATE_RIGHT, ICON_MD_OPEN_IN_FULL, ICON_MD_CROP_SQUARE, ICON_MD_BORDER_OUTER };
-	const char* toolTips[] = {
-		"Hand / Pan Tool (Q)",
-		"Move / Translate Gizmo (W)",
-		"Rotate Gizmo (E)",
-		"Scale Gizmo (R)",
-		"Rect / Bounds Transform Tool (T)",
-		"Edit Box Collider Bounds (C)"
+	const char* toolLabels[kTools] = { ICON_MD_PAN_TOOL, ICON_MD_OPEN_WITH, ICON_MD_ROTATE_RIGHT, ICON_MD_OPEN_IN_FULL, ICON_MD_CROP_SQUARE, ICON_MD_BORDER_OUTER };
+	const char* toolTips[kTools] = {
+		Tr("Hand / Pan Tool (Q)"),
+		Tr("Move / Translate Gizmo (W)"),
+		Tr("Rotate Gizmo (E)"),
+		Tr("Scale Gizmo (R)"),
+		Tr("Rect / Bounds Transform Tool (T)"),
+		Tr("Edit Box Collider Bounds (C)")
 	};
-	GizmoType toolTypes[] = { GizmoType::Hand, GizmoType::Move, GizmoType::Rotate, GizmoType::Scale, GizmoType::Bounds, GizmoType::Collider };
-
-	for (int t = 0; t < 6; ++t) {
-		ImVec2 bMin = ImVec2(stripPos.x + 4.0f + t * (btnW + 2.0f), stripPos.y + 4.0f);
-		ImVec2 bMax = ImVec2(bMin.x + btnW, bMin.y + btnH);
-
-		bool active = (currentGizmo_ == toolTypes[t]);
-		if (t == 5 && isEditingColliderBounds_) active = true;
-
-		ImU32 col = active ? ImGui::GetColorU32(ImGuiCol_CheckMark) : IM_COL32(45, 45, 48, 255);
-		drawList->AddRectFilled(bMin, bMax, col, 3.0f);
-		const ImVec2 textSize = ImGui::CalcTextSize(toolLabels[t]);
-		drawList->AddText(ImVec2(bMin.x + (btnW - textSize.x) * 0.5f, bMin.y + (btnH - textSize.y) * 0.5f), IM_COL32(240, 240, 240, 255), toolLabels[t]);
-
+	const GizmoType toolTypes[kTools] = { GizmoType::Hand, GizmoType::Move, GizmoType::Rotate, GizmoType::Scale, GizmoType::Bounds, GizmoType::Collider };
+	const auto button = [&](int slot, float x, const char* icon, bool active, const char* tip) {
+		const ImVec2 bMin = ImVec2(x, stripPos.y + 4.0f);
+		const ImVec2 bMax = ImVec2(bMin.x + btnW, bMin.y + btnH);
 		ImGui::SetCursorScreenPos(bMin);
-		if (ImGui::InvisibleButton(std::format("##ToolStripBtn{}", t).c_str(), ImVec2(btnW, btnH))) {
-			if (t == 5) isEditingColliderBounds_ = !isEditingColliderBounds_;
-			else currentGizmo_ = toolTypes[t];
-		}
-		ImGui::SetItemTooltip(toolTips[t]);
+		const bool clicked = ImGui::InvisibleButton(std::format("##ToolStripBtn{}", slot).c_str(), ImVec2(btnW, btnH));
+		const ImU32 col = active ? ImGui::GetColorU32(ImGuiCol_CheckMark) : (ImGui::IsItemHovered() ? IM_COL32(62, 62, 66, 255) : IM_COL32(45, 45, 48, 255));
+		drawList->AddRectFilled(bMin, bMax, col, 8.0f);
+		const ImVec2 textSize = ImGui::CalcTextSize(icon);
+		drawList->AddText(ImVec2(bMin.x + (btnW - textSize.x) * 0.5f, bMin.y + (btnH - textSize.y) * 0.5f), IM_COL32(240, 240, 240, 255), icon);
+		ImGui::SetItemTooltip("%s", tip);
+		return clicked;
+	};
+	float x = stripPos.x + 4.0f;
+	for (int t = 0; t < kTools; ++t, x += btnW + gap) {
+		const bool active = currentGizmo_ == toolTypes[t] || (t == 5 && isEditingColliderBounds_);
+		if (!button(t, x, toolLabels[t], active, toolTips[t])) continue;
+		if (t == 5) isEditingColliderBounds_ = !isEditingColliderBounds_;
+		else currentGizmo_ = toolTypes[t];
+	}
+	x += groupGap - gap;
+	if (button(6, x, gizmoLocalSpace_ ? ICON_MD_3D_ROTATION : ICON_MD_PUBLIC, false,
+		gizmoLocalSpace_ ? Tr("Gizmo axes: Local (the object's own). Click for World.") : Tr("Gizmo axes: World. Click for Local (the object's own)."))) {
+		gizmoLocalSpace_ = !gizmoLocalSpace_;
+	}
+	x += btnW + gap;
+	if (button(7, x, ICON_MD_GRID_ON, gizmoSnapEnabled_, Tr("Snap Move/Rotate/Scale increments (or hold Ctrl while dragging)"))) gizmoSnapEnabled_ = !gizmoSnapEnabled_;
+	x += btnW + gap;
+	if (button(8, x, ICON_MD_ARROW_DROP_DOWN, false, Tr("Snap steps"))) ImGui::OpenPopup("##SnapSteps");
+	x += btnW + gap;
+	if (button(9, x, ICON_MD_AUTO_AWESOME, scenePostPreview_, Tr("Preview the game's post-processing (bloom, grading, screen effects) in the Scene view"))) {
+		scenePostPreview_ = !scenePostPreview_;
+		Localization::SetEditorSettingBool("scenePostPreview", scenePostPreview_);
+	}
+	if (ImGui::BeginPopup("##SnapSteps")) {
+		ImGui::Checkbox(TrId("Snap"), &gizmoSnapEnabled_);
+		ImGui::SetNextItemWidth(120.0f);
+		ImGui::DragFloat(TrId("Move Step"), &gizmoMoveSnap_, 0.01f, 0.01f, 100.0f, "%.2f m");
+		ImGui::SetNextItemWidth(120.0f);
+		ImGui::DragFloat(TrId("Rotate Step"), &gizmoRotateSnapDeg_, 0.5f, 1.0f, 180.0f, "%.1f deg");
+		ImGui::SetNextItemWidth(120.0f);
+		ImGui::DragFloat(TrId("Scale Step"), &gizmoScaleSnap_, 0.01f, 0.01f, 10.0f, "%.2f");
+		ImGui::TextDisabled("%s", Tr("Hold Ctrl while dragging to snap once."));
+		ImGui::EndPopup();
 	}
 #endif
+}
+
+ImVec2 EditorSuite::OrientationWidgetCenter(const ImVec2& vpPos, const ImVec2& vpSize)
+{
+	return ImVec2(vpPos.x + vpSize.x - 50.0f, vpPos.y + 50.0f);
 }
 
 void EditorSuite::DrawOrientationCompass(const ImVec2& vpPos, const ImVec2& vpSize)
 {
 #ifdef USE_IMGUI
+	// Top-right: the world axes as the camera sees them. Click an axis to look from that side, the middle for
+	// an angled view; scroll over it to change the fly speed.
 	ImDrawList* drawList = ImGui::GetWindowDrawList();
-	ImVec2 center = ImVec2(vpPos.x + vpSize.x - 38.0f, vpPos.y + 38.0f);
-	float radius = 24.0f;
+	const ImVec2 center = OrientationWidgetCenter(vpPos, vpSize);
+	constexpr float kRadius = 36.0f;
+	constexpr float kArm = 24.0f;
+	const Matrix4x4 camWorld = Mathematics::MakeAffineMatrix({ 1.0f, 1.0f, 1.0f }, editorCamera_.rotation, { 0.0f, 0.0f, 0.0f });
+	const Vector3 right = { camWorld.m[0][0], camWorld.m[0][1], camWorld.m[0][2] };
+	const Vector3 up = { camWorld.m[1][0], camWorld.m[1][1], camWorld.m[1][2] };
+	const Vector3 forward = { camWorld.m[2][0], camWorld.m[2][1], camWorld.m[2][2] };
+	const auto dot = [](const Vector3& a, const Vector3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
 
-	drawList->AddCircleFilled(center, radius, IM_COL32(28, 28, 30, 200), 24);
+	ImGui::SetCursorScreenPos(ImVec2(center.x - kRadius, center.y - kRadius));
+	const bool clicked = ImGui::InvisibleButton("##ViewAxes", ImVec2(kRadius * 2.0f, kRadius * 2.0f));
+	const bool hovered = ImGui::IsItemHovered();
+	drawList->AddCircleFilled(center, kRadius, hovered ? IM_COL32(40, 40, 44, 225) : IM_COL32(28, 28, 30, 200), 32);
 
-	Vector3 right = { std::cos(editorCamera_.rotation.y), 0.0f, -std::sin(editorCamera_.rotation.y) };
-	Vector3 forward = { std::sin(editorCamera_.rotation.y), 0.0f, std::cos(editorCamera_.rotation.y) };
-
-	ImVec2 xTip = ImVec2(center.x + right.x * 18.0f, center.y - right.z * 18.0f);
-	ImVec2 zTip = ImVec2(center.x + forward.x * 18.0f, center.y - forward.z * 18.0f);
-
-	drawList->AddLine(center, xTip, IM_COL32(220, 60, 60, 255), 2.0f);
-	drawList->AddText(ImVec2(xTip.x - 3.0f, xTip.y - 7.0f), IM_COL32(255, 100, 100, 255), "X");
-
-	drawList->AddLine(center, zTip, IM_COL32(60, 120, 240, 255), 2.0f);
-	drawList->AddText(ImVec2(zTip.x - 3.0f, zTip.y - 7.0f), IM_COL32(100, 160, 255, 255), "Z");
+	struct End { Vector3 dir; ImU32 colour; const char* label; ScenePicking::ViewSide side; const char* tip; };
+	const End ends[6] = {
+		{ { 1.0f, 0.0f, 0.0f }, IM_COL32(225, 70, 70, 255), "X", ScenePicking::ViewSide::Right, Tr("View from +X (right)") },
+		{ { -1.0f, 0.0f, 0.0f }, IM_COL32(225, 70, 70, 255), nullptr, ScenePicking::ViewSide::Left, Tr("View from -X (left)") },
+		{ { 0.0f, 1.0f, 0.0f }, IM_COL32(110, 200, 70, 255), "Y", ScenePicking::ViewSide::Top, Tr("View from +Y (top)") },
+		{ { 0.0f, -1.0f, 0.0f }, IM_COL32(110, 200, 70, 255), nullptr, ScenePicking::ViewSide::Bottom, Tr("View from -Y (bottom)") },
+		{ { 0.0f, 0.0f, 1.0f }, IM_COL32(70, 130, 240, 255), "Z", ScenePicking::ViewSide::Back, Tr("View from +Z (back)") },
+		{ { 0.0f, 0.0f, -1.0f }, IM_COL32(70, 130, 240, 255), nullptr, ScenePicking::ViewSide::Front, Tr("View from -Z (front)") },
+	};
+	// Far ends first, so the ones toward the viewer are drawn on top
+	int order[6] = { 0, 1, 2, 3, 4, 5 };
+	std::sort(order, order + 6, [&](int a, int b) { return dot(ends[a].dir, forward) > dot(ends[b].dir, forward); });
+	const ImVec2 mouse = ImGui::GetIO().MousePos;
+	int hoveredEnd = -1;
+	ImVec2 tips[6];
+	for (int i = 0; i < 6; ++i) {
+		tips[i] = ImVec2(center.x + dot(ends[i].dir, right) * kArm, center.y - dot(ends[i].dir, up) * kArm);
+		const float dx = mouse.x - tips[i].x;
+		const float dy = mouse.y - tips[i].y;
+		if (hovered && dx * dx + dy * dy < 81.0f && (hoveredEnd < 0 || dot(ends[i].dir, forward) < dot(ends[hoveredEnd].dir, forward))) hoveredEnd = i;
+	}
+	for (const int i : order) {
+		const End& e = ends[i];
+		const float size = i == hoveredEnd ? 9.0f : 7.0f;
+		if (e.label) {
+			drawList->AddLine(center, tips[i], e.colour, 2.0f);
+			drawList->AddCircleFilled(tips[i], size, e.colour, 16);
+			const ImVec2 textSize = ImGui::CalcTextSize(e.label);
+			drawList->AddText(ImVec2(tips[i].x - textSize.x * 0.5f, tips[i].y - textSize.y * 0.5f), IM_COL32(20, 20, 20, 255), e.label);
+		} else {
+			drawList->AddCircleFilled(tips[i], size - 1.0f, IM_COL32(28, 28, 30, 230), 16);
+			drawList->AddCircle(tips[i], size - 1.0f, e.colour, 16, 1.5f);
+		}
+	}
+	const float cx = mouse.x - center.x;
+	const float cy = mouse.y - center.y;
+	const bool overMiddle = hovered && hoveredEnd < 0 && cx * cx + cy * cy < 64.0f;
+	drawList->AddCircleFilled(center, overMiddle ? 5.0f : 3.5f, IM_COL32(220, 220, 220, 255), 12);
+	if (hoveredEnd >= 0) ImGui::SetTooltip("%s", ends[hoveredEnd].tip);
+	else if (overMiddle) ImGui::SetTooltip("%s", Tr("Angled view (from above, 45 degrees round)"));
+	else if (hovered) ImGui::SetTooltip("%s", Tr("Click an axis to look from that side. Scroll to change the camera speed."));
+	if (clicked && hoveredEnd >= 0) SetSceneViewSide(ends[hoveredEnd].side);
+	else if (clicked && overMiddle) SetSceneViewSide(ScenePicking::ViewSide::Iso);
+	if (hovered && ImGui::GetIO().MouseWheel != 0.0f) {
+		sceneCameraSpeed_ = std::clamp(sceneCameraSpeed_ * std::pow(1.25f, ImGui::GetIO().MouseWheel), 0.5f, 200.0f);
+	}
+	const std::string speed = std::format("{} {:.1f} m/s", ICON_MD_VIDEOCAM, sceneCameraSpeed_);
+	const ImVec2 speedSize = ImGui::CalcTextSize(speed.c_str());
+	drawList->AddText(ImVec2(center.x - speedSize.x * 0.5f, center.y + kRadius + 4.0f), IM_COL32(200, 200, 200, 220), speed.c_str());
 #endif
 }
 
@@ -249,28 +334,33 @@ void EditorSuite::DrawFloatingBottomBar(const ImVec2& vpPos, const ImVec2& vpSiz
 	ImGui::Checkbox(TrId("Gizmos"), &showGizmos_);
 	ImGui::SetItemTooltip(Tr("Toggle 3D transform gizmos"));
 	ImGui::SameLine();
-	ImGui::Checkbox(TrId("Local"), &gizmoLocalSpace_);
-	ImGui::SetItemTooltip(Tr("Toggle Local vs World gizmo orientation"));
-	ImGui::SameLine();
-	ImGui::Checkbox(TrId("Snap"), &gizmoSnapEnabled_);
-	ImGui::SetItemTooltip(Tr("Snap Move/Rotate/Scale increments (or hold Ctrl while dragging)"));
-	ImGui::SameLine();
 	ImGui::Checkbox(TrId("Wire"), &showWireframe_);
 	ImGui::SetItemTooltip(Tr("Toggle collider wireframe rendering"));
 	ImGui::SameLine();
 	ImGui::Checkbox(TrId("Bones"), &showSkeletonOverlay_);
 	ImGui::SetItemTooltip("%s", Tr("Show the skeleton of the selected animated object"));
 	ImGui::SameLine();
+	ImGui::Checkbox(TrId("Nav"), &showNavMeshOverlay_);
+	ImGui::SetItemTooltip("%s", Tr("Show the navigation mesh FindPath walks on (blue). It is made from Static colliders and follows the level by itself."));
+	ImGui::SameLine();
 	ImGui::Checkbox(TrId("Light"), &enableLighting_);
 	ImGui::SetItemTooltip(Tr("Toggle viewport scene lighting"));
-	ImGui::SameLine();
-	if (ImGui::Checkbox(TrId("Post FX"), &scenePostPreview_)) Localization::SetEditorSettingBool("scenePostPreview", scenePostPreview_);
-	ImGui::SetItemTooltip("%s", Tr("Preview the game's post-processing (bloom, grading, screen effects) in the Scene view"));
 	ImGui::SameLine();
 	ImGui::Checkbox(TrId("Cull"), &enableFrustumCulling_);
 	ImGui::SetItemTooltip(Tr("Toggle view frustum AABB culling"));
 	ImGui::SameLine();
 	ImGui::TextDisabled(Tr("Visible %d  Culled %d"), lastVisibleObjects_, lastCulledObjects_);
+	if (showNavMeshOverlay_ && navMeshValid_) {
+		ImGui::SameLine();
+		if (navOpenField_) {
+			ImGui::TextDisabled("%s", Tr("Navmesh: no Static colliders"));
+		} else if (navMesh_.IsEmpty()) {
+			ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.3f, 1.0f), "%s", Tr("Navmesh: nothing walkable"));
+			ImGui::SetItemTooltip("%s", Tr("Mark floors as Static and give them a collider. Floors must be wider than the agent and no steeper than 45 degrees."));
+		} else {
+			ImGui::TextDisabled(Tr("Navmesh: %d polygons"), navMesh_.PolygonCount());
+		}
+	}
 	ImGui::EndGroup();
 	ImGui::PopStyleVar(2);
 
@@ -922,3 +1012,64 @@ void EditorSuite::DrawLightGizmo(const ImVec2& vpPos, const ImVec2& vpSize, cons
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// Navigation mesh overlay (Scene view, "Nav" toggle)
+// ---------------------------------------------------------------------------
+void EditorSuite::DrawNavMeshOverlay(const ImVec2& vpPos, const ImVec2& vpSize)
+{
+#ifdef USE_IMGUI
+	if (sceneState_ == EditorSceneState::Edit) {
+		// Follow the level: compare the static colliders at most twice a second, rebuild when they changed
+		const double now = ImGui::GetTime();
+		if (!navMeshValid_ || now - navOverlayCheckTime_ >= 0.5) {
+			navOverlayCheckTime_ = now;
+			const std::vector<Physics::BodyDesc> bodies = CollectNavBodies();
+			uint64_t signature = 1469598103934665603ull;
+			const auto mix = [&](const void* data, size_t size) {
+				const auto* bytes = static_cast<const unsigned char*>(data);
+				for (size_t i = 0; i < size; ++i) signature = (signature ^ bytes[i]) * 1099511628211ull;
+			};
+			mix(&navCellSize_, sizeof(navCellSize_));
+			mix(&navAgentRadius_, sizeof(navAgentRadius_));
+			for (const Physics::BodyDesc& body : bodies) {
+				mix(&body.position, sizeof(body.position));
+				mix(&body.rotation, sizeof(body.rotation));
+				for (const Physics::ShapeDesc& shape : body.shapes) {
+					const float values[] = { static_cast<float>(shape.type), shape.center.x, shape.center.y, shape.center.z,
+						shape.halfExtents.x, shape.halfExtents.y, shape.halfExtents.z, shape.radius, shape.halfHeight };
+					mix(values, sizeof(values));
+					const void* mesh = shape.mesh.get();
+					mix(&mesh, sizeof(mesh));
+				}
+			}
+			if (!navMeshValid_ || signature != navOverlaySignature_) {
+				BuildNavMesh(bodies, true);
+				navOverlaySignature_ = signature;
+			}
+		}
+	} else if (!navMeshValid_) {
+		BuildNavMesh(CollectNavBodies(), false); // the mesh FindPath will use
+	}
+
+	const NavMesh::DebugGeometry geometry = navMesh_.Debug();
+	ImDrawList* dl = ImGui::GetWindowDrawList();
+	const auto project = [&](const Vector3& p, ImVec2& out) {
+		float depth = 0.0f;
+		return WorldToScreen(p, editorCamera_, vpPos, vpSize, out, depth);
+	};
+	ImVec2 a{}, b{}, c{};
+	for (size_t i = 0; i + 2 < geometry.triangles.size(); i += 3) {
+		if (project(geometry.triangles[i], a) && project(geometry.triangles[i + 1], b) && project(geometry.triangles[i + 2], c)) {
+			dl->AddTriangleFilled(a, b, c, IM_COL32(60, 160, 255, 55));
+		}
+	}
+	for (size_t i = 0; i + 1 < geometry.edges.size(); i += 2) {
+		if (project(geometry.edges[i], a) && project(geometry.edges[i + 1], b)) dl->AddLine(a, b, IM_COL32(60, 160, 255, 90), 1.0f);
+	}
+	for (size_t i = 0; i + 1 < geometry.outline.size(); i += 2) {
+		if (project(geometry.outline[i], a) && project(geometry.outline[i + 1], b)) dl->AddLine(a, b, IM_COL32(130, 210, 255, 220), 2.0f);
+	}
+#else
+	(void)vpPos; (void)vpSize;
+#endif
+}

@@ -93,6 +93,24 @@ uint32_t AnimatorController::EntryStateId() const
 	return states.empty() ? 0 : states.front().id;
 }
 
+bool AnimatorController::RenameParameter(const std::string& from, const std::string& to)
+{
+	if (to.empty() || FindParameter(to)) return false;
+	bool found = false;
+	for (AnimParameter& p : parameters) {
+		if (p.name == from) { p.name = to; found = true; }
+	}
+	if (!found) return false;
+	for (AnimTransition& t : transitions)
+		for (AnimCondition& cond : t.conditions)
+			if (cond.parameter == from) cond.parameter = to;
+	for (AnimState& s : states) {
+		if (s.blendParameter == from) s.blendParameter = to;
+		if (s.blendParameterY == from) s.blendParameterY = to;
+	}
+	return true;
+}
+
 AnimState& AnimatorController::AddState(const std::string& name, Vector2 position)
 {
 	AnimState s;

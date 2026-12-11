@@ -78,6 +78,21 @@ namespace {
 	}
 }
 
+void Model::UpdateVertices(const std::function<void(std::vector<VertexData>&)>& edit) {
+    for (auto& mesh : meshes_) {
+        const size_t count = mesh.vertices.size();
+        edit(mesh.vertices);
+        mesh.vertices.resize(count); // the index buffer stays
+        if (!sDxCommon_ || sDxCommon_->IsDeviceLost() || count == 0 || !mesh.vertexBuffer) continue;
+        Microsoft::WRL::ComPtr<ID3D12Resource> buffer = sDxCommon_->CreateStaticBuffer(mesh.vertices.data(), sizeof(VertexData) * count, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        if (!buffer) continue;
+        sDxCommon_->DeferRelease(mesh.vertexBuffer);
+        mesh.vertexBuffer = buffer;
+        mesh.vbView.BufferLocation = buffer->GetGPUVirtualAddress();
+    }
+    ComputeCachedLocalAABB();
+}
+
 void Model::ReleaseCached(const std::filesystem::path& file) {
     const std::string wanted = ModelCacheKey(file);
     std::erase_if(sCache_, [&](const auto& entry) { return ModelCacheKey(entry.first) == wanted; }); // ~Model defers the buffers
@@ -436,6 +451,7 @@ void Model::LoadAssimpModel(const std::string& filePath) {
     rootNode_ = BuildNodeHierarchy(scene->mRootNode);
     Matrix4x4 rootMat = AiToRizeMatrix(scene->mRootNode->mTransformation);
     globalInverseTransform_ = Mathematics::Inverse(rootMat);
+    size_t droppedBoneInfluences = 0; // bones past the GPU palette (kMaxSkinBones)
 
     // Collect accumulated node transform and owning node name for each mesh index in the Assimp hierarchy
     std::vector<Matrix4x4> meshNodeTransforms(scene->mNumMeshes, Mathematics::MakeIdentity4x4());
@@ -540,6 +556,8 @@ void Model::LoadAssimpModel(const std::string& filePath) {
                 std::sort(bList.begin(), bList.end(), [](const auto& a, const auto& b) {
                     return a.second > b.second;
                 });
+                // The GPU palette holds kMaxSkinBones matrices: an influence of a later bone would read past it
+                droppedBoneInfluences += std::erase_if(bList, [](const auto& b) { return b.first >= kMaxSkinBones; });
                 float totalWeight = 0.0f;
                 for (size_t k = 0; k < 4 && k < bList.size(); k++) {
                     meshData.vertices[v].boneIndices[k] = bList[k].first;
@@ -567,9 +585,13 @@ void Model::LoadAssimpModel(const std::string& filePath) {
             } else {
                 boneId = it->second.id;
             }
-            for (unsigned int v = 0; v < mesh->mNumVertices; v++) {
-                meshData.vertices[v].boneIndices[0] = boneId;
-                meshData.vertices[v].boneWeights[0] = 1.0f;
+            if (boneId < kMaxSkinBones) {
+                for (unsigned int v = 0; v < mesh->mNumVertices; v++) {
+                    meshData.vertices[v].boneIndices[0] = boneId;
+                    meshData.vertices[v].boneWeights[0] = 1.0f;
+                }
+            } else {
+                droppedBoneInfluences += mesh->mNumVertices;
             }
         }
         
@@ -672,6 +694,10 @@ void Model::LoadAssimpModel(const std::string& filePath) {
 
     Log::GetInstance()->logOutput(std::format("Model loaded: {} meshes, {} bones, {} animations.\n",
         meshes_.size(), boneList_.size(), animations_.size()));
+    if (droppedBoneInfluences > 0) {
+        Log::GetInstance()->logOutput(std::format("Warning: {} has {} bones; only the first {} can move the mesh ({} vertex influences ignored).\n",
+            actualPath, boneList_.size(), kMaxSkinBones, droppedBoneInfluences));
+    }
 }
 
 void Model::LoadOBJ(const std::string& directoryPath, const std::string& filename) {

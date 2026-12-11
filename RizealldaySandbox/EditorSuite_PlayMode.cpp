@@ -6,6 +6,7 @@ void EditorSuite::StartPlayMode()
 		LogMessage("[Prefab] Go back to the scene to Play.", 1);
 		return;
 	}
+	StopTimelinePreview(); // the Play snapshot (and Stop) must keep the real transforms, not the preview's
 	if (sceneState_ != EditorSceneState::Edit) {
 		sceneState_ = EditorSceneState::Play;
 		return;
@@ -19,7 +20,9 @@ void EditorSuite::StartPlayMode()
 		}
 	}
 
+	ResetEffects(); // the Edit preview's runtime state (layer gates) must not be in the snapshot that Stop restores
 	SavePlayModeSnapshot();
+	playModeStartDirty_ = isSceneDirty_;
 	playModePostSettings_ = postSettings_;
 	playModeSceneScreenEffects_ = sceneScreenEffects_;
 	DestroyAllScriptInstances();
@@ -148,6 +151,7 @@ void EditorSuite::StopPlayMode()
 	pendingSceneLoad_.clear();
 	RestorePlayModeSnapshot();
 	RestoreRuntimeSceneOrigin(); // scene path/name/settings if a script switched scenes
+	isSceneDirty_ = playModeStartDirty_; // what scripts did (AddComponent, AttachToBone, ...) is gone with the run
 	postSettings_ = playModePostSettings_; // scripts may have changed the look
 	sceneScreenEffects_ = playModeSceneScreenEffects_;
 
@@ -221,7 +225,6 @@ void EditorSuite::RestorePlayModeSnapshot()
 				for (auto& existing : gameObjects_) {
 					if (existing.id == copyObj.id) {
 						copyObj.editObject3d = std::move(existing.editObject3d);
-						copyObj.gameObject3d = std::move(existing.gameObject3d);
 						break;
 					}
 				}
@@ -237,8 +240,6 @@ void EditorSuite::RestorePlayModeSnapshot()
 					sc.instance.reset();
 				}
 				copyObj.editObject3d = std::move(gameObjects_[i].editObject3d);
-				copyObj.gameObject3d = std::move(gameObjects_[i].gameObject3d);
-				copyObj.shadowTransform = std::move(gameObjects_[i].shadowTransform);
 				gameObjects_[i] = std::move(copyObj);
 			}
 		}

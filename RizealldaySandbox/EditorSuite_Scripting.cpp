@@ -21,6 +21,20 @@ void EditorSuite::UpdateScripts(float deltaTime)
 	if (currentInput_) {
 		pointer.down = currentInput_->IsPressMouse(0);
 		pointer.confirm = currentInput_->TriggerKey(DIK_RETURN) || currentInput_->TriggerKey(DIK_SPACE) || currentInput_->TriggerGamepadButton(XINPUT_GAMEPAD_A);
+		const Input& in = *currentInput_;
+		pointer.navX = (in.TriggerKey(DIK_RIGHT) || in.TriggerGamepadButton(XINPUT_GAMEPAD_DPAD_RIGHT)) ? 1
+			: (in.TriggerKey(DIK_LEFT) || in.TriggerGamepadButton(XINPUT_GAMEPAD_DPAD_LEFT)) ? -1 : 0;
+		pointer.navY = (in.TriggerKey(DIK_DOWN) || in.TriggerGamepadButton(XINPUT_GAMEPAD_DPAD_DOWN)) ? 1
+			: (in.TriggerKey(DIK_UP) || in.TriggerGamepadButton(XINPUT_GAMEPAD_DPAD_UP)) ? -1 : 0;
+		const float stickX = in.GetLeftStickX();
+		const float stickY = in.GetLeftStickY();
+		const bool tilted = std::abs(stickX) > 0.5f || std::abs(stickY) > 0.5f;
+		if (tilted && !uiStickWasTilted_ && pointer.navX == 0 && pointer.navY == 0) {
+			if (std::abs(stickX) >= std::abs(stickY)) pointer.navX = stickX > 0.0f ? 1 : -1;
+			else pointer.navY = stickY > 0.0f ? -1 : 1; // stick up = screen up
+		}
+		uiStickWasTilted_ = tilted;
+		if (pointer.inside) pointer.wheel = static_cast<float>(in.GetMouseWheel()) / static_cast<float>(WHEEL_DELTA);
 	}
 	UpdateGameUIInput(pointer);
 

@@ -139,6 +139,53 @@ float3 RadialDirection(float3 offset, float u1, float u2)
     return len > 1.0e-4f ? offset / len : UnitSphere(u1, u2);
 }
 
+// A new particle in slot `index`. False when every parent guess failed: the slot keeps what it held (B22: a live
+// particle there was ended), so the ring position is skipped this frame.
+bool Spawn(uint index, inout Particle p)
+{
+    uint state = index * 2654435761u + gSeed;
+    const float u1 = Random(state);
+    const float u2 = Random(state);
+    const float u3 = Random(state);
+    const float3 offset = SpawnOffset(u1, u2, u3);
+    float3 origin = gOrigin;
+    float3 inherited = float3(0.0f, 0.0f, 0.0f);
+    p.sizeScale = 1.0f;
+    p.rotation = 0.0f;
+    p.parent = kNoParent;
+    if (gParentCount > 0u)
+    {
+        // A few random parents: the first one alive and old enough is the birthplace
+        bool found = false;
+        [loop] for (uint tries = 0u; tries < 8u && !found; ++tries)
+        {
+            const uint parent = min((uint)(Random(state) * gParentCount), gParentCount - 1u);
+            const float4 positionAge = asfloat(gParents.Load4(parent * gParentStride));
+            const float4 velocityLife = asfloat(gParents.Load4(parent * gParentStride + 16u));
+            if (positionAge.w < velocityLife.w && positionAge.w >= velocityLife.w * gParentAgeMin)
+            {
+                origin = positionAge.xyz;
+                inherited = velocityLife.xyz * gInheritVelocity;
+                const float2 sizeRotation = ParentSizeRotation(parent * gParentStride, positionAge.w, velocityLife.w);
+                p.sizeScale = lerp(1.0f, sizeRotation.x, saturate(gInheritSize));
+                p.rotation = sizeRotation.y * saturate(gInheritRotation);
+                p.parent = gFollow > 0.0f ? parent : kNoParent;
+                found = true;
+            }
+        }
+        if (!found)
+        {
+            return false;
+        }
+    }
+    p.position = origin + offset;
+    const float3 heading = gVelocityMode == 1u ? RadialDirection(offset, Random(state), Random(state)) : RandomInCone(state);
+    p.velocity = heading * lerp(gSpeedMin, gSpeedMax, Random(state)) + inherited;
+    p.life = lerp(gLifeMin, gLifeMax, Random(state));
+    p.age = 0.0f;
+    return true;
+}
+
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -148,51 +195,10 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
     Particle p = gParticles[index];
-    if ((index + gCapacity - gEmitStart) % gCapacity < gEmitCount)
+    Particle born = p;
+    if ((index + gCapacity - gEmitStart) % gCapacity < gEmitCount && Spawn(index, born))
     {
-        uint state = index * 2654435761u + gSeed;
-        const float u1 = Random(state);
-        const float u2 = Random(state);
-        const float u3 = Random(state);
-        const float3 offset = SpawnOffset(u1, u2, u3);
-        float3 origin = gOrigin;
-        float3 inherited = float3(0.0f, 0.0f, 0.0f);
-        p.sizeScale = 1.0f;
-        p.rotation = 0.0f;
-        p.parent = kNoParent;
-        if (gParentCount > 0u)
-        {
-            // A few random parents: the first one alive and old enough is the birthplace; none = this slot stays empty
-            bool found = false;
-            [loop] for (uint tries = 0u; tries < 8u && !found; ++tries)
-            {
-                const uint parent = min((uint)(Random(state) * gParentCount), gParentCount - 1u);
-                const float4 positionAge = asfloat(gParents.Load4(parent * gParentStride));
-                const float4 velocityLife = asfloat(gParents.Load4(parent * gParentStride + 16u));
-                if (positionAge.w < velocityLife.w && positionAge.w >= velocityLife.w * gParentAgeMin)
-                {
-                    origin = positionAge.xyz;
-                    inherited = velocityLife.xyz * gInheritVelocity;
-                    const float2 sizeRotation = ParentSizeRotation(parent * gParentStride, positionAge.w, velocityLife.w);
-                    p.sizeScale = lerp(1.0f, sizeRotation.x, saturate(gInheritSize));
-                    p.rotation = sizeRotation.y * saturate(gInheritRotation);
-                    p.parent = gFollow > 0.0f ? parent : kNoParent;
-                    found = true;
-                }
-            }
-            if (!found)
-            {
-                p.age = 1.0f;
-                p.life = 0.0f;
-                gParticles[index] = p;
-                return;
-            }
-        }
-        p.position = origin + offset;
-        const float3 heading = gVelocityMode == 1u ? RadialDirection(offset, Random(state), Random(state)) : RandomInCone(state);
-        p.velocity = heading * lerp(gSpeedMin, gSpeedMax, Random(state)) + inherited;
-        p.life = lerp(gLifeMin, gLifeMax, Random(state));
-        p.age = 0.0f;
+        p = born;
     }
     else if (p.age < p.life)
     {

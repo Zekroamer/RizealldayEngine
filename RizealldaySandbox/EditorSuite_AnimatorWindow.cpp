@@ -160,6 +160,7 @@ void EditorSuite::DrawAnimatorWindow()
 	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) shortcutWindowFocusedNow_ = true;
 
 	// Toolbar
+	BeginStudioToolbar(ICON_MD_DIRECTIONS_RUN, "Animator", std::string(), animatorDirty_);
 	char pathBuf[260];
 	strncpy_s(pathBuf, animatorWindowAsset_.c_str(), _TRUNCATE);
 	ImGui::SetNextItemWidth(360.0f);
@@ -184,8 +185,7 @@ void EditorSuite::DrawAnimatorWindow()
 		}
 	}
 	ImGui::SameLine();
-	ImGui::BeginDisabled(animatorUndo_.empty());
-	if (ImGui::Button(TrId("Undo##Animator")) && animatorWorking_) {
+	if (StudioToolButton(ICON_MD_UNDO, "AnimatorUndo", Tr("Undo"), !animatorUndo_.empty()) && animatorWorking_) {
 		if (auto previous = AnimatorController::FromJson(animatorUndo_.back())) {
 			animatorRedo_.push_back(animatorCommittedJson_);
 			animatorCommittedJson_ = animatorUndo_.back();
@@ -194,10 +194,7 @@ void EditorSuite::DrawAnimatorWindow()
 			SaveAnimatorWorking();
 		}
 	}
-	ImGui::EndDisabled();
-	ImGui::SameLine();
-	ImGui::BeginDisabled(animatorRedo_.empty());
-	if (ImGui::Button(TrId("Redo##Animator")) && animatorWorking_) {
+	if (StudioToolButton(ICON_MD_REDO, "AnimatorRedo", Tr("Redo"), !animatorRedo_.empty()) && animatorWorking_) {
 		if (auto next = AnimatorController::FromJson(animatorRedo_.back())) {
 			animatorUndo_.push_back(animatorCommittedJson_);
 			animatorCommittedJson_ = animatorRedo_.back();
@@ -206,9 +203,7 @@ void EditorSuite::DrawAnimatorWindow()
 			SaveAnimatorWorking();
 		}
 	}
-	ImGui::EndDisabled();
-	ImGui::SameLine();
-	if (ImGui::Button(TrId("Frame All"))) {
+	if (StudioToolButton(ICON_MD_FIT_SCREEN, "AnimatorFrameAll", Tr("Frame All"))) {
 		animatorPan_ = { 0.0f, 0.0f };
 		animatorZoom_ = 1.0f;
 		if (animatorWorking_ && !animatorWorking_->states.empty()) {
@@ -220,8 +215,8 @@ void EditorSuite::DrawAnimatorWindow()
 			animatorPan_ = { 220.0f - mn.x, 120.0f - mn.y };
 		}
 	}
-	ImGui::SameLine();
 	ImGui::TextDisabled("%s", Tr("Right-click: create / connect. Middle drag or Alt+drag: pan. Wheel: zoom. Del: delete."));
+	EndStudioToolbar();
 
 	if (!animatorWorking_) {
 		ImGui::Spacing();
@@ -733,13 +728,8 @@ void EditorSuite::DrawAnimatorSidePanel(AnimatorController& c, AnimatorComponent
 		AnimParameter& p = c.parameters[i];
 		ImGui::SetNextItemWidth(110.0f);
 		std::string name = p.name;
-		if (InputString("##ParamName", name, ImGuiInputTextFlags_EnterReturnsTrue) && !name.empty() && !c.FindParameter(name)) {
-			// Conditions follow the rename
-			for (AnimTransition& t : c.transitions)
-				for (AnimCondition& cond : t.conditions)
-					if (cond.parameter == p.name) cond.parameter = name;
-			p.name = name;
-			animatorDirty_ = true;
+		if (InputString("##ParamName", name, ImGuiInputTextFlags_EnterReturnsTrue) && c.RenameParameter(std::string(p.name), name)) {
+			animatorDirty_ = true; // conditions and blend trees follow the rename
 		}
 		ImGui::SameLine();
 		ImGui::TextDisabled("%s", ParamTypeName(p.type));

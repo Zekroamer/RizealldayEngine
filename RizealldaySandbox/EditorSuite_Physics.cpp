@@ -77,6 +77,16 @@ bool EditorSuite::ComputeCapsuleColliderWorld(const GameObject& o, Vector3& outC
 	return true;
 }
 
+bool EditorSuite::HasEnabledCollider(const GameObject& obj)
+{
+	if ((obj.hasBoxCollider && obj.boxColliderEnabled) || (obj.hasSphereCollider && obj.sphereColliderEnabled)) return true;
+	if (obj.components.Empty()) return false;
+	auto& store = const_cast<ComponentStore&>(obj.components); // Get has no const overload
+	const CapsuleColliderComponent* capsule = store.Get<CapsuleColliderComponent>(kCapsuleColliderComponent);
+	const MeshColliderComponent* mesh = store.Get<MeshColliderComponent>(kMeshColliderComponent);
+	return (capsule && capsule->enabled) || (mesh && mesh->enabled);
+}
+
 bool EditorSuite::BuildPhysicsBody(const GameObject& obj, Physics::BodyDesc& desc)
 {
 	const bool box = obj.hasBoxCollider && obj.boxColliderEnabled;
@@ -245,9 +255,11 @@ void EditorSuite::RestoreSimulatedPoses()
 	for (const auto& [id, pose] : renderPoses_) {
 		GameObject* obj = FindGameObjectById(id, false);
 		if (!obj) continue;
-		obj->translation = pose.simPosition;
-		obj->rotationQuat = pose.simRotation;
-		obj->rotation = pose.simRotation.ToEuler();
+		// What moved the object after the blend (root motion, a Timeline) carries over onto the simulated pose
+		obj->translation = pose.simPosition + (obj->translation - pose.shownPosition);
+		const Quaternion shownInverse{ -pose.shownRotation.x, -pose.shownRotation.y, -pose.shownRotation.z, pose.shownRotation.w };
+		obj->rotationQuat = Quaternion::Normalize(Quaternion::Multiply(pose.simRotation, Quaternion::Multiply(shownInverse, obj->rotationQuat)));
+		obj->rotation = obj->rotationQuat.ToEuler();
 	}
 }
 
@@ -265,6 +277,8 @@ void EditorSuite::ApplyRenderPoses(float alpha)
 		obj->translation = pose.previousPosition + (pose.simPosition - pose.previousPosition) * alpha;
 		obj->rotationQuat = Quaternion::Slerp(pose.previousRotation, pose.simRotation, alpha);
 		obj->rotation = obj->rotationQuat.ToEuler();
+		pose.shownPosition = obj->translation;
+		pose.shownRotation = obj->rotationQuat;
 		++it;
 	}
 	renderPosesApplied_ = true;

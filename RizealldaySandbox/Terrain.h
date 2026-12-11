@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "math/Vector3.h"
+#include "math/VertexData.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -22,6 +23,11 @@ TerrainHeights TerrainFromImage(const std::vector<uint8_t>& pixels, int width, i
 
 /// Wavefront OBJ text, centered on the origin, y = height * value. uvRepeat = how often a texture tiles.
 std::string BuildTerrainObj(const TerrainHeights& heights, float size, float height, float uvRepeat);
+/// Normal at grid point (x, z), as BuildTerrainObj writes it
+Vector3 TerrainNormalAt(const TerrainHeights& heights, int x, int z, float size, float height);
+/// Moves the vertices of a loaded BuildTerrainObj mesh (x mirrored or not) onto new heights of the same resolution:
+/// live sculpting without writing a file
+void ApplyTerrainHeights(std::vector<VertexData>& vertices, const TerrainHeights& heights, float size, float height);
 
 /// An open funnel around +Y as OBJ text: `segments` sides, `rings` steps up to `height`, the radius flaring from bottomRadius to
 /// topRadius. Faces both ways (an outside and an inside layer) so see-through effects show the far wall.
