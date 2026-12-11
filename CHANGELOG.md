@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Grafis & Shader
+- Setiap mesh kini membawa **vertex tangent** (`VertexData::tangent`, dihitung saat impor Assimp via `aiProcess_CalcTangentSpace` dan untuk primitif bawaan): normal map dan Mesh Material graph memakai TBN per-vertex (ikut skinning tulang) dan jatuh kembali ke turunan layar bila mesh tidak punya UV/tangent.
+
 ### Navigasi: Recast & Detour
 - `FindPath` memakai navigation mesh dari **Recast & Detour** (open source, lisensi zlib, submodule `externals/recastnavigation`) menggantikan grid lama.
 - Membaca semua collider Static: kotak yang diputar, bola, kapsul, Mesh Collider, dan terrain.

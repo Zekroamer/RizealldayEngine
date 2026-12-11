@@ -115,7 +115,7 @@ void ShadowMap::CreatePipeline(DXCManager* dxc, ID3D12RootSignature* rootSignatu
 	rootSignature_ = rootSignature; // the object pipeline's: casters bind the same transform, bones and instances
 
 	// Input Elements
-	D3D12_INPUT_ELEMENT_DESC inputElementDescs[6] = {};
+	D3D12_INPUT_ELEMENT_DESC inputElementDescs[7] = {};
 	inputElementDescs[0].SemanticName = "POSITION";
 	inputElementDescs[0].SemanticIndex = 0;
 	inputElementDescs[0].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -145,6 +145,11 @@ void ShadowMap::CreatePipeline(DXCManager* dxc, ID3D12RootSignature* rootSignatu
 	inputElementDescs[5].SemanticIndex = 1;
 	inputElementDescs[5].Format = DXGI_FORMAT_R32G32_FLOAT;
 	inputElementDescs[5].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
+	// Vertex tangent (VertexData::tangent)
+	inputElementDescs[6].SemanticName = "TANGENT";
+	inputElementDescs[6].SemanticIndex = 0;
+	inputElementDescs[6].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+	inputElementDescs[6].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
 
 	// Rasterizer with Depth Bias
 	D3D12_RASTERIZER_DESC rasterizerDesc{};

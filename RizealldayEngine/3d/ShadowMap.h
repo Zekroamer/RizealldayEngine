@@ -54,7 +54,7 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> pipelineState_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> instancedPipelineState_;
-	D3D12_INPUT_ELEMENT_DESC inputElements_[6] = {};
+	D3D12_INPUT_ELEMENT_DESC inputElements_[7] = {};
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC casterDesc_{}; // the plain caster's description (InputLayout points at inputElements_)
 
 	D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle_{};

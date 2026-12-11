@@ -196,6 +196,7 @@ void ApplyTerrainHeights(std::vector<VertexData>& vertices, const TerrainHeights
 		const int gx = std::clamp(static_cast<int>(std::lround((v.position.x + size * 0.5f) * scale)), 0, n - 1);
 		v.position.y = heights.At(gx, gz) * height;
 		v.normal = TerrainNormalAt(heights, gx, gz, size, height);
+		v.tangent = { 0.0f, 0.0f, 0.0f, 0.0f }; // shader falls back to screen derivatives while sculpting
 	}
 }
 

@@ -9745,6 +9745,85 @@ TEST_CASE(Render, SkinnedShadowCasterOnItsFirstFrame)
 }
 
 
+TEST_CASE(Render, ImportedMeshesHaveTangents)
+{
+	namespace fs = std::filesystem;
+	const fs::path tempDir = fs::temp_directory_path() / "RizealldayTangentTest";
+	std::error_code ec;
+	fs::create_directories(tempDir, ec);
+	const fs::path withUvPath = tempDir / "plane_with_uv.obj";
+	const fs::path noUvPath = tempDir / "plane_no_uv.obj";
+	struct Cleanup {
+		fs::path dir, a, b;
+		~Cleanup() {
+			Model::ReleaseCached(a);
+			Model::ReleaseCached(b);
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ tempDir, withUvPath, noUvPath };
+
+	{
+		std::ofstream out(withUvPath, std::ios::binary);
+		out << "v -1 0 -1\n"
+		       "v -1 0  1\n"
+		       "v  1 0  1\n"
+		       "v  1 0 -1\n"
+		       "vt 0 0\n"
+		       "vt 0 1\n"
+		       "vt 1 1\n"
+		       "vt 1 0\n"
+		       "vn 0 1 0\n"
+		       "f 1/1/1 2/2/1 3/3/1\n"
+		       "f 1/1/1 3/3/1 4/4/1\n";
+	}
+	{
+		std::ofstream out(noUvPath, std::ios::binary);
+		out << "v -1 0 -1\n"
+		       "v -1 0  1\n"
+		       "v  1 0  1\n"
+		       "v  1 0 -1\n"
+		       "vn 0 1 0\n"
+		       "f 1//1 2//1 3//1\n"
+		       "f 1//1 3//1 4//1\n";
+	}
+
+	auto checkModelHasValidTangents = [&](const Model* model) {
+		REQUIRE(model != nullptr);
+		REQUIRE(!model->GetMeshes().empty());
+		for (const MeshData& mesh : model->GetMeshes()) {
+			REQUIRE(!mesh.vertices.empty());
+			for (const VertexData& v : mesh.vertices) {
+				const float len = std::sqrt(v.tangent.x * v.tangent.x + v.tangent.y * v.tangent.y + v.tangent.z * v.tangent.z);
+				CHECK(std::abs(len - 1.0f) < 1e-3f);
+				const float dotN = v.tangent.x * v.normal.x + v.tangent.y * v.normal.y + v.tangent.z * v.normal.z;
+				CHECK(std::abs(dotN) < 1e-3f);
+				CHECK(std::abs(std::abs(v.tangent.w) - 1.0f) < 1e-5f);
+			}
+		}
+	};
+
+	Model* withUv = Model::CreateFromFile("", withUvPath.string());
+	checkModelHasValidTangents(withUv);
+	checkModelHasValidTangents(Model::CreateCube());
+	checkModelHasValidTangents(Model::CreatePlane());
+	checkModelHasValidTangents(Model::CreateSphere());
+
+	Model* noUv = Model::CreateFromFile("", noUvPath.string());
+	REQUIRE(noUv != nullptr);
+	REQUIRE(!noUv->GetMeshes().empty());
+	for (const MeshData& mesh : noUv->GetMeshes()) {
+		REQUIRE(!mesh.vertices.empty());
+		for (const VertexData& v : mesh.vertices) {
+			CHECK(v.tangent.x == 0.0f);
+			CHECK(v.tangent.y == 0.0f);
+			CHECK(v.tangent.z == 0.0f);
+			CHECK(v.tangent.w == 0.0f);
+		}
+	}
+}
+
+
 TEST_CASE(Vfx, TrailFollowsAndAgesAway)
 {
 	TrailStyle style;

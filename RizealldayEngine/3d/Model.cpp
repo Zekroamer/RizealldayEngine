@@ -12,6 +12,32 @@
 #include <sstream>
 #include <filesystem>
 #include <algorithm>
+#include <cmath>
+
+namespace {
+Vector4 ComputeVertexTangent(const Vector3& normal, const Vector3& tangent, const Vector3& bitangent) {
+    if (!std::isfinite(tangent.x) || !std::isfinite(tangent.y) || !std::isfinite(tangent.z)) {
+        return { 0.0f, 0.0f, 0.0f, 0.0f };
+    }
+    const float ndt = normal.x * tangent.x + normal.y * tangent.y + normal.z * tangent.z;
+    const float tx = tangent.x - normal.x * ndt;
+    const float ty = tangent.y - normal.y * ndt;
+    const float tz = tangent.z - normal.z * ndt;
+    const float len = std::sqrt(tx * tx + ty * ty + tz * tz);
+    if (!(len > 1e-4f)) {
+        return { 0.0f, 0.0f, 0.0f, 0.0f };
+    }
+    const float ux = tx / len;
+    const float uy = ty / len;
+    const float uz = tz / len;
+    const float cx = normal.y * uz - normal.z * uy;
+    const float cy = normal.z * ux - normal.x * uz;
+    const float cz = normal.x * uy - normal.y * ux;
+    const float dotB = cx * bitangent.x + cy * bitangent.y + cz * bitangent.z;
+    const float w = (std::isfinite(dotB) && dotB < 0.0f) ? -1.0f : 1.0f;
+    return { ux, uy, uz, w };
+}
+}
 
 DirectXCommon* Model::sDxCommon_ = nullptr;
 std::unordered_map<std::string, std::unique_ptr<Model>> Model::sCache_;
@@ -264,11 +290,23 @@ Model* Model::CreateCube() {
 
     for (int f = 0; f < 6; f++) {
         uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
+        const Vector3 tangentDir = {
+            faces[f].corners[2].x - faces[f].corners[1].x,
+            faces[f].corners[2].y - faces[f].corners[1].y,
+            faces[f].corners[2].z - faces[f].corners[1].z
+        };
+        const Vector3 bitangentDir = {
+            faces[f].corners[0].x - faces[f].corners[1].x,
+            faces[f].corners[0].y - faces[f].corners[1].y,
+            faces[f].corners[0].z - faces[f].corners[1].z
+        };
+        const Vector4 faceTangent = ComputeVertexTangent(faces[f].normal, tangentDir, bitangentDir);
         for (int v = 0; v < 4; v++) {
             VertexData vd{};
             vd.position = { faces[f].corners[v].x, faces[f].corners[v].y, faces[f].corners[v].z, 1.0f };
             vd.normal = faces[f].normal;
             vd.texcoord = uvs[v];
+            vd.tangent = faceTangent;
             mesh.vertices.push_back(vd);
         }
         // Corners are listed counter-clockwise seen from outside; D3D treats clockwise as front-facing
@@ -304,6 +342,8 @@ Model* Model::CreatePlane() {
     VertexData v1{ {-5.0f, 0.0f,  5.0f, 1.0f}, {0.0f,  0.0f}, {0.0f, 1.0f, 0.0f} };
     VertexData v2{ { 5.0f, 0.0f,  5.0f, 1.0f}, {10.0f, 0.0f}, {0.0f, 1.0f, 0.0f} };
     VertexData v3{ { 5.0f, 0.0f, -5.0f, 1.0f}, {10.0f,10.0f}, {0.0f, 1.0f, 0.0f} };
+    const Vector4 planeTangent = ComputeVertexTangent({ 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, -1.0f });
+    v0.tangent = v1.tangent = v2.tangent = v3.tangent = planeTangent;
 
     mesh.vertices = { v0, v1, v2, v3 };
     // Double-sided indices so the plane is visible from top and bottom regardless of culling
@@ -332,6 +372,8 @@ Model* Model::CreateQuad() {
     VertexData v1{ {-0.5f,  0.5f, 0.0f, 1.0f}, {0.0f, 0.0f}, {0.0f, 0.0f, -1.0f} };
     VertexData v2{ { 0.5f,  0.5f, 0.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f, -1.0f} };
     VertexData v3{ { 0.5f, -0.5f, 0.0f, 1.0f}, {1.0f, 1.0f}, {0.0f, 0.0f, -1.0f} };
+    const Vector4 quadTangent = ComputeVertexTangent({ 0.0f, 0.0f, -1.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, -1.0f, 0.0f });
+    v0.tangent = v1.tangent = v2.tangent = v3.tangent = quadTangent;
 
     mesh.vertices = { v0, v1, v2, v3 };
     mesh.indices = { 0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2 };
@@ -376,6 +418,7 @@ Model* Model::CreateSphere() {
             vd.position = { normal.x * radius, normal.y * radius, normal.z * radius, 1.0f };
             vd.normal = normal;
             vd.texcoord = uv;
+            vd.tangent = ComputeVertexTangent(normal, { sinPhi, 0.0f, -cosPhi }, { -cosPhi * cosTheta, sinTheta, -sinPhi * cosTheta });
             mesh.vertices.push_back(vd);
         }
     }
@@ -438,6 +481,7 @@ void Model::LoadAssimpModel(const std::string& filePath) {
         aiProcess_Triangulate |
         aiProcess_FlipUVs |
         aiProcess_GenSmoothNormals |
+        aiProcess_CalcTangentSpace |
         aiProcess_JoinIdenticalVertices |
         aiProcess_LimitBoneWeights);
 
@@ -517,6 +561,25 @@ void Model::LoadAssimpModel(const std::string& filePath) {
             // Second UV set as imported (V is flipped differently per file format: VAT reads only U)
             vertex.texcoord2 = mesh->mTextureCoords[1] ? Vector2{ mesh->mTextureCoords[1][v].x, mesh->mTextureCoords[1][v].y } : Vector2{ 0.0f, 0.0f };
             hasUv2_ = hasUv2_ || mesh->mTextureCoords[1] != nullptr;
+            if (mesh->mTextureCoords[0] && mesh->mTangents && mesh->mBitangents) {
+                Vector3 rawTang = { mesh->mTangents[v].x, mesh->mTangents[v].y, mesh->mTangents[v].z };
+                Vector3 rawBitan = { mesh->mBitangents[v].x, mesh->mBitangents[v].y, mesh->mBitangents[v].z };
+                if (!hasMeshBones) {
+                    rawTang = {
+                        rawTang.x * nodeMat.m[0][0] + rawTang.y * nodeMat.m[1][0] + rawTang.z * nodeMat.m[2][0],
+                        rawTang.x * nodeMat.m[0][1] + rawTang.y * nodeMat.m[1][1] + rawTang.z * nodeMat.m[2][1],
+                        rawTang.x * nodeMat.m[0][2] + rawTang.y * nodeMat.m[1][2] + rawTang.z * nodeMat.m[2][2]
+                    };
+                    rawBitan = {
+                        rawBitan.x * nodeMat.m[0][0] + rawBitan.y * nodeMat.m[1][0] + rawBitan.z * nodeMat.m[2][0],
+                        rawBitan.x * nodeMat.m[0][1] + rawBitan.y * nodeMat.m[1][1] + rawBitan.z * nodeMat.m[2][1],
+                        rawBitan.x * nodeMat.m[0][2] + rawBitan.y * nodeMat.m[1][2] + rawBitan.z * nodeMat.m[2][2]
+                    };
+                }
+                vertex.tangent = ComputeVertexTangent(rawNorm, rawTang, rawBitan);
+            } else {
+                vertex.tangent = { 0.0f, 0.0f, 0.0f, 0.0f };
+            }
             vertex.boneIndices[0] = vertex.boneIndices[1] = vertex.boneIndices[2] = vertex.boneIndices[3] = 0;
             vertex.boneWeights[0] = vertex.boneWeights[1] = vertex.boneWeights[2] = vertex.boneWeights[3] = 0.0f;
         }

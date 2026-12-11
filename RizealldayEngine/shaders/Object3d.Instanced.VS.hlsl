@@ -1,4 +1,4 @@
-#include "Object3d.hlsli"
+﻿#include "Object3d.hlsli"
 #include "Object3d.Vertex.hlsli"
 
 // Static meshes with the same model and material drawn in one call. No skinning: objects with bones are drawn one by one.
@@ -19,5 +19,6 @@ VertexShaderOutput main(VertexShaderInput input, uint instanceId : SV_InstanceID
     output.texcoord = input.texcoord;
     output.normal = normalize(mul(v.normal, (float32_t3x3) instance.WorldInverseTranspose));
     output.worldPosition = mul(v.position, instance.World).xyz;
+    output.tangent = TransformWorldTangent(v.tangent, instance.World);
     return output;
 }

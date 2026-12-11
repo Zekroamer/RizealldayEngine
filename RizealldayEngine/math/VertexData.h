@@ -13,7 +13,9 @@ struct VertexData {
 	uint32_t boneIndices[4] = { 0, 0, 0, 0 };
 	float boneWeights[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 	Vector2 texcoord2{ 0.0f, 0.0f }; // second UV set (the importer's, else 0): the VAT index of Mesh-domain graphs is x
+	Vector4 tangent{ 0.0f, 0.0f, 0.0f, 0.0f }; // xyz = unit tangent (+u), w = handedness (+1/-1 for cross(N, T) vs +v); zero = shader falls back to derivatives
 };
+static_assert(offsetof(VertexData, tangent) == 76, "Keep VertexData offsets in sync with input layouts");
 
 struct Material {
 	Vector4 color = { 1.0f, 1.0f, 1.0f, 1.0f };

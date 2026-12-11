@@ -229,7 +229,36 @@ float32_t3 TiltNormal(float32_t3 N, float32_t3 dp1, float32_t3 dp2, float32_t2 d
     return normalize(T / lenT * tilt.x - B / lenB * tilt.y + N * max(z, 0.001f));
 }
 
-float32_t3 ApplyNormalMap(float32_t3 N, float32_t3 worldPos, float32_t2 uv)
+// Builds TBN from the vertex tangent when available (Gram-Schmidt against N; bitangent = cross(N, T) * w),
+// falling back to the screen-derivative frame when the mesh has no tangents (tangent = 0).
+float32_t3 TiltNormalWithTangent(
+    float32_t3 N, float32_t4 tangent,
+    float32_t3 dp1, float32_t3 dp2, float32_t2 duv1, float32_t2 duv2,
+    float32_t2 tilt, float32_t z, float32_t cosRot, float32_t sinRot)
+{
+    if (tilt.x == 0.0f && tilt.y == 0.0f)
+    {
+        return N;
+    }
+    if (length(tangent.xyz) > 0.001f)
+    {
+        float32_t3 T = tangent.xyz - N * dot(tangent.xyz, N);
+        const float32_t lenT = length(T);
+        if (lenT > 0.001f)
+        {
+            T /= lenT;
+            const float32_t3 B = cross(N, T) * tangent.w;
+            // Account for material UV rotation around the tangent frame
+            const float32_t3 rotT = T * cosRot - B * sinRot;
+            const float32_t3 rotB = T * sinRot + B * cosRot;
+            // Green points up in the image, and image up is -v (-B)
+            return normalize(rotT * tilt.x - rotB * tilt.y + N * max(z, 0.001f));
+        }
+    }
+    return TiltNormal(N, dp1, dp2, duv1, duv2, tilt, z);
+}
+
+float32_t3 ApplyNormalMap(float32_t3 N, float32_t4 tangent, float32_t3 worldPos, float32_t2 uv, float32_t cosRot, float32_t sinRot)
 {
     const float32_t3 dp1 = ddx(worldPos);
     const float32_t3 dp2 = ddy(worldPos);
@@ -238,18 +267,18 @@ float32_t3 ApplyNormalMap(float32_t3 N, float32_t3 worldPos, float32_t2 uv)
     const float32_t2 sampled = gNormalMap.Sample(gSampler, uv).xy;
     // 8-bit 128 is exactly flat, so meshes without a normal map are not bent at all
     const float32_t2 tilt = (sampled * 255.0f - 128.0f) / 127.0f * gMaterial.normalStrength;
-    return TiltNormal(N, dp1, dp2, duv1, duv2, tilt, sqrt(saturate(1.0f - dot(tilt, tilt))));
+    return TiltNormalWithTangent(N, tangent, dp1, dp2, duv1, duv2, tilt, sqrt(saturate(1.0f - dot(tilt, tilt))), cosRot, sinRot);
 }
 
 // A tangent-space normal from a Mesh-domain Material Graph ((0, 0, 1) = unchanged)
-float32_t3 ApplyTangentNormal(float32_t3 N, float32_t3 worldPos, float32_t2 uv, float32_t3 tangentNormal)
+float32_t3 ApplyTangentNormal(float32_t3 N, float32_t4 tangent, float32_t3 worldPos, float32_t2 uv, float32_t3 tangentNormal)
 {
     const float32_t3 dp1 = ddx(worldPos);
     const float32_t3 dp2 = ddy(worldPos);
     const float32_t2 duv1 = ddx(uv);
     const float32_t2 duv2 = ddy(uv);
     const float32_t3 n = normalize(tangentNormal + float32_t3(0.0f, 0.0f, 1e-6f));
-    return TiltNormal(N, dp1, dp2, duv1, duv2, n.xy, n.z);
+    return TiltNormalWithTangent(N, tangent, dp1, dp2, duv1, duv2, n.xy, n.z, 1.0f, 0.0f);
 }
 
 // Cook-Torrance GGX for one light. Lights are in the same units as the older models: a white Lambert surface
@@ -341,9 +370,9 @@ PixelShaderOutput main(VertexShaderOutput input)
 
     float32_t3 worldPos = input.worldPosition;
 #ifdef RIZE_MESH_GRAPH
-    float32_t3 N = ApplyTangentNormal(normalize(input.normal), worldPos, input.texcoord, surface.normal);
+    float32_t3 N = ApplyTangentNormal(normalize(input.normal), input.tangent, worldPos, input.texcoord, surface.normal);
 #else
-    float32_t3 N = ApplyNormalMap(normalize(input.normal), worldPos, uv);
+    float32_t3 N = ApplyNormalMap(normalize(input.normal), input.tangent, worldPos, uv, cosRot, sinRot);
 #endif
     float32_t3 toEye = normalize(gCamera.worldPosition - worldPos);
     const float32_t viewDepth = dot(float32_t4(worldPos, 1.0f), viewDepthRow);

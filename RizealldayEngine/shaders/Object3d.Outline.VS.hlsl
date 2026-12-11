@@ -1,4 +1,4 @@
-#include "Object3d.hlsli"
+﻿#include "Object3d.hlsli"
 #include "Object3d.Vertex.hlsli"
 
 // Inverted-hull outline: the mesh pushed out along its normals by outlineWidth (world units), drawn with
@@ -42,5 +42,6 @@ VertexShaderOutput main(VertexShaderInput input)
     output.texcoord = input.texcoord;
     output.normal = worldNormal;
     output.worldPosition = mul(pushed, gTransformationMatrix.World).xyz;
+    output.tangent = TransformWorldTangent(v.tangent, gTransformationMatrix.World);
     return output;
 }
