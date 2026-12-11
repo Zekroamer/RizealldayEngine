@@ -1,4 +1,5 @@
-#include "Post.hlsli"
+﻿#include "Post.hlsli"
+#include "SceneGbuffer.hlsli"
 
 // ACES filmic curve (Narkowicz fit)
 float3 Aces(float3 c)
@@ -31,6 +32,42 @@ float3 ApplyFog(float3 color, float2 uv)
 
 float4 main(PostVSOutput input) : SV_TARGET
 {
+    const uint debugMode = (gFlags >> 5) & 7u;
+    if (debugMode != 0u) {
+        if (debugMode == 1u) { // Albedo
+            const float4 nTex = gViewNormals.SampleLevel(gPointSampler, input.uv, 0.0f);
+            if (!SceneNormalHasSurface(nTex)) return float4(0.05f, 0.05f, 0.05f, 1.0f);
+            return float4(saturate(gScene.SampleLevel(gPointSampler, input.uv, 0.0f).rgb), 1.0f);
+        }
+        if (debugMode == 2u) { // Normals (view-space octahedral)
+            const float4 nTex = gViewNormals.SampleLevel(gPointSampler, input.uv, 0.0f);
+            if (!SceneNormalHasSurface(nTex)) return float4(0.0f, 0.0f, 0.0f, 1.0f);
+            const float3 vn = DecodeOctahedral(nTex.rg);
+            return float4(saturate(vn * 0.5f + 0.5f), 1.0f);
+        }
+        if (debugMode == 3u) { // Roughness
+            const float4 nTex = gViewNormals.SampleLevel(gPointSampler, input.uv, 0.0f);
+            if (!SceneNormalHasSurface(nTex)) return float4(0.0f, 0.0f, 0.0f, 1.0f);
+            return float4(nTex.bbb, 1.0f);
+        }
+        if (debugMode == 4u) { // Depth
+            const float d = gDepth.SampleLevel(gPointSampler, input.uv, 0.0f);
+            if (d >= 0.99999f) return float4(0.0f, 0.0f, 0.0f, 1.0f);
+            const float nearZ = max(gParams[3].z, 0.001f);
+            const float farZ = max(gParams[3].w, nearZ + 0.001f);
+            const float z = nearZ * farZ / max(farZ - d * (farZ - nearZ), 1e-6f);
+            const float v = 1.0f - saturate(log2(1.0f + max(z - nearZ, 0.0f)) / log2(1.0f + max(farZ - nearZ, 0.001f)));
+            return float4(v, v, v, 1.0f);
+        }
+        if (debugMode == 5u) { // Ambient
+            const float3 amb = gViewAmbient.SampleLevel(gPointSampler, input.uv, 0.0f).rgb;
+            return float4(saturate(amb), 1.0f);
+        }
+        if (debugMode == 6u) { // Unlit
+            return float4(saturate(gScene.SampleLevel(gPointSampler, input.uv, 0.0f).rgb), 1.0f);
+        }
+    }
+
     float3 color = gScene.Sample(gLinearSampler, input.uv).rgb;
     if ((gFlags & 1) == 0) {
         return float4(saturate(color), 1.0f); // the sRGB render target encodes it, like rendering directly into it

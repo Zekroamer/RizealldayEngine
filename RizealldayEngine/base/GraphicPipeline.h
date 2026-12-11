@@ -27,6 +27,9 @@ public:
     void Initialize(ID3D12Device* pDevice, DXCManager* dxc);
     void Bind(ID3D12GraphicsCommandList* commandList, BlendMode mode = BlendMode::Opaque, GeometryShaderMode gsMode = GeometryShaderMode::None);
     void Bind(ID3D12GraphicsCommandList* commandList, BlendMode mode, bool useGeometryShader);
+    /// Switches Bind/BindInstanced/BindOutline/BindMeshGraph* between 3-RTV MRT (color+normal+ambient) and 1-RTV PSOs.
+    void SetMrtActive(bool active) { mrtActive_ = active; }
+    bool IsMrtActive() const { return mrtActive_; }
     /// Same shaders for the 8-bit back buffer; Bind() targets the HDR scene format
     void BindForBackBuffer(ID3D12GraphicsCommandList* commandList, BlendMode mode = BlendMode::Opaque);
     ID3D12RootSignature* GetRootSignature() const { return rootSignature.Get(); }
@@ -42,7 +45,7 @@ public:
 
     // Mesh-domain Material Graphs: the object pixel shader with a generated surface function, one PSO per `key`
     // (the hash of the generated code, so two files with the same graph share one)
-    static std::string MeshGraphShaderSource(const std::string& surfaceBody, MeshGraphPass pass = MeshGraphPass::Main);
+    static std::string MeshGraphShaderSource(const std::string& surfaceBody, MeshGraphPass pass = MeshGraphPass::Main, bool mrt = false);
     /// One of the object vertex shaders (`shaderFile`) with the graph's Vertex offset function after it
     static std::string MeshGraphVertexSource(const std::string& vertexBody, const char* shaderFile);
     /// The outline and the shadow (built through `shadowMap`) run the graph when `options` say so, to get the same holes
@@ -62,15 +65,20 @@ public:
 
 private:
     struct ShaderBlobs {
-        Microsoft::WRL::ComPtr<IDxcBlob> vs, ps, gs, explode, outlineVs, outlinePs, instancedVs;
+        Microsoft::WRL::ComPtr<IDxcBlob> vs, ps, psMrt, gs, explode, outlineVs, outlinePs, outlinePsMrt, instancedVs;
     };
     struct PsoSet {
         Microsoft::WRL::ComPtr<ID3D12PipelineState> standard[static_cast<int>(BlendMode::Count)];
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> standardMrt[static_cast<int>(BlendMode::Count)];
         Microsoft::WRL::ComPtr<ID3D12PipelineState> backBuffer[static_cast<int>(BlendMode::Count)];
         Microsoft::WRL::ComPtr<ID3D12PipelineState> gs[static_cast<int>(BlendMode::Count)];
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> gsMrt[static_cast<int>(BlendMode::Count)];
         Microsoft::WRL::ComPtr<ID3D12PipelineState> explode[static_cast<int>(BlendMode::Count)];
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> explodeMrt[static_cast<int>(BlendMode::Count)];
         Microsoft::WRL::ComPtr<ID3D12PipelineState> outline;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> outlineMrt;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> instanced; // opaque only
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> instancedMrt; // opaque only, 3-RTV MRT
     };
 
     void CreateRootSignature();
@@ -81,8 +89,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature;
     PsoSet psos_;
     ShaderBlobs blobs_; // the object shaders the graph PSOs pair with (their pixel shader is replaced)
+    bool mrtActive_ = false;
     struct MeshGraphPsos {
-        Microsoft::WRL::ComPtr<ID3D12PipelineState> main, instanced, shadow, outline;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> main, mainMrt, instanced, instancedMrt, shadow, outline, outlineMrt;
     };
     std::unordered_map<uint64_t, MeshGraphPsos> meshGraphs_;
 };

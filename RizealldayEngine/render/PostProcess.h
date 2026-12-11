@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 #include "math/Vector3.h"
+#include "render/SceneGbuffer.h"
 
 class DirectXCommon;
 class DXCManager;
@@ -63,6 +64,10 @@ public:
 	void SetCamera(float tanHalfFovX, float tanHalfFovY, float nearZ, float farZ, bool perspective);
 	/// Height of the camera, and the height component of its right, up and forward axes (height fog)
 	void SetCameraHeight(float worldY, float rightY, float upY, float forwardY);
+	/// Contiguous 8-SRV view textures table (t0..t7, space1) bound on every fullscreen pass
+	void SetViewTextures(D3D12_GPU_DESCRIPTOR_HANDLE table) { viewTextures_ = table; }
+	/// Debug view mode for the final composite (Lit = normal rendering; non-Lit shows the chosen buffer directly)
+	void SetDebugViewMode(SceneGbuffer::ViewMode mode) { debugViewMode_ = mode; }
 
 	~PostProcess();
 	/// `rtvBase`: first of the kRtvCount render target descriptors this instance owns
@@ -74,8 +79,9 @@ public:
 	void Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene, const PostProcessSettings& settings, float gameTime);
 	/// Draws the result of the last Prepare into the bound target (sRGB 8-bit with a D24S8 depth buffer)
 	void Composite(ID3D12GraphicsCommandList* cmdList);
-	/// Shows `scene` unchanged in the bound target (Scene view, previews): no Prepare needed
-	void Resolve(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene);
+	/// Shows `scene` unchanged in the bound target (Scene view, previews): no Prepare needed.
+	/// When `debugMode != Lit`, displays the chosen debug buffer directly.
+	void Resolve(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene, SceneGbuffer::ViewMode debugMode = SceneGbuffer::ViewMode::Lit);
 
 	/// Applies a pixel shader (see shaders/Post.hlsli) to the HDR scene, in slot order. Compiled once per file;
 	/// a shader that does not compile returns false with the reason in `error` and leaves the slot empty.
@@ -176,6 +182,8 @@ private:
 	bool cameraPerspective_ = true;
 	float cameraHeight_[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
 	D3D12_GPU_DESCRIPTOR_HANDLE occlusion_{};
+	D3D12_GPU_DESCRIPTOR_HANDLE viewTextures_{};
+	SceneGbuffer::ViewMode debugViewMode_ = SceneGbuffer::ViewMode::Lit;
 
 	// Result of the last Prepare, consumed by Composite
 	Constants composite_{};

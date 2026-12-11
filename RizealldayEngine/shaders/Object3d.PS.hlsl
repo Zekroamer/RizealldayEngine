@@ -1,4 +1,5 @@
 ﻿#include "Object3d.hlsli"
+#include "SceneGbuffer.hlsli"
 
 struct Material
 {
@@ -74,6 +75,9 @@ struct CameraForGPU
 {
     float32_t3 worldPosition;
     float32_t time; // Mesh-domain Material Graphs: Game time in Play, Wall clock in Edit
+    float32_t4x4 view;
+    uint debugViewMode; // 0 = Lit, 1 = Albedo, 6 = Unlit (other modes shown in PostProcess)
+    float32_t3 cameraPad;
 };
 
 ConstantBuffer<CameraForGPU> gCamera : register(b2);
@@ -93,6 +97,17 @@ StructuredBuffer<LightData> gLights : register(t6);
 StructuredBuffer<uint> gClusters : register(t7);       // offset | count << 24, see render/LightClusters.h
 StructuredBuffer<uint> gClusterLights : register(t8);
 
+// Contiguous per-view textures table (root parameter 16, ViewTextures)
+Texture2D<float32_t4> gViewNormals : register(t0, space2);
+Texture2D<float32_t4> gViewAmbient : register(t1, space2);
+Texture2D<float32_t4> gViewOpaqueColor : register(t2, space2);
+Texture2D<float>      gViewOpaqueDepth : register(t3, space2);
+Texture2D<float>      gViewCharacterDepth : register(t4, space2);
+Texture2D<float32_t4> gViewHistoryColor : register(t5, space2);
+Texture2D<float32_t2> gViewMotionVectors : register(t6, space2);
+Texture2D<float32_t4> gViewSpare : register(t7, space2);
+SamplerState gPointClampSampler : register(s3);
+
 static const uint kClusterX = 16;
 static const uint kClusterY = 9;
 static const uint kClusterZ = 16;
@@ -102,7 +117,21 @@ static const float32_t kShadowTileTexel = 1.0f / 2048.0f; // the atlas is 2 x 2 
 struct PixelShaderOutput
 {
     float32_t4 color : SV_TARGET0;
+#ifdef RIZE_SCENE_MRT
+    float32_t4 normal : SV_TARGET1;
+    float32_t4 ambient : SV_TARGET2;
+#endif
 };
+
+float32_t4 PackSceneNormal(float32_t3 worldN, float32_t roughness, uint flags)
+{
+    float32_t3 vn = mul(worldN, (float32_t3x3)gCamera.view);
+    vn.z = -vn.z; // +Z points toward the camera (-viewForward), matching octahedral centre (0.5, 0.5)
+    const float32_t len = length(vn);
+    vn = len > 1e-6f ? vn / len : float32_t3(0.0f, 0.0f, 1.0f);
+    const float32_t2 oct = EncodeOctahedral(vn);
+    return float32_t4(oct.x, oct.y, saturate(roughness), float(flags | kMaterialFlagSurfaceValid) / 255.0f);
+}
 
 float32_t CalculateShadow(float32_t3 worldPos, float32_t3 normal, float32_t3 lightDir, float32_t viewDepth)
 {
@@ -351,22 +380,16 @@ PixelShaderOutput main(VertexShaderOutput input)
     float32_t4 surfaceColor = gMaterial.color * texColor;
     // The material's own glow, in every lighting mode (B28: only PBR added it, so an unlit PBR object lost it)
     float32_t3 surfaceEmissive = gEmissiveMap.Sample(gSampler, uv).rgb * gMaterial.emissiveColor * gMaterial.emissiveStrength;
+    bool surfaceIsUnlit = (gMaterial.enableLighting == 0 || gMaterial.lightingType == 0);
 #ifdef RIZE_MESH_GRAPH
     const MeshSurface surface = MeshGraphSurface(input);
     surfaceColor = float32_t4(surface.baseColor, surface.alpha);
     surfaceEmissive = surface.emissive;
     if (surface.unlit != 0)
     {
-        output.color = surfaceColor + float32_t4(surfaceEmissive, 0.0f);
-        return output;
+        surfaceIsUnlit = true;
     }
 #endif
-
-    if (gMaterial.enableLighting == 0 || gMaterial.lightingType == 0)
-    {
-        output.color = surfaceColor + float32_t4(surfaceEmissive, 0.0f);
-        return output;
-    }
 
     float32_t3 worldPos = input.worldPosition;
 #ifdef RIZE_MESH_GRAPH
@@ -374,8 +397,6 @@ PixelShaderOutput main(VertexShaderOutput input)
 #else
     float32_t3 N = ApplyNormalMap(normalize(input.normal), input.tangent, worldPos, uv, cosRot, sinRot);
 #endif
-    float32_t3 toEye = normalize(gCamera.worldPosition - worldPos);
-    const float32_t viewDepth = dot(float32_t4(worldPos, 1.0f), viewDepthRow);
     const bool isPbr = gMaterial.lightingType == 6;
 
     const float32_t3 albedo = surfaceColor.rgb;
@@ -389,6 +410,30 @@ PixelShaderOutput main(VertexShaderOutput input)
     const float32_t roughness = saturate(gMaterial.roughness * orm.g);
     const float32_t metallic = saturate(gMaterial.metallic * orm.b);
 #endif
+#ifdef RIZE_SCENE_MRT
+    uint materialFlags = 0u;
+    if (gMaterial.lightingType == 5)
+    {
+        materialFlags |= kMaterialFlagStylized;
+    }
+    output.normal = PackSceneNormal(N, roughness, materialFlags);
+    output.ambient = float32_t4(0.0f, 0.0f, 0.0f, 1.0f);
+#endif
+
+    // Scene view debug modes that bypass lighting (Edit only)
+    if (gCamera.debugViewMode == 1u)
+    {
+        output.color = float32_t4(albedo, surfaceColor.a);
+        return output;
+    }
+    if (gCamera.debugViewMode == 6u || surfaceIsUnlit)
+    {
+        output.color = surfaceColor + float32_t4(surfaceEmissive, 0.0f);
+        return output;
+    }
+
+    float32_t3 toEye = normalize(gCamera.worldPosition - worldPos);
+    const float32_t viewDepth = dot(float32_t4(worldPos, 1.0f), viewDepthRow);
     const float32_t3 diffuseColor = albedo * (1.0f - metallic);
     const float32_t3 F0 = lerp(float32_t3(0.04f, 0.04f, 0.04f), albedo, metallic);
 
@@ -469,14 +514,22 @@ PixelShaderOutput main(VertexShaderOutput input)
         const float32_t3 prefiltered = gEnvironment.SampleLevel(gSampler, reflected, roughness * environmentMaxMip).rgb;
         const float32_t3 ambient = (irradiance + ambientColor * ambientIntensity) * diffuseColor
             + prefiltered * EnvironmentBrdf(F0, roughness, NdotV);
-        pbrColor += ambient * environmentIntensity * orm.r;
+        const float32_t3 ambientContrib = ambient * environmentIntensity * orm.r;
+        pbrColor += ambientContrib;
         pbrColor += surfaceEmissive;
         output.color = float32_t4(pbrColor, surfaceColor.a);
+#ifdef RIZE_SCENE_MRT
+        output.ambient = float32_t4(max(ambientContrib, 0.0f), 1.0f);
+#endif
         return output;
     }
 
     float32_t3 finalColor = albedo * totalDiffuse + totalSpecular + surfaceEmissive;
     output.color = float32_t4(finalColor, surfaceColor.a);
+#ifdef RIZE_SCENE_MRT
+    const float32_t3 ambientContrib = albedo * (ambientColor * ambientIntensity * orm.r);
+    output.ambient = float32_t4(max(ambientContrib, 0.0f), 1.0f);
+#endif
     return output;
 }
 #endif

@@ -1,6 +1,7 @@
 ﻿#include "base/RenderTexture.h"
 #include "base/DirectXCommon.h"
 #include "base/Log.h"
+#include "render/SceneGbuffer.h"
 #include <cassert>
 #include <cstring>
 #include <format>
@@ -11,9 +12,13 @@ RenderTexture::~RenderTexture()
 	if (dxCommon_) {
 		if (colorResource_) dxCommon_->DeferRelease(colorResource_);
 		if (depthResource_) dxCommon_->DeferRelease(depthResource_);
+		if (normalResource_) dxCommon_->DeferRelease(normalResource_);
+		if (ambientResource_) dxCommon_->DeferRelease(ambientResource_);
 	}
 	colorResource_.Reset();
 	depthResource_.Reset();
+	normalResource_.Reset();
+	ambientResource_.Reset();
 }
 
 void RenderTexture::SetClearColor(const float color[4])
@@ -198,6 +203,134 @@ void RenderTexture::Initialize(
 	scissorRect_.right = static_cast<LONG>(width_);
 	scissorRect_.bottom = static_cast<LONG>(height_);
 	isInitialized_ = true;
+
+	if (gbufferEnabled_) {
+		CreateGbufferResources();
+	}
+}
+
+void RenderTexture::EnableSceneGbuffer(uint32_t normalRtvIndex, uint32_t ambientRtvIndex)
+{
+	const bool changed = !gbufferEnabled_ || normalRtvIndex_ != normalRtvIndex || ambientRtvIndex_ != ambientRtvIndex;
+	gbufferEnabled_ = true;
+	normalRtvIndex_ = normalRtvIndex;
+	ambientRtvIndex_ = ambientRtvIndex;
+	if (isInitialized_ && (changed || !normalResource_ || !ambientResource_)) {
+		CreateGbufferResources();
+	}
+}
+
+void RenderTexture::DisableSceneGbuffer()
+{
+	gbufferEnabled_ = false;
+	mrtBound_ = false;
+	if (dxCommon_) {
+		if (normalResource_) dxCommon_->DeferRelease(normalResource_);
+		if (ambientResource_) dxCommon_->DeferRelease(ambientResource_);
+	}
+	normalResource_.Reset();
+	ambientResource_.Reset();
+	gbufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+}
+
+void RenderTexture::CreateGbufferResources()
+{
+	if (!isInitialized_ || !dxCommon_ || dxCommon_->IsDeviceLost() || !dxCommon_->GetDevice()) return;
+	if (normalResource_) {
+		dxCommon_->DeferRelease(normalResource_);
+		normalResource_.Reset();
+	}
+	if (ambientResource_) {
+		dxCommon_->DeferRelease(ambientResource_);
+		ambientResource_.Reset();
+	}
+	normalRtvHandle_ = dxCommon_->GetRtvCPUDescriptorHandle(normalRtvIndex_);
+	ambientRtvHandle_ = dxCommon_->GetRtvCPUDescriptorHandle(ambientRtvIndex_);
+	if (normalRtvHandle_.ptr == 0 || ambientRtvHandle_.ptr == 0) return;
+
+	ID3D12Device* device = dxCommon_->GetDevice();
+	D3D12_HEAP_PROPERTIES heapProps{};
+	heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+	const auto makeTarget = [&](DXGI_FORMAT format, Microsoft::WRL::ComPtr<ID3D12Resource>& outRes, D3D12_CPU_DESCRIPTOR_HANDLE rtv, const char* tag) {
+		D3D12_RESOURCE_DESC desc{};
+		desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		desc.Width = width_;
+		desc.Height = height_;
+		desc.DepthOrArraySize = 1;
+		desc.MipLevels = 1;
+		desc.Format = format;
+		desc.SampleDesc.Count = 1;
+		desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+
+		D3D12_CLEAR_VALUE clearVal{};
+		clearVal.Format = format;
+		// Clear to (0,0,0,0): sky has flag 0 (no surface) and 0 ambient
+		HRESULT hr = device->CreateCommittedResource(
+			&heapProps, D3D12_HEAP_FLAG_NONE, &desc,
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clearVal, IID_PPV_ARGS(&outRes));
+		if (dxCommon_->CheckDeviceLost(hr, tag) || !outRes) return false;
+		device->CreateRenderTargetView(outRes.Get(), nullptr, rtv);
+		return true;
+	};
+
+	if (!makeTarget(SceneGbuffer::kNormalFormat, normalResource_, normalRtvHandle_, "RenderTexture::NormalResource") ||
+		!makeTarget(SceneGbuffer::kAmbientFormat, ambientResource_, ambientRtvHandle_, "RenderTexture::AmbientResource")) {
+		DisableSceneGbuffer();
+		return;
+	}
+	gbufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	mrtBound_ = false;
+}
+
+void RenderTexture::BeginOpaqueMrt(ID3D12GraphicsCommandList* cmdList)
+{
+	if (!HasSceneGbuffer() || !cmdList) return;
+	if (gbufferState_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+		D3D12_RESOURCE_BARRIER barriers[2] = {};
+		barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[0].Transition.pResource = normalResource_.Get();
+		barriers[0].Transition.StateBefore = gbufferState_;
+		barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+		barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[1].Transition.pResource = ambientResource_.Get();
+		barriers[1].Transition.StateBefore = gbufferState_;
+		barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+		cmdList->ResourceBarrier(2, barriers);
+		gbufferState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+	}
+	const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	cmdList->ClearRenderTargetView(normalRtvHandle_, zero, 0, nullptr);
+	cmdList->ClearRenderTargetView(ambientRtvHandle_, zero, 0, nullptr);
+	const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[3] = { rtvHandle_, normalRtvHandle_, ambientRtvHandle_ };
+	cmdList->OMSetRenderTargets(3, rtvs, FALSE, &dsvHandle_);
+	mrtBound_ = true;
+}
+
+void RenderTexture::EndOpaqueMrt(ID3D12GraphicsCommandList* cmdList)
+{
+	if (!HasSceneGbuffer() || !cmdList) {
+		mrtBound_ = false;
+		return;
+	}
+	if (mrtBound_) {
+		cmdList->OMSetRenderTargets(1, &rtvHandle_, FALSE, &dsvHandle_);
+		mrtBound_ = false;
+	}
+	if (gbufferState_ != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
+		D3D12_RESOURCE_BARRIER barriers[2] = {};
+		barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[0].Transition.pResource = normalResource_.Get();
+		barriers[0].Transition.StateBefore = gbufferState_;
+		barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+		barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[1].Transition.pResource = ambientResource_.Get();
+		barriers[1].Transition.StateBefore = gbufferState_;
+		barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+		cmdList->ResourceBarrier(2, barriers);
+		gbufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	}
 }
 
 void RenderTexture::BeginDepthRead(ID3D12GraphicsCommandList* cmdList)
@@ -229,7 +362,12 @@ void RenderTexture::EndColorOnlyWithDepthRead(ID3D12GraphicsCommandList* cmdList
 		cmdList->ResourceBarrier(1, &barrier);
 		depthInReadState_ = false;
 	}
-	cmdList->OMSetRenderTargets(1, &rtvHandle_, false, &dsvHandle_);
+	if (mrtBound_ && HasSceneGbuffer()) {
+		const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[3] = { rtvHandle_, normalRtvHandle_, ambientRtvHandle_ };
+		cmdList->OMSetRenderTargets(3, rtvs, FALSE, &dsvHandle_);
+	} else {
+		cmdList->OMSetRenderTargets(1, &rtvHandle_, false, &dsvHandle_);
+	}
 }
 
 void RenderTexture::BeginRender(bool clearColor)
@@ -262,22 +400,24 @@ void RenderTexture::BeginRender(bool clearColor)
 
 	cmdList->RSSetViewports(1, &viewport_);
 	cmdList->RSSetScissorRects(1, &scissorRect_);
+	mrtBound_ = false;
 	cmdList->OMSetRenderTargets(1, &rtvHandle_, false, &dsvHandle_);
 
 	if (clearColor) cmdList->ClearRenderTargetView(rtvHandle_, clearColor_, 0, nullptr);
 	cmdList->ClearDepthStencilView(dsvHandle_, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
 }
 
-bool RenderTexture::RecordReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch)
+bool RenderTexture::RecordResourceReadback(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* resource, D3D12_RESOURCE_STATES state,
+	Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch)
 {
-	if (!isInitialized_ || !dxCommon_ || !colorResource_ || !cmdList || currentState_ != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
+	if (!isInitialized_ || !dxCommon_ || !resource || !cmdList || state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
 		return false;
 	}
 
-	D3D12_RESOURCE_DESC colorDesc = colorResource_->GetDesc();
+	D3D12_RESOURCE_DESC resDesc = resource->GetDesc();
 	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
 	UINT64 totalBytes = 0;
-	dxCommon_->GetDevice()->GetCopyableFootprints(&colorDesc, 0, 1, 0, &footprint, nullptr, nullptr, &totalBytes);
+	dxCommon_->GetDevice()->GetCopyableFootprints(&resDesc, 0, 1, 0, &footprint, nullptr, nullptr, &totalBytes);
 
 	D3D12_HEAP_PROPERTIES heapProps{};
 	heapProps.Type = D3D12_HEAP_TYPE_READBACK;
@@ -297,13 +437,13 @@ bool RenderTexture::RecordReadback(ID3D12GraphicsCommandList* cmdList, Microsoft
 
 	D3D12_RESOURCE_BARRIER barrier{};
 	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	barrier.Transition.pResource = colorResource_.Get();
+	barrier.Transition.pResource = resource;
 	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
 	cmdList->ResourceBarrier(1, &barrier);
 
 	D3D12_TEXTURE_COPY_LOCATION src{};
-	src.pResource = colorResource_.Get();
+	src.pResource = resource;
 	src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 	D3D12_TEXTURE_COPY_LOCATION dst{};
 	dst.pResource = outBuffer.Get();
@@ -318,6 +458,21 @@ bool RenderTexture::RecordReadback(ID3D12GraphicsCommandList* cmdList, Microsoft
 	return true;
 }
 
+bool RenderTexture::RecordReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch)
+{
+	return RecordResourceReadback(cmdList, colorResource_.Get(), currentState_, outBuffer, outRowPitch);
+}
+
+bool RenderTexture::RecordNormalReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch)
+{
+	return RecordResourceReadback(cmdList, normalResource_.Get(), gbufferState_, outBuffer, outRowPitch);
+}
+
+bool RenderTexture::RecordAmbientReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch)
+{
+	return RecordResourceReadback(cmdList, ambientResource_.Get(), gbufferState_, outBuffer, outRowPitch);
+}
+
 void RenderTexture::EndRender()
 {
 	if (!isInitialized_ || !dxCommon_ || dxCommon_->IsDeviceLost() || !colorResource_) {
@@ -325,6 +480,11 @@ void RenderTexture::EndRender()
 	}
 	ID3D12GraphicsCommandList* cmdList = dxCommon_->GetCommandList();
 	if (!cmdList) return;
+
+	if (HasSceneGbuffer() && gbufferState_ != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
+		EndOpaqueMrt(cmdList);
+	}
+	mrtBound_ = false;
 
 	if (currentState_ != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
 		D3D12_RESOURCE_BARRIER barrier{};

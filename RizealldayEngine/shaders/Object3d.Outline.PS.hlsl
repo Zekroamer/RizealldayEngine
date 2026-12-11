@@ -1,4 +1,4 @@
-#include "Object3d.hlsli"
+﻿#include "Object3d.hlsli"
 
 // Same layout as Material in math/VertexData.h
 struct Material
@@ -22,11 +22,19 @@ ConstantBuffer<Material> gMaterial : register(b3);
 struct PixelShaderOutput
 {
     float32_t4 color : SV_TARGET0;
+#ifdef RIZE_SCENE_MRT
+    float32_t4 normal : SV_TARGET1;
+    float32_t4 ambient : SV_TARGET2;
+#endif
 };
 
 PixelShaderOutput main(VertexShaderOutput input)
 {
     PixelShaderOutput output;
     output.color = gMaterial.outlineColor;
+#ifdef RIZE_SCENE_MRT
+    output.normal = float32_t4(0.0f, 0.0f, 0.0f, 0.0f);
+    output.ambient = float32_t4(0.0f, 0.0f, 0.0f, 0.0f);
+#endif
     return output;
 }

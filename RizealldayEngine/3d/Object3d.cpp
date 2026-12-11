@@ -15,6 +15,7 @@ GraphicPipeline* Object3d::sPipeline_ = nullptr;
 LightGroup* Object3d::sLightGroup_ = nullptr;
 ShadowMap* Object3d::sShadowMap_ = nullptr;
 D3D12_GPU_DESCRIPTOR_HANDLE Object3d::sEnvironment_{};
+D3D12_GPU_DESCRIPTOR_HANDLE Object3d::sViewTextures_{};
 
 void Object3d::StaticInitialize(DirectXCommon* dxCommon) {
     sDxCommon_ = dxCommon;
@@ -36,6 +37,10 @@ void Object3d::StaticSetEnvironment(D3D12_GPU_DESCRIPTOR_HANDLE cube) {
     sEnvironment_ = cube;
 }
 
+void Object3d::StaticSetViewTextures(D3D12_GPU_DESCRIPTOR_HANDLE table) {
+    sViewTextures_ = table;
+}
+
 void Object3d::BindSceneData(ID3D12GraphicsCommandList* cmdList, Camera* camera) {
     if (sLightGroup_) {
         sLightGroup_->Draw(cmdList, 3);
@@ -50,6 +55,9 @@ void Object3d::BindSceneData(ID3D12GraphicsCommandList* cmdList, Camera* camera)
     TextureManager* textures = TextureManager::GetInstance();
     const D3D12_GPU_DESCRIPTOR_HANDLE environment = sEnvironment_.ptr != 0 ? sEnvironment_ : textures->GetGPUHandle(textures->GetDefaultCubemapTexture());
     cmdList->SetGraphicsRootDescriptorTable(10, environment);
+    if (sViewTextures_.ptr != 0) {
+        cmdList->SetGraphicsRootDescriptorTable(16, sViewTextures_);
+    }
 }
 
 Object3d::~Object3d() = default;

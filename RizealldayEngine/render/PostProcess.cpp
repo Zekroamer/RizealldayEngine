@@ -29,7 +29,8 @@ PostProcess::~PostProcess()
 }
 
 static_assert(DirectXCommon::kPostRtvBaseIndex + PostProcess::kRtvCount <= DirectXCommon::kScenePostRtvBaseIndex);
-static_assert(DirectXCommon::kScenePostRtvBaseIndex + PostProcess::kRtvCount <= DirectXCommon::kMaxRtvDescriptors);
+static_assert(DirectXCommon::kScenePostRtvBaseIndex + PostProcess::kRtvCount <= DirectXCommon::kSceneGbufferRtvBaseIndex);
+static_assert(DirectXCommon::kSceneGbufferRtvBaseIndex + 6 <= DirectXCommon::kMaxRtvDescriptors);
 
 void PostProcess::Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t rtvBase)
 {
@@ -61,9 +62,17 @@ void PostProcess::Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t 
 
 void PostProcess::CreateRootSignature()
 {
-	// t0..t3 scene / bloom / depth / occlusion, t4..t7 a screen effect's textures, t8 the effect's input
+	// t0..t3 scene / bloom / depth / occlusion, t4..t7 a screen effect's textures, t8 the effect's input,
+	// [10] = t0..t7, space1: ViewTextures contiguous 8-SRV table.
+	// Root signature cost: 1 CBV (2) + 10 Descriptor Tables (10) = 12 DWORDs (budget: 64 DWORDs).
 	D3D12_DESCRIPTOR_RANGE ranges[9] = {};
-	D3D12_ROOT_PARAMETER params[10] = {};
+	D3D12_DESCRIPTOR_RANGE viewTexturesRange{};
+	viewTexturesRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+	viewTexturesRange.NumDescriptors = static_cast<UINT>(SceneGbuffer::ViewTextureSlot::Count);
+	viewTexturesRange.BaseShaderRegister = 0;
+	viewTexturesRange.RegisterSpace = 1;
+
+	D3D12_ROOT_PARAMETER params[11] = {};
 	params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 	for (uint32_t i = 0; i < 9; ++i) {
@@ -75,6 +84,10 @@ void PostProcess::CreateRootSignature()
 		params[i + 1].DescriptorTable.NumDescriptorRanges = 1;
 		params[i + 1].DescriptorTable.pDescriptorRanges = &ranges[i];
 	}
+	params[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	params[10].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	params[10].DescriptorTable.NumDescriptorRanges = 1;
+	params[10].DescriptorTable.pDescriptorRanges = &viewTexturesRange;
 
 	D3D12_STATIC_SAMPLER_DESC samplers[3] = {};
 	samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -245,6 +258,7 @@ void PostProcess::DrawFullscreen(ID3D12GraphicsCommandList* cmdList, ID3D12Pipel
 	cmdList->SetGraphicsRootDescriptorTable(3, depth);
 	cmdList->SetGraphicsRootDescriptorTable(4, occlusion_.ptr != 0 ? occlusion_ : source); // read only with flag 8
 	for (uint32_t i = 0; i < 5; ++i) cmdList->SetGraphicsRootDescriptorTable(5 + i, extra && extra[i].ptr != 0 ? extra[i] : source);
+	if (viewTextures_.ptr != 0) cmdList->SetGraphicsRootDescriptorTable(10, viewTextures_);
 	cmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	cmdList->DrawInstanced(3, 1, 0, 0);
 }
@@ -289,6 +303,18 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 	constants.texelSize[1] = 1.0f / static_cast<float>(scene.GetHeight());
 
 	occlusion_ = {};
+	if (debugViewMode_ != SceneGbuffer::ViewMode::Lit) {
+		// Debug view modes bypass SSAO, screen effects, bloom, fog, tone mapping and FXAA
+		composite_ = constants;
+		composite_.flags = (static_cast<uint32_t>(debugViewMode_) & 7u) << 5;
+		std::memcpy(composite_.params + 12, cameraInfo_, sizeof(cameraInfo_));
+		compositeBloom_ = source;
+		compositeDepth_ = depth;
+		compositeSource_ = source;
+		useFxaa_ = false;
+		compositeCopy_ = false;
+		return;
+	}
 	if (settings.enabled && settings.ssao && settings.ssaoIntensity > 0.0f && cameraPerspective_) {
 		Constants pass = constants;
 		std::memcpy(pass.params, cameraInfo_, sizeof(cameraInfo_));
@@ -412,12 +438,19 @@ D3D12_GPU_DESCRIPTOR_HANDLE PostProcess::RunEffects(ID3D12GraphicsCommandList* c
 	return source;
 }
 
-void PostProcess::Resolve(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene)
+void PostProcess::Resolve(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene, SceneGbuffer::ViewMode debugMode)
 {
 	Constants constants{}; // flags 0 = pass-through
 	occlusion_ = {};
 	const D3D12_GPU_DESCRIPTOR_HANDLE source = scene.GetSrvGPUHandle();
-	DrawFullscreen(cmdList, compositeFinal_.Get(), constants, source, source, source);
+	D3D12_GPU_DESCRIPTOR_HANDLE depth = source;
+	if (debugMode != SceneGbuffer::ViewMode::Lit) {
+		scene.BeginDepthRead(cmdList);
+		depth = scene.GetDepthSrvGPUHandle();
+		constants.flags = (static_cast<uint32_t>(debugMode) & 7u) << 5;
+		std::memcpy(constants.params + 12, cameraInfo_, sizeof(cameraInfo_));
+	}
+	DrawFullscreen(cmdList, compositeFinal_.Get(), constants, source, source, depth);
 }
 
 bool PostProcess::SetScreenEffect(int slot, const std::wstring& shaderFile, const float params[kScreenEffectParams], std::string* error)

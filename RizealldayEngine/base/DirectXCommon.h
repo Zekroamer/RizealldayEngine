@@ -11,14 +11,15 @@ class DirectXCommon
 {
 public:
 	// Descriptor Heap Capacities:
-	// RTV Heap (8): [0..1] SwapChain (sRGB, 3D), [2] Scene RT, [3] Game RT, [4] Asset Preview RT,
-	//               [6..7] SwapChain (UNORM, ImGui)
+	// RTV Heap (64): [0..1] SwapChain (sRGB, 3D), [2] Scene RT, [3] Game RT, [4] Asset Preview RT,
+	//                [6..7] SwapChain (UNORM, ImGui), [8..10] HDR Scene/Game/Preview, [12..22] PostProcess,
+	//                [24..34] Scene PostProcess, [36..41] Scene/Game G-buffer (normal + ambient)
 	// DSV Heap (8): [0] Main Depth, [1] Scene Depth, [2] Game Depth, [3] ShadowMap DSV, [4] Asset Preview Depth
 	// SRV Heap (1024): [0] ImGui (fixed)
 	//                  [128] Scene RT, [129] Game RT, [130] ShadowMap, [131] Cubemap, [132] Asset Preview RT,
-	//                  [133..136] Preview Texture Ring (fixed range 128..139)
+	//                  [133..136] Preview Texture Ring, [140..187] ViewTextures contiguous tables (fixed range 128..187)
 	//                  everything else: dynamic free-list (textures, ...) via AllocateSrvIndex()
-	static constexpr uint32_t kMaxRtvDescriptors = 40;
+	static constexpr uint32_t kMaxRtvDescriptors = 64;
 	// Every 3D pass renders linear HDR color into this format; PostProcess turns it into the 8-bit output
 	static constexpr DXGI_FORMAT kSceneColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 	// RTV [8..10] / DSV [5..7]: HDR scene targets of the Scene, Game and preview views. RTV [12..] PostProcess.
@@ -26,10 +27,13 @@ public:
 	static constexpr uint32_t kSceneDsvBaseIndex = 5;
 	static constexpr uint32_t kPostRtvBaseIndex = 12;
 	static constexpr uint32_t kScenePostRtvBaseIndex = 24; // the Scene view's own PostProcess (editor preview)
+	static constexpr uint32_t kSceneGbufferRtvBaseIndex = 36; // [36..37] Scene normal/ambient, [38..39] Game normal/ambient
 	static constexpr uint32_t kMaxDsvDescriptors = 8;
 	static constexpr uint32_t kMaxSrvDescriptors = 1024;
 	static constexpr uint32_t kFixedSrvBegin = 128;
-	static constexpr uint32_t kFixedSrvEnd = 140;
+	static constexpr uint32_t kViewTexturesSrvBase = 140;
+	static constexpr uint32_t kViewTexturesSrvCount = 48; // 3 views x 2 frames in flight x 8 contiguous SRV slots
+	static constexpr uint32_t kFixedSrvEnd = kViewTexturesSrvBase + kViewTexturesSrvCount;
 	static constexpr uint32_t kUiRtvBaseIndex = 6;
 
 	static DirectXCommon* GetInstance();

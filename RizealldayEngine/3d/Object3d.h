@@ -23,6 +23,7 @@ public:
 	static void StaticSetLightGroup(LightGroup* lights);
 	static void StaticSetShadowMap(ShadowMap* shadowMap);
 	static void StaticSetEnvironment(D3D12_GPU_DESCRIPTOR_HANDLE cube);
+	static void StaticSetViewTextures(D3D12_GPU_DESCRIPTOR_HANDLE table);
 	// Lights, camera, shadow map and environment: what every object of a view shares
 	static void BindSceneData(ID3D12GraphicsCommandList* cmdList, Camera* camera);
 
@@ -94,6 +95,7 @@ private:
 	static GraphicPipeline* sPipeline_;
 	static LightGroup* sLightGroup_;
 	static D3D12_GPU_DESCRIPTOR_HANDLE sEnvironment_;
+	static D3D12_GPU_DESCRIPTOR_HANDLE sViewTextures_;
 	MaterialMaps materialMaps_;
 	static ShadowMap* sShadowMap_;
 

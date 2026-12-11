@@ -35,9 +35,23 @@ public:
 	void BeginColorOnlyWithDepthRead(ID3D12GraphicsCommandList* cmdList);
 	void EndColorOnlyWithDepthRead(ID3D12GraphicsCommandList* cmdList);
 
+	/// Optional scene G-buffer attachments (view-space octahedral normals/roughness/flags + HDR ambient/IBL).
+	/// Editor views always enable them; Release enables them only when a pass or screen graph reads them.
+	void EnableSceneGbuffer(uint32_t normalRtvIndex, uint32_t ambientRtvIndex);
+	void DisableSceneGbuffer();
+	bool HasSceneGbuffer() const { return gbufferEnabled_ && normalResource_ != nullptr && ambientResource_ != nullptr; }
+	ID3D12Resource* GetNormalResource() const { return normalResource_.Get(); }
+	ID3D12Resource* GetAmbientResource() const { return ambientResource_.Get(); }
+	/// Binds color + normal + ambient MRT targets and clears normal/ambient to 0 (sky = no surface).
+	void BeginOpaqueMrt(ID3D12GraphicsCommandList* cmdList);
+	/// Unbinds normal/ambient MRT targets (back to color + depth) and transitions them to shader-read state.
+	void EndOpaqueMrt(ID3D12GraphicsCommandList* cmdList);
+
 	/// Records a copy of the color target into a new readback buffer (call after EndRender, map it after the frame's fence).
-	/// The buffer holds tightly addressed RGBA8 rows of outRowPitch bytes.
+	/// The buffer holds tightly addressed rows of outRowPitch bytes.
 	bool RecordReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch);
+	bool RecordNormalReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch);
+	bool RecordAmbientReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch);
 
 	bool IsInitialized() const { return isInitialized_; }
 	D3D12_GPU_DESCRIPTOR_HANDLE GetSrvGPUHandle() const { return srvGpuHandle_; }
@@ -70,4 +84,18 @@ private:
 
 	D3D12_VIEWPORT viewport_{};
 	D3D12_RECT scissorRect_{};
+
+	void CreateGbufferResources();
+	bool RecordResourceReadback(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* resource, D3D12_RESOURCE_STATES state,
+		Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch);
+
+	bool gbufferEnabled_ = false;
+	bool mrtBound_ = false;
+	uint32_t normalRtvIndex_ = 0;
+	uint32_t ambientRtvIndex_ = 0;
+	D3D12_RESOURCE_STATES gbufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	Microsoft::WRL::ComPtr<ID3D12Resource> normalResource_ = nullptr;
+	Microsoft::WRL::ComPtr<ID3D12Resource> ambientResource_ = nullptr;
+	D3D12_CPU_DESCRIPTOR_HANDLE normalRtvHandle_{};
+	D3D12_CPU_DESCRIPTOR_HANDLE ambientRtvHandle_{};
 };

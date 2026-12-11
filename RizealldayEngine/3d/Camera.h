@@ -11,6 +11,9 @@ class DirectXCommon;
 struct CameraForGPU {
 	Vector3 worldPosition;
 	float time = 0.0f; // seconds for Mesh-domain Material Graphs (Game time in Play, Wall clock in Edit)
+	Matrix4x4 view = {};
+	uint32_t debugViewMode = 0; // SceneGbuffer::ViewMode (0 = Lit, 1 = Albedo, 6 = Unlit)
+	float pad[3] = {};
 };
 
 class Camera {
@@ -40,6 +43,7 @@ public:
 	bool orthographic = false;
 	float shaderTime = 0.0f; // what Mesh-domain Material Graphs read as time (CameraForGPU::time), set before Update()
 	float orthoSize = 10.0f; // half the visible height in world units (orthographic only)
+	uint32_t debugViewMode = 0; // SceneGbuffer::ViewMode (Scene view Edit debug mode, 0 = Lit)
 
 private:
 	Matrix4x4 MakeProjection() const;

@@ -1787,5 +1787,9 @@
 	"Pick a node on the left, edit it on the right; the timeline below sets when each node plays.": "左でノードを選び、右で編集します。下のタイムラインで各ノードの再生タイミングを決めます。",
 	"Search commands, scenes, objects and assets...": "コマンド・シーン・オブジェクト・アセットを検索...",
 	"Nothing matches.": "一致するものはありません。",
-	"Up/Down: choose   Enter: run   Shift+Enter: open the asset   Esc: close": "↑↓：選択   Enter：実行   Shift+Enter：アセットを開く   Esc：閉じる"
+	"Up/Down: choose   Enter: run   Shift+Enter: open the asset   Esc: close": "↑↓：選択   Enter：実行   Shift+Enter：アセットを開く   Esc：閉じる",
+	"Albedo": "アルベド",
+	"Normals": "法線",
+	"Ambient": "環境光",
+	"Scene View Mode (Edit only, not saved)": "シーンビュー表示モード（編集時のみ・保存されません）"
 }

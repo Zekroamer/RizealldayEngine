@@ -1,5 +1,6 @@
 ﻿#include "base/GraphicPipeline.h"
 #include "render/GraphPreamble.h"
+#include "render/SceneGbuffer.h"
 #include "base/DXCManager.h"
 #include "base/DirectXCommon.h"
 #include "base/Log.h"
@@ -18,12 +19,14 @@ void GraphicPipeline::Initialize(ID3D12Device* pDevice, DXCManager* dxc)
 	ShaderBlobs blobs;
 	blobs.vs = dxc->CompileShader(L"shaders/Object3d.VS.hlsl", L"vs_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
 	blobs.ps = dxc->CompileShader(L"shaders/Object3d.PS.hlsl", L"ps_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
+	blobs.psMrt = dxc->TryCompileShaderSource("#define RIZE_SCENE_MRT 1\n#include \"Object3d.PS.hlsl\"\n", L"Object3d.Mrt.PS.hlsl", L"ps_6_0", nullptr);
 	blobs.gs = dxc->CompileShader(L"shaders/Object3d.GS.hlsl", L"gs_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
 	blobs.explode = dxc->CompileShader(L"shaders/Object3d.Explode.GS.hlsl", L"gs_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
 	blobs.outlineVs = dxc->CompileShader(L"shaders/Object3d.Outline.VS.hlsl", L"vs_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
 	blobs.outlinePs = dxc->CompileShader(L"shaders/Object3d.Outline.PS.hlsl", L"ps_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
+	blobs.outlinePsMrt = dxc->TryCompileShaderSource("#define RIZE_SCENE_MRT 1\n#include \"Object3d.Outline.PS.hlsl\"\n", L"Object3d.Outline.Mrt.PS.hlsl", L"ps_6_0", nullptr);
 	blobs.instancedVs = dxc->CompileShader(L"shaders/Object3d.Instanced.VS.hlsl", L"vs_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
-	assert(blobs.vs != nullptr && blobs.ps != nullptr);
+	assert(blobs.vs != nullptr && blobs.ps != nullptr && blobs.psMrt != nullptr);
 	blobs_ = blobs;
 	for (int i = 0; i < static_cast<int>(BlendMode::Count); i++) {
 		const bool created = CreatePso(static_cast<BlendMode>(i), blobs, psos_);
@@ -53,6 +56,10 @@ bool GraphicPipeline::Reload(DXCManager* dxc, const std::wstring& shaderDir, std
 		*stage.out = dxc->TryCompileShader(shaderDir + L"/" + stage.file, stage.profile, error);
 		if (!*stage.out) return false;
 	}
+	blobs.psMrt = dxc->TryCompileShaderSource("#define RIZE_SCENE_MRT 1\n#include \"Object3d.PS.hlsl\"\n", L"Object3d.Mrt.PS.hlsl", L"ps_6_0", error, shaderDir);
+	if (!blobs.psMrt) return false;
+	blobs.outlinePsMrt = dxc->TryCompileShaderSource("#define RIZE_SCENE_MRT 1\n#include \"Object3d.Outline.PS.hlsl\"\n", L"Object3d.Outline.Mrt.PS.hlsl", L"ps_6_0", error, shaderDir);
+	if (!blobs.outlinePsMrt) return false;
 	PsoSet fresh;
 	for (int i = 0; i < static_cast<int>(BlendMode::Count); i++) {
 		if (!CreatePso(static_cast<BlendMode>(i), blobs, fresh)) {
@@ -61,24 +68,27 @@ bool GraphicPipeline::Reload(DXCManager* dxc, const std::wstring& shaderDir, std
 		}
 	}
 	for (int i = 0; i < static_cast<int>(BlendMode::Count); i++) {
-		for (Microsoft::WRL::ComPtr<ID3D12PipelineState>* pso : { psos_.standard + i, psos_.backBuffer + i, psos_.gs + i, psos_.explode + i }) {
+		for (Microsoft::WRL::ComPtr<ID3D12PipelineState>* pso : { psos_.standard + i, psos_.standardMrt + i, psos_.backBuffer + i, psos_.gs + i, psos_.gsMrt + i, psos_.explode + i, psos_.explodeMrt + i }) {
 			if (*pso) retired.push_back(*pso);
 		}
 	}
 	if (psos_.outline) retired.push_back(psos_.outline);
+	if (psos_.outlineMrt) retired.push_back(psos_.outlineMrt);
 	if (psos_.instanced) retired.push_back(psos_.instanced);
+	if (psos_.instancedMrt) retired.push_back(psos_.instancedMrt);
 	psos_ = std::move(fresh);
 	blobs_ = blobs;
 	ReleaseAllMeshGraphs(retired); // built from the old object shader
 	return true;
 }
 
-std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCode, MeshGraphPass pass)
+std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCode, MeshGraphPass pass, bool mrt)
 {
 	const auto [preamble, surfaceBody] = SplitGraphPreamble(surfaceCode); // functions of shader files go before the surface
 	// The object pixel shader first (its declarations), then the graph's surface function it calls. The shadow and
 	// outline passes only run the surface for its clip(): their own main() follows it.
-	std::string source = pass == MeshGraphPass::Main ? "#define RIZE_MESH_GRAPH 1\n" : "#define RIZE_MESH_GRAPH 1\n#define RIZE_MESH_GRAPH_NO_MAIN 1\n";
+	std::string source = mrt ? "#define RIZE_SCENE_MRT 1\n" : "";
+	source += pass == MeshGraphPass::Main ? "#define RIZE_MESH_GRAPH 1\n" : "#define RIZE_MESH_GRAPH 1\n#define RIZE_MESH_GRAPH_NO_MAIN 1\n";
 	if (pass == MeshGraphPass::Shadow) source += "#define RIZE_MESH_GRAPH_SHADOW 1\n"; // see-through graphs clip only here
 	source += "#include \"Object3d.PS.hlsl\"\n"
 		"#include \"GraphCommon.hlsli\"\n"
@@ -124,7 +134,11 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCod
 		"    return surface;\n"
 		"}\n";
 	if (pass == MeshGraphPass::Shadow) source += "void main(VertexShaderOutput input) { MeshGraphSurface(input); }\n";
-	if (pass == MeshGraphPass::Outline) source += "float4 main(VertexShaderOutput input) : SV_TARGET { MeshGraphSurface(input); return gMaterial.outlineColor; }\n";
+	if (pass == MeshGraphPass::Outline) {
+		source += mrt
+			? "PixelShaderOutput main(VertexShaderOutput input) { MeshGraphSurface(input); PixelShaderOutput o; o.color = gMaterial.outlineColor; o.normal = 0; o.ambient = 0; return o; }\n"
+			: "PixelShaderOutput main(VertexShaderOutput input) { MeshGraphSurface(input); PixelShaderOutput o; o.color = gMaterial.outlineColor; return o; }\n";
+	}
 	return source;
 }
 
@@ -165,14 +179,21 @@ bool GraphicPipeline::BuildMeshGraph(uint64_t key, const std::string& surfaceBod
 		if (error) *error = "Pipeline is not initialised.";
 		return false;
 	}
-	const auto compile = [&](MeshGraphPass pass, const wchar_t* name) {
-		return dxc->TryCompileShaderSource(MeshGraphShaderSource(surfaceBody, pass), name, L"ps_6_0", error);
+	const auto compile = [&](MeshGraphPass pass, const wchar_t* name, bool mrt = false) {
+		return dxc->TryCompileShaderSource(MeshGraphShaderSource(surfaceBody, pass, mrt), name, L"ps_6_0", error);
 	};
 	ShaderBlobs blobs = blobs_;
 	blobs.gs = nullptr;
 	blobs.explode = nullptr;
-	blobs.ps = compile(MeshGraphPass::Main, L"MeshGraph.PS.hlsl");
+	blobs.ps = compile(MeshGraphPass::Main, L"MeshGraph.PS.hlsl", false);
 	if (!blobs.ps) return false;
+	const BlendMode blend = options.blend;
+	if (blend == BlendMode::Opaque) {
+		blobs.psMrt = compile(MeshGraphPass::Main, L"MeshGraph.Mrt.PS.hlsl", true);
+		if (!blobs.psMrt) return false;
+	} else {
+		blobs.psMrt = nullptr; // translucent mesh graphs draw after EndOpaqueMrt (1 RTV)
+	}
 	// A Vertex offset moves the vertices of every pass: the object, its instances, its outline and its shadow
 	const bool moves = !options.vertexBody.empty();
 	if (moves) {
@@ -187,18 +208,19 @@ bool GraphicPipeline::BuildMeshGraph(uint64_t key, const std::string& surfaceBod
 	// Opaque graphs keep the plain outline and shadow; a graph that cuts holes needs them to cut the same holes
 	Microsoft::WRL::ComPtr<IDxcBlob> shadowPs;
 	if (options.outlineRunsGraph) {
-		blobs.outlinePs = compile(MeshGraphPass::Outline, L"MeshGraph.Outline.PS.hlsl");
-		if (!blobs.outlinePs) return false;
+		blobs.outlinePs = compile(MeshGraphPass::Outline, L"MeshGraph.Outline.PS.hlsl", false);
+		blobs.outlinePsMrt = (blend == BlendMode::Opaque) ? compile(MeshGraphPass::Outline, L"MeshGraph.Outline.Mrt.PS.hlsl", true) : nullptr;
+		if (!blobs.outlinePs || (blend == BlendMode::Opaque && !blobs.outlinePsMrt)) return false;
 	} else if (!moves) {
 		blobs.outlineVs = nullptr;
 		blobs.outlinePs = nullptr;
+		blobs.outlinePsMrt = nullptr;
 	}
 	if (options.shadowRunsGraph) {
 		shadowPs = compile(MeshGraphPass::Shadow, L"MeshGraph.Shadow.PS.hlsl");
 		if (!shadowPs) return false;
 	}
 	// See-through graphs: blended, depth read but not written (CreatePso), never instanced or outlined
-	const BlendMode blend = options.blend;
 	if (blend != BlendMode::Opaque) blobs.instancedVs = nullptr;
 	PsoSet set;
 	if (!CreatePso(blend, blobs, set)) {
@@ -207,8 +229,11 @@ bool GraphicPipeline::BuildMeshGraph(uint64_t key, const std::string& surfaceBod
 	}
 	MeshGraphPsos psos;
 	psos.main = set.standard[static_cast<int>(blend)];
+	psos.mainMrt = set.standardMrt[static_cast<int>(blend)];
 	psos.instanced = set.instanced;
+	psos.instancedMrt = set.instancedMrt;
 	psos.outline = set.outline;
+	psos.outlineMrt = set.outlineMrt;
 	if (options.shadowRunsGraph && shadowMap) {
 		psos.shadow = shadowMap->CreateCasterPso(blobs.vs.Get(), shadowPs.Get());
 		if (!psos.shadow) {
@@ -224,7 +249,7 @@ void GraphicPipeline::ReleaseMeshGraph(uint64_t key, std::vector<Microsoft::WRL:
 {
 	const auto it = meshGraphs_.find(key);
 	if (it == meshGraphs_.end()) return;
-	for (auto* pso : { std::addressof(it->second.main), std::addressof(it->second.instanced), std::addressof(it->second.shadow), std::addressof(it->second.outline) }) {
+	for (auto* pso : { std::addressof(it->second.main), std::addressof(it->second.mainMrt), std::addressof(it->second.instanced), std::addressof(it->second.instancedMrt), std::addressof(it->second.shadow), std::addressof(it->second.outline), std::addressof(it->second.outlineMrt) }) {
 		if (*pso) retired.push_back(*pso);
 	}
 	meshGraphs_.erase(it);
@@ -239,8 +264,9 @@ bool GraphicPipeline::BindMeshGraph(ID3D12GraphicsCommandList* commandList, uint
 {
 	const auto it = meshGraphs_.find(key);
 	if (it == meshGraphs_.end()) return false;
+	ID3D12PipelineState* pso = (mrtActive_ && it->second.mainMrt) ? it->second.mainMrt.Get() : it->second.main.Get();
 	commandList->SetGraphicsRootSignature(rootSignature.Get());
-	commandList->SetPipelineState(it->second.main.Get());
+	commandList->SetPipelineState(pso);
 	return true;
 }
 
@@ -248,8 +274,9 @@ bool GraphicPipeline::BindMeshGraphInstanced(ID3D12GraphicsCommandList* commandL
 {
 	const auto it = meshGraphs_.find(key);
 	if (it == meshGraphs_.end() || !it->second.instanced) return false;
+	ID3D12PipelineState* pso = (mrtActive_ && it->second.instancedMrt) ? it->second.instancedMrt.Get() : it->second.instanced.Get();
 	commandList->SetGraphicsRootSignature(rootSignature.Get());
-	commandList->SetPipelineState(it->second.instanced.Get());
+	commandList->SetPipelineState(pso);
 	return true;
 }
 
@@ -257,7 +284,8 @@ bool GraphicPipeline::BindMeshGraphOutline(ID3D12GraphicsCommandList* commandLis
 {
 	const auto it = meshGraphs_.find(key);
 	if (it == meshGraphs_.end() || !it->second.outline) return false;
-	commandList->SetPipelineState(it->second.outline.Get());
+	ID3D12PipelineState* pso = (mrtActive_ && it->second.outlineMrt) ? it->second.outlineMrt.Get() : it->second.outline.Get();
+	commandList->SetPipelineState(pso);
 	return true;
 }
 
@@ -272,11 +300,11 @@ void GraphicPipeline::Bind(ID3D12GraphicsCommandList* commandList, BlendMode mod
 	commandList->SetGraphicsRootSignature(rootSignature.Get());
 	int idx = std::clamp(static_cast<int>(mode), 0, static_cast<int>(BlendMode::Count) - 1);
 	if (gsMode == GeometryShaderMode::PassThrough && psos_.gs[idx]) {
-		commandList->SetPipelineState(psos_.gs[idx].Get());
+		commandList->SetPipelineState((mrtActive_ && psos_.gsMrt[idx]) ? psos_.gsMrt[idx].Get() : psos_.gs[idx].Get());
 	} else if (gsMode == GeometryShaderMode::Explode && psos_.explode[idx]) {
-		commandList->SetPipelineState(psos_.explode[idx].Get());
+		commandList->SetPipelineState((mrtActive_ && psos_.explodeMrt[idx]) ? psos_.explodeMrt[idx].Get() : psos_.explode[idx].Get());
 	} else {
-		commandList->SetPipelineState(psos_.standard[idx].Get());
+		commandList->SetPipelineState((mrtActive_ && psos_.standardMrt[idx]) ? psos_.standardMrt[idx].Get() : psos_.standard[idx].Get());
 	}
 }
 
@@ -363,12 +391,25 @@ void GraphicPipeline::CreateRootSignature()
 	// [10] -> DESCRIPTOR_TABLE -> register(t5) -> PIXEL (environment cube)
 	// [11..13] -> SRV -> register(t6..t8) -> PIXEL (lights, clusters, cluster light lists)
 	// [14] -> SRV -> register(t0, space1) -> VERTEX (instance transforms of the instanced vertex shaders)
-	D3D12_DESCRIPTOR_RANGE mapRanges[4] = {};
-	D3D12_ROOT_PARAMETER rootParamaters[16] = {};
 	// [15] -> CBV -> register(b4) -> ALL (Mesh-domain graphs: Graph parameters and VAT playback, Object3d::MeshGraphConstants)
+	// [16] -> DESCRIPTOR_TABLE -> register(t0..t7, space2) -> PIXEL (ViewTextures contiguous 8-SRV table)
+	// Root signature cost: 6 CBVs (12) + 4 SRVs (8) + 7 Descriptor Tables (7) = 27 DWORDs (budget: 64 DWORDs)
+	D3D12_DESCRIPTOR_RANGE mapRanges[4] = {};
+	D3D12_DESCRIPTOR_RANGE viewTexturesRange[1] = {};
+	viewTexturesRange[0].BaseShaderRegister = 0;
+	viewTexturesRange[0].RegisterSpace = 2;
+	viewTexturesRange[0].NumDescriptors = static_cast<UINT>(SceneGbuffer::ViewTextureSlot::Count);
+	viewTexturesRange[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+	viewTexturesRange[0].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+
+	D3D12_ROOT_PARAMETER rootParamaters[17] = {};
 	rootParamaters[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	rootParamaters[15].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 	rootParamaters[15].Descriptor.ShaderRegister = 4;
+	rootParamaters[16].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	rootParamaters[16].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	rootParamaters[16].DescriptorTable.pDescriptorRanges = viewTexturesRange;
+	rootParamaters[16].DescriptorTable.NumDescriptorRanges = _countof(viewTexturesRange);
 	for (UINT i = 0; i < 4; ++i) {
 		mapRanges[i].BaseShaderRegister = 2 + i;
 		mapRanges[i].NumDescriptors = 1;
@@ -412,7 +453,7 @@ void GraphicPipeline::CreateRootSignature()
 	rootParamaters[6].DescriptorTable.pDescriptorRanges = shadowRange;
 	rootParamaters[6].DescriptorTable.NumDescriptorRanges = _countof(shadowRange);
 
-	D3D12_STATIC_SAMPLER_DESC staticSamplers[3] = {};
+	D3D12_STATIC_SAMPLER_DESC staticSamplers[4] = {};
 	staticSamplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
 	staticSamplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
 	staticSamplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -432,12 +473,17 @@ void GraphicPipeline::CreateRootSignature()
 	staticSamplers[1].ShaderRegister = 1; // s1
 	staticSamplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
-	// s2: clamped, for the Clamp choice of a Mesh-domain graph's Texture Sample
+	// s2: clamped linear, for the Clamp choice of a Mesh-domain graph's Texture Sample
 	staticSamplers[2] = staticSamplers[0];
 	staticSamplers[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
 	staticSamplers[2].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
 	staticSamplers[2].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
 	staticSamplers[2].ShaderRegister = 2;
+
+	// s3: clamped point, for sampling view textures (depth, normals)
+	staticSamplers[3] = staticSamplers[2];
+	staticSamplers[3].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+	staticSamplers[3].ShaderRegister = 3;
 
 	descriptionRootSignature.pStaticSamplers = staticSamplers;
 	descriptionRootSignature.NumStaticSamplers = _countof(staticSamplers);
@@ -542,8 +588,29 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 	graphicsPipelineStateDesc.DepthStencilState = depthStencilDesc;
 	graphicsPipelineStateDesc.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 
+	const auto makeMrtDesc = [](D3D12_GRAPHICS_PIPELINE_STATE_DESC desc, IDxcBlob* psMrtBlob, bool writeGbuffer) {
+		desc.PS = { psMrtBlob->GetBufferPointer(), psMrtBlob->GetBufferSize() };
+		desc.NumRenderTargets = 3;
+		desc.RTVFormats[0] = DirectXCommon::kSceneColorFormat;
+		desc.RTVFormats[1] = SceneGbuffer::kNormalFormat;
+		desc.RTVFormats[2] = SceneGbuffer::kAmbientFormat;
+		desc.BlendState.IndependentBlendEnable = TRUE;
+		desc.BlendState.RenderTarget[1].BlendEnable = FALSE;
+		desc.BlendState.RenderTarget[1].RenderTargetWriteMask = writeGbuffer ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
+		desc.BlendState.RenderTarget[2].BlendEnable = FALSE;
+		desc.BlendState.RenderTarget[2].RenderTargetWriteMask = writeGbuffer ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
+		return desc;
+	};
+	const bool writeGbuffer = (mode == BlendMode::Opaque);
+	IDxcBlob* psMrtBlob = blobs.psMrt.Get();
+
 	hr = device->CreateGraphicsPipelineState(&graphicsPipelineStateDesc, IID_PPV_ARGS(&out.standard[static_cast<int>(mode)]));
 	if (FAILED(hr)) return false;
+	if (psMrtBlob) {
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC standardMrtDesc = makeMrtDesc(graphicsPipelineStateDesc, psMrtBlob, writeGbuffer);
+		hr = device->CreateGraphicsPipelineState(&standardMrtDesc, IID_PPV_ARGS(&out.standardMrt[static_cast<int>(mode)]));
+		if (FAILED(hr)) return false;
+	}
 
 	// Sprites of the title screen draw directly into the back buffer
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC backBufferDesc = graphicsPipelineStateDesc;
@@ -557,6 +624,11 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 		gsDesc.GS = { geometryShaderBlob->GetBufferPointer(), geometryShaderBlob->GetBufferSize() };
 		hr = device->CreateGraphicsPipelineState(&gsDesc, IID_PPV_ARGS(&out.gs[static_cast<int>(mode)]));
 		if (FAILED(hr)) return false;
+		if (psMrtBlob) {
+			D3D12_GRAPHICS_PIPELINE_STATE_DESC gsMrtDesc = makeMrtDesc(gsDesc, psMrtBlob, writeGbuffer);
+			hr = device->CreateGraphicsPipelineState(&gsMrtDesc, IID_PPV_ARGS(&out.gsMrt[static_cast<int>(mode)]));
+			if (FAILED(hr)) return false;
+		}
 	}
 
 	// Build Geometry Shader PSO (Explode Faces Along Normals)
@@ -567,9 +639,14 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 		gsExplodeDesc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE; // Allow seeing both sides of exploded faces
 		hr = device->CreateGraphicsPipelineState(&gsExplodeDesc, IID_PPV_ARGS(&out.explode[static_cast<int>(mode)]));
 		if (FAILED(hr)) return false;
+		if (psMrtBlob) {
+			D3D12_GRAPHICS_PIPELINE_STATE_DESC gsExplodeMrtDesc = makeMrtDesc(gsExplodeDesc, psMrtBlob, writeGbuffer);
+			hr = device->CreateGraphicsPipelineState(&gsExplodeMrtDesc, IID_PPV_ARGS(&out.explodeMrt[static_cast<int>(mode)]));
+			if (FAILED(hr)) return false;
+		}
 	}
 
-	// Outline (inverted hull): opaque, back faces only, depth tested and written like the mesh
+	// Outline (inverted hull): opaque, back faces only, depth tested and written like the mesh; never writes normal/ambient
 	if (mode == BlendMode::Opaque && blobs.outlineVs && blobs.outlinePs) {
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC outlineDesc = graphicsPipelineStateDesc;
 		outlineDesc.VS = { blobs.outlineVs->GetBufferPointer(), blobs.outlineVs->GetBufferSize() };
@@ -577,6 +654,11 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 		outlineDesc.RasterizerState.CullMode = D3D12_CULL_MODE_FRONT;
 		hr = device->CreateGraphicsPipelineState(&outlineDesc, IID_PPV_ARGS(&out.outline));
 		if (FAILED(hr)) return false;
+		if (blobs.outlinePsMrt) {
+			D3D12_GRAPHICS_PIPELINE_STATE_DESC outlineMrtDesc = makeMrtDesc(outlineDesc, blobs.outlinePsMrt.Get(), false);
+			hr = device->CreateGraphicsPipelineState(&outlineMrtDesc, IID_PPV_ARGS(&out.outlineMrt));
+			if (FAILED(hr)) return false;
+		}
 	}
 
 	if (mode == BlendMode::Opaque && blobs.instancedVs) {
@@ -584,6 +666,11 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 		instancedDesc.VS = { blobs.instancedVs->GetBufferPointer(), blobs.instancedVs->GetBufferSize() };
 		hr = device->CreateGraphicsPipelineState(&instancedDesc, IID_PPV_ARGS(&out.instanced));
 		if (FAILED(hr)) return false;
+		if (psMrtBlob) {
+			D3D12_GRAPHICS_PIPELINE_STATE_DESC instancedMrtDesc = makeMrtDesc(instancedDesc, psMrtBlob, true);
+			hr = device->CreateGraphicsPipelineState(&instancedMrtDesc, IID_PPV_ARGS(&out.instancedMrt));
+			if (FAILED(hr)) return false;
+		}
 	}
 	return true;
 }
@@ -591,11 +678,12 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 void GraphicPipeline::BindInstanced(ID3D12GraphicsCommandList* commandList)
 {
 	commandList->SetGraphicsRootSignature(rootSignature.Get());
-	commandList->SetPipelineState(psos_.instanced.Get());
+	commandList->SetPipelineState((mrtActive_ && psos_.instancedMrt) ? psos_.instancedMrt.Get() : psos_.instanced.Get());
 }
 
 void GraphicPipeline::BindOutline(ID3D12GraphicsCommandList* commandList)
 {
 	// Same root signature as the mesh pass, so the bound material / transform / bones stay valid
-	if (psos_.outline) commandList->SetPipelineState(psos_.outline.Get());
+	ID3D12PipelineState* pso = (mrtActive_ && psos_.outlineMrt) ? psos_.outlineMrt.Get() : psos_.outline.Get();
+	if (pso) commandList->SetPipelineState(pso);
 }

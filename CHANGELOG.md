@@ -4,6 +4,8 @@
 
 ### Grafis & Shader
 - Setiap mesh kini membawa **vertex tangent** (`VertexData::tangent`, dihitung saat impor Assimp via `aiProcess_CalcTangentSpace` dan untuk primitif bawaan): normal map dan Mesh Material graph memakai TBN per-vertex (ikut skinning tulang) dan jatuh kembali ke turunan layar bila mesh tidak punya UV/tangent.
+- Pass opaque 3D kini mendukung **scene normal + ambient MRT** (`R8G8B8A8_UNORM` octahedral view-space normal/roughness/flag material + `R11G11B10_FLOAT` ambient/IBL) dan **tabel View Textures** (8 SRV berurutan per view untuk `Object3d` dan `PostProcess`); di build Release, target MRT hanya dibuat saat benar-benar dibaca sehingga tanpa biaya saat tidak dipakai.
+- Toolbar Scene view (mode Edit, tidak disimpan) mendapat dropdown **View Mode** untuk debug: `Lit`, `Albedo`, `Normals`, `Roughness`, `Depth`, `Ambient`, dan `Unlit`.
 
 ### Navigasi: Recast & Detour
 - `FindPath` memakai navigation mesh dari **Recast & Detour** (open source, lisensi zlib, submodule `externals/recastnavigation`) menggantikan grid lama.

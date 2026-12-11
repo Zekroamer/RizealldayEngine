@@ -223,6 +223,34 @@ void EditorSuite::DrawFloatingToolStrip(const ImVec2& vpPos, const ImVec2& vpSiz
 		scenePostPreview_ = !scenePostPreview_;
 		Localization::SetEditorSettingBool("scenePostPreview", scenePostPreview_);
 	}
+	// Debug view mode combo (Edit only, not saved)
+	if (sceneState_ == EditorSceneState::Edit) {
+		static constexpr const char* kViewModeNames[] = {
+			"Lit", "Albedo", "Normals", "Roughness", "Depth", "Ambient", "Unlit"
+		};
+		static_assert(std::size(kViewModeNames) == static_cast<size_t>(SceneGbuffer::ViewMode::Count));
+		const float comboW = 104.0f;
+		const ImVec2 pillMin(stripPos.x + width + 8.0f, stripPos.y);
+		const ImVec2 pillMax(pillMin.x + comboW + 8.0f, stripPos.y + btnH + 8.0f);
+		drawList->AddRectFilled(pillMin, pillMax, IM_COL32(28, 28, 30, 220), 12.0f);
+		ImGui::SetCursorScreenPos(ImVec2(pillMin.x + 4.0f, pillMin.y + 4.0f));
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 3.0f));
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
+		ImGui::SetNextItemWidth(comboW);
+		const int current = std::clamp(static_cast<int>(sceneViewMode_), 0, static_cast<int>(SceneGbuffer::ViewMode::Count) - 1);
+		if (ImGui::BeginCombo("##SceneViewMode", Tr(kViewModeNames[current]))) {
+			for (int i = 0; i < static_cast<int>(SceneGbuffer::ViewMode::Count); ++i) {
+				const bool selected = (i == current);
+				if (ImGui::Selectable(Tr(kViewModeNames[i]), selected)) {
+					sceneViewMode_ = static_cast<SceneGbuffer::ViewMode>(i);
+				}
+				if (selected) ImGui::SetItemDefaultFocus();
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetItemTooltip("%s", Tr("Scene View Mode (Edit only, not saved)"));
+		ImGui::PopStyleVar(2);
+	}
 	if (ImGui::BeginPopup("##SnapSteps")) {
 		ImGui::Checkbox(TrId("Snap"), &gizmoSnapEnabled_);
 		ImGui::SetNextItemWidth(120.0f);

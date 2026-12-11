@@ -601,6 +601,8 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	const PostProcessSettings look = EffectivePostSettings();
 
 	sceneViewRenderedThisFrame_ = false;
+	GraphicPipeline* pipeline = RizeEngine::GetGraphicPipeline();
+	const D3D12_GPU_DESCRIPTOR_HANDLE neutralViewTable = viewTextures_.GetNeutralTable();
 #ifdef USE_IMGUI
 	// A view hidden behind another tab costs a whole shadow + scene + post pass for nothing
 	const bool renderSceneView = sceneViewShown_ || isRunningTests_;
@@ -610,13 +612,18 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	if (renderSceneView) {
 	sceneViewRenderedThisFrame_ = true;
 	RIZE_PROFILE_CPU("Record Scene View");
+	const SceneGbuffer::ViewMode activeViewMode = (sceneState_ == EditorSceneState::Edit) ? sceneViewMode_ : SceneGbuffer::ViewMode::Lit;
+	editorCamera_.debugViewMode = static_cast<uint32_t>(activeViewMode);
 	editorCamera_.aspectRatio = sceneViewAspect_;
 	editorCamera_.Update();
+	Object3d::StaticSetViewTextures(neutralViewTable);
 	prepareView(editorCamera_, editSceneRT_);
 	editSceneRT_.BeginRender();
 	skybox_.Draw(cmdList, editorCamera_);
+	editSceneRT_.BeginOpaqueMrt(cmdList);
+	if (pipeline) pipeline->SetMrtActive(editSceneRT_.HasSceneGbuffer());
 	RenderScene3D(cmdList, editorCamera_, true);
-	DrawDecals(cmdList, editorCamera_, editSceneRT_);
+	DrawDecals(cmdList, editorCamera_, editSceneRT_, 0);
 	if (showGrid_) {
 		// Depth-tested ground grid: hidden behind scene geometry, unlike an ImGui overlay.
 		// Lifted slightly above y = 0 so it does not z-fight with a ground plane at the origin.
@@ -629,16 +636,21 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	}
 	DrawEffects(cmdList, editorCamera_, editSceneRT_);
 	editSceneRT_.EndRender();
+	editorCamera_.debugViewMode = 0;
 	// The Scene view shows the scene itself, unless "Post FX" previews the game's look there (its own PostProcess)
 	if (scenePostPreview_) {
 		RIZE_PROFILE_GPU(cmdList, "Scene View Post");
+		scenePostProcess_.SetViewTextures(lastViewTables_[0]);
+		scenePostProcess_.SetDebugViewMode(activeViewMode);
 		setPostCamera(scenePostProcess_, editorCamera_);
 		scenePostProcess_.Prepare(cmdList, editSceneRT_, look, static_cast<float>(gameTime_));
 		editViewRT_.BeginRender(false);
 		scenePostProcess_.Composite(cmdList);
 	} else {
+		postProcess_.SetViewTextures(lastViewTables_[0]);
+		if (activeViewMode != SceneGbuffer::ViewMode::Lit) setPostCamera(postProcess_, editorCamera_);
 		editViewRT_.BeginRender(false);
-		postProcess_.Resolve(cmdList, editSceneRT_);
+		postProcess_.Resolve(cmdList, editSceneRT_, activeViewMode);
 	}
 	editViewRT_.EndRender();
 	}
@@ -647,11 +659,13 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	// 2. Render to GAME VIEW (Player Game Camera)
 	const uint32_t gameViewScope = Profiler::GetInstance()->BeginGpu(cmdList, "Game View");
 	if (gameCamera_) {
+		gameCamera_->debugViewMode = 0;
 		gameCamera_->aspectRatio = gameViewAspect_;
 		gameCamera_->Update(); // scripts and audio use its matrices even when the view is hidden
 	}
 	if (renderGameView) {
 	RIZE_PROFILE_CPU("Record Game View");
+	Object3d::StaticSetViewTextures(neutralViewTable);
 	if (gameCamera_) {
 		prepareView(*gameCamera_, gameSceneRT_);
 		setPostCamera(postProcess_, *gameCamera_);
@@ -659,14 +673,20 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	gameSceneRT_.BeginRender();
 	if (gameCamera_) {
 		skybox_.Draw(cmdList, *gameCamera_);
+		gameSceneRT_.BeginOpaqueMrt(cmdList);
+		if (pipeline) pipeline->SetMrtActive(gameSceneRT_.HasSceneGbuffer());
 		RenderScene3D(cmdList, *gameCamera_, false);
-		DrawDecals(cmdList, *gameCamera_, gameSceneRT_);
+		DrawDecals(cmdList, *gameCamera_, gameSceneRT_, 1);
 		DrawEffects(cmdList, *gameCamera_, gameSceneRT_);
+	} else {
+		lastViewTables_[1] = neutralViewTable;
 	}
 	gameSceneRT_.EndRender();
 	{
 		RIZE_PROFILE_CPU("Post Process");
 		RIZE_PROFILE_GPU(cmdList, "Post Process");
+		postProcess_.SetViewTextures(lastViewTables_[1]);
+		postProcess_.SetDebugViewMode(SceneGbuffer::ViewMode::Lit);
 		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_));
 		gameViewRT_.BeginRender(false);
 		postProcess_.Composite(cmdList);
@@ -686,6 +706,8 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	// 3. Render 3D Asset Preview (if a 3D model is currently selected in the Asset Browser)
 	if (previewModel_ && previewObject3d_ && modelPreviewRT_.IsInitialized() && !IsStandaloneMode()) {
 		RIZE_PROFILE_GPU(cmdList, "Asset Preview");
+		if (pipeline) pipeline->SetMrtActive(false);
+		Object3d::StaticSetViewTextures(neutralViewTable);
 		previewSceneRT_.BeginRender();
 		TextureManager::GetInstance()->SetDescriptorHeaps(cmdList);
 		previewCamera_.Update();
@@ -720,6 +742,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		}
 		previewSceneRT_.EndRender();
 		modelPreviewRT_.BeginRender(false);
+		postProcess_.SetViewTextures(neutralViewTable);
 		postProcess_.Resolve(cmdList, previewSceneRT_);
 		modelPreviewRT_.EndRender();
 	}
@@ -727,6 +750,9 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	// 3b. The Material Graph's preview (the same target as the model preview, which wins when both are open)
 	if (MaterialPreviewActive() || EffectPanelPreviewActive()) {
 		RIZE_PROFILE_GPU(cmdList, "Graph / Effect Preview");
+		if (pipeline) pipeline->SetMrtActive(false);
+		Object3d::StaticSetViewTextures(neutralViewTable);
+		postProcess_.SetViewTextures(neutralViewTable);
 		RenderPreviewPanel(cmdList);
 	}
 
@@ -738,8 +764,17 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		dxCommon_->SignalAndWaitFence(); // the scene descriptors are rewritten in place
 		InitializeGameSceneTarget(dxCommon_->GetClientWidth(), dxCommon_->GetClientHeight());
 	}
+	// Release creates scene G-buffer targets only when an active feature or screen graph reads them
+	const bool wantGbuffer = NeedsReleaseSceneGbuffer();
+	if (wantGbuffer && !gameSceneRT_.HasSceneGbuffer()) {
+		gameSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex + 2, DirectXCommon::kSceneGbufferRtvBaseIndex + 3);
+	} else if (!wantGbuffer && gameSceneRT_.HasSceneGbuffer()) {
+		gameSceneRT_.DisableSceneGbuffer();
+	}
+	Object3d::StaticSetViewTextures(neutralViewTable);
 	if (gameCamera_) {
 		// The game's window decides its shape (any resolution, windowed or full screen)
+		gameCamera_->debugViewMode = 0;
 		gameCamera_->aspectRatio = ViewAspect(static_cast<float>(dxCommon_->GetClientWidth()), static_cast<float>(dxCommon_->GetClientHeight()), gameCamera_->aspectRatio);
 		gameCamera_->Update();
 		prepareView(*gameCamera_, gameSceneRT_);
@@ -749,13 +784,19 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	gameSceneRT_.BeginRender();
 	if (gameCamera_) {
 		skybox_.Draw(cmdList, *gameCamera_);
+		gameSceneRT_.BeginOpaqueMrt(cmdList);
+		if (pipeline) pipeline->SetMrtActive(gameSceneRT_.HasSceneGbuffer());
 		RenderScene3D(cmdList, *gameCamera_, true);
-		DrawDecals(cmdList, *gameCamera_, gameSceneRT_);
+		DrawDecals(cmdList, *gameCamera_, gameSceneRT_, 1);
 		DrawEffects(cmdList, *gameCamera_, gameSceneRT_);
+	} else {
+		lastViewTables_[1] = neutralViewTable;
 	}
 	gameSceneRT_.EndRender();
 	{
 		RIZE_PROFILE_CPU("Post Process");
+		postProcess_.SetViewTextures(lastViewTables_[1]);
+		postProcess_.SetDebugViewMode(SceneGbuffer::ViewMode::Lit);
 		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_));
 		dxCommon_->BindMainRenderTarget();
 		postProcess_.Composite(cmdList);
@@ -763,6 +804,25 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	DrawGameUI(static_cast<float>(dxCommon_->GetClientWidth()), static_cast<float>(dxCommon_->GetClientHeight()));
 	UIRenderer::GetInstance()->Render(cmdList);
 #endif
+}
+
+bool EditorSuite::NeedsReleaseSceneGbuffer() const
+{
+	// Tickets 04, 16, 17, 18, 19 extend this check when a screen graph reads Scene Normal / Material Flags
+	// or when SSAO-ambient / outline-ink / SSR / SSS is active. Returning false here keeps Release MRT-free.
+	return false;
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::BindViewTextures(uint32_t viewIndex, const RenderTexture& target)
+{
+	ViewTextures::Bindings bindings{};
+	if (target.HasSceneGbuffer()) {
+		bindings.Set(SceneGbuffer::ViewTextureSlot::SceneNormals, target.GetNormalResource(), SceneGbuffer::kNormalFormat);
+		bindings.Set(SceneGbuffer::ViewTextureSlot::SceneAmbient, target.GetAmbientResource(), SceneGbuffer::kAmbientFormat);
+	}
+	const D3D12_GPU_DESCRIPTOR_HANDLE handle = viewTextures_.Bind(viewIndex, bindings);
+	if (viewIndex < ViewTextures::kMaxViews) lastViewTables_[viewIndex] = handle;
+	return handle;
 }
 
 void EditorSuite::InitializeGameSceneTarget(uint32_t width, uint32_t height)
@@ -774,5 +834,12 @@ void EditorSuite::InitializeGameSceneTarget(uint32_t width, uint32_t height)
 	const float clearColor[4] = { 0.08f, 0.18f, 0.35f, 1.0f };
 	gameSceneRT_.Initialize(dxCommon_, width, height, DirectXCommon::kSceneRtvBaseIndex + 1, DirectXCommon::kSceneDsvBaseIndex + 1,
 		gameSceneSrvIndex_, clearColor, true, gameDepthSrvIndex_);
+#ifdef USE_IMGUI
+	gameSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex + 2, DirectXCommon::kSceneGbufferRtvBaseIndex + 3);
+#else
+	if (NeedsReleaseSceneGbuffer()) {
+		gameSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex + 2, DirectXCommon::kSceneGbufferRtvBaseIndex + 3);
+	}
+#endif
 }
 

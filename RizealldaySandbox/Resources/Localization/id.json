@@ -1787,5 +1787,9 @@
 	"Pick a node on the left, edit it on the right; the timeline below sets when each node plays.": "Pilih node di kiri, edit di kanan; timeline di bawah mengatur kapan setiap node diputar.",
 	"Search commands, scenes, objects and assets...": "Cari perintah, scene, objek, dan aset...",
 	"Nothing matches.": "Tidak ada yang cocok.",
-	"Up/Down: choose   Enter: run   Shift+Enter: open the asset   Esc: close": "Atas/Bawah: pilih   Enter: jalankan   Shift+Enter: buka aset   Esc: tutup"
+	"Up/Down: choose   Enter: run   Shift+Enter: open the asset   Esc: close": "Atas/Bawah: pilih   Enter: jalankan   Shift+Enter: buka aset   Esc: tutup",
+	"Albedo": "Albedo",
+	"Normals": "Normal",
+	"Ambient": "Ambien",
+	"Scene View Mode (Edit only, not saved)": "Mode Tampilan Scene (hanya Edit, tidak disimpan)"
 }

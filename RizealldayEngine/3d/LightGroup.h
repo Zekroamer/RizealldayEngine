@@ -71,6 +71,8 @@ public:
 
     void SetAmbientColor(const Vector3& color) { ambientColor_ = color; }
     void SetAmbientIntensity(float intensity) { ambientIntensity_ = intensity; }
+    const Vector3& GetAmbientColor() const { return ambientColor_; }
+    float GetAmbientIntensity() const { return ambientIntensity_; }
     void SetCameraPosition(const Vector3&) {}
     Vector3 GetCameraPosition() const { return Vector3{0.0f, 0.0f, 0.0f}; }
 

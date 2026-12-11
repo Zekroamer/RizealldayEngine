@@ -4,6 +4,8 @@
 #include "base/DirectXCommon.h"
 #include "math/VertexData.h"
 #include "render/PostProcess.h"
+#include "render/SceneGbuffer.h"
+#include "render/ViewTextures.h"
 #include "physics/PhysicsWorld.h"
 #include "render/EnvironmentProbe.h"
 #include "PbrMaterial.h"
@@ -611,7 +613,7 @@ public:
 	/// Decals, then the objects RenderScene3D held back (decalExcluded_). Call right after RenderScene3D.
 	/// Only the decals (no held-back objects); onlyEffectRoot != 0 = the decals of that effect (Effect Studio Viewer)
 	void DrawDecalMarks(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target, uint32_t onlyEffectRoot);
-	void DrawDecals(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target);
+	void DrawDecals(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target, uint32_t viewIndex);
 	/// Moving things (Rigidbody, skinned models) are drawn after the decals, so a mark on the floor never paints a character
 	static bool ReceivesDecals(const GameObject& obj, const Model* model);
 	std::vector<Object3d*> decalExcluded_; // filled by RenderScene3D, drawn by DrawDecals
@@ -1581,6 +1583,11 @@ private:
 	uint32_t gameSceneSrvIndex_ = DirectXCommon::kInvalidSrvIndex;
 	uint32_t gameDepthSrvIndex_ = DirectXCommon::kInvalidSrvIndex;
 	void InitializeGameSceneTarget(uint32_t width, uint32_t height);
+	bool NeedsReleaseSceneGbuffer() const;
+	D3D12_GPU_DESCRIPTOR_HANDLE BindViewTextures(uint32_t viewIndex, const RenderTexture& target);
+	ViewTextures viewTextures_{};
+	D3D12_GPU_DESCRIPTOR_HANDLE lastViewTables_[ViewTextures::kMaxViews]{};
+	SceneGbuffer::ViewMode sceneViewMode_ = SceneGbuffer::ViewMode::Lit; // Edit only, not saved
 	PostProcess postProcess_{};
 	PostProcess scenePostProcess_{}; // Scene view preview of the game look (editor only)
 	bool scenePostPreview_ = false;   // off by default: it costs a second post-process pass

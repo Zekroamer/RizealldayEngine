@@ -177,6 +177,10 @@ struct EditorSuiteTestAccess {
 	static RenderTexture& GameViewRT(EditorSuite& s) { return s.gameViewRT_; }
 	static void RecordGameViewRect(EditorSuite& s, float w, float h) { s.RecordGameViewRect(0.0f, 0.0f, w, h); }
 	static RenderTexture& EditViewRT(EditorSuite& s) { return s.editViewRT_; }
+	static RenderTexture& EditSceneRT(EditorSuite& s) { return s.editSceneRT_; }
+	static RenderTexture& GameSceneRT(EditorSuite& s) { return s.gameSceneRT_; }
+	static SceneGbuffer::ViewMode& SceneViewMode(EditorSuite& s) { return s.sceneViewMode_; }
+	static bool& ShowGrid(EditorSuite& s) { return s.showGrid_; }
 	static GraphEditorModel& MaterialEditor(EditorSuite& s) { return s.materialEditor_; }
 	static void ForgetEffectMaterials(EditorSuite& s) { s.graphCaches_[static_cast<size_t>(GraphKind::Material)].clear(); } // as after a restart
 	static int& MeshPreviewShape(EditorSuite& s) { return s.meshPreviewShape_; }
@@ -9821,6 +9825,262 @@ TEST_CASE(Render, ImportedMeshesHaveTangents)
 			CHECK(v.tangent.w == 0.0f);
 		}
 	}
+}
+
+TEST_CASE(Render, SceneNormalsMatchTheSurface)
+{
+	// Pure octahedral round-trip check
+	const Vector3 cardinals[] = {
+		{ 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f }, { -1.0f, 0.0f, 0.0f },
+		{ 0.0f, 1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }, { 0.0f, 0.0f, -1.0f }
+	};
+	for (const Vector3& n : cardinals) {
+		const Vector2 enc = SceneGbuffer::EncodeOctahedral(n);
+		const Vector3 dec = SceneGbuffer::DecodeOctahedral(enc);
+		CHECK(std::abs(dec.x - n.x) < 1e-3f);
+		CHECK(std::abs(dec.y - n.y) < 1e-3f);
+		CHECK(std::abs(dec.z - n.z) < 1e-3f);
+	}
+
+	s.NewScene();
+	GameObject& sphere = s.CreateSphere("NormalSphere", { 0.0f, 0.0f, 0.0f });
+	sphere.scale = { 2.0f, 2.0f, 2.0f };
+	sphere.lightingType = 5; // Toon -> sets kFlagStylized (bit 0)
+	sphere.isLit = true;
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -6.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	RenderTexture& sceneRT = A::GameSceneRT(s);
+	REQUIRE(sceneRT.HasSceneGbuffer());
+
+	Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+	uint32_t rowPitch = 0;
+	RizeEngine::EndFrame();
+	RizeEngine::BeginFrame();
+	ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+	s.RenderViewports(cmdList);
+	const bool recorded = sceneRT.RecordNormalReadback(cmdList, readback, rowPitch);
+	RizeEngine::EndFrame();
+	A::Dx(s)->SignalAndWaitFence();
+	RizeEngine::BeginFrame();
+	REQUIRE(recorded);
+
+	const uint8_t* pixels = nullptr;
+	REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&pixels)))));
+	const uint32_t w = sceneRT.GetWidth();
+	const uint32_t h = sceneRT.GetHeight();
+
+	// Top-left corner is sky: must report "no surface" (kFlagSurfaceValid == 0)
+	const uint8_t* skyPx = pixels + 10 * rowPitch + 10 * 4;
+	CHECK((skyPx[3] & SceneGbuffer::kFlagSurfaceValid) == 0);
+
+	// Find horizontal span of the sphere along the centre scanline
+	const uint32_t midY = h / 2;
+	const uint8_t* row = pixels + midY * rowPitch;
+	uint32_t minX = w, maxX = 0;
+	for (uint32_t x = 0; x < w; ++x) {
+		if ((row[x * 4 + 3] & SceneGbuffer::kFlagSurfaceValid) != 0) {
+			if (x < minX) minX = x;
+			if (x > maxX) maxX = x;
+		}
+	}
+	REQUIRE(maxX > minX + 40);
+
+	auto decodeAt = [&](uint32_t x) {
+		const uint8_t* p = row + x * 4;
+		return SceneGbuffer::DecodeOctahedral({ p[0] / 255.0f, p[1] / 255.0f });
+	};
+
+	const uint32_t centerX = (minX + maxX) / 2;
+	const Vector3 nCenter = decodeAt(centerX);
+	const Vector3 nLeft = decodeAt(minX + 4);
+	const Vector3 nRight = decodeAt(maxX - 4);
+	const uint8_t centerFlags = row[centerX * 4 + 3];
+	readback->Unmap(0, nullptr);
+
+	// Centre of sphere faces the camera: ~ (0, 0, +1)
+	CHECK(nCenter.z > 0.95f);
+	CHECK(std::abs(nCenter.x) < 0.1f);
+	CHECK(std::abs(nCenter.y) < 0.1f);
+	CHECK((centerFlags & SceneGbuffer::kFlagSurfaceValid) != 0);
+	CHECK((centerFlags & SceneGbuffer::kFlagStylized) != 0);
+
+	// Left and right silhouette edges point ~ (-1, 0, 0) and (+1, 0, 0)
+	CHECK(nLeft.x < -0.7f);
+	CHECK(std::abs(nLeft.y) < 0.25f);
+	CHECK(nRight.x > 0.7f);
+	CHECK(std::abs(nRight.y) < 0.25f);
+}
+
+TEST_CASE(Render, AmbientTargetTracksSceneAmbientAndEnvironment)
+{
+	auto unpackUFloat = [](uint32_t bits, int mantBits) -> float {
+		const uint32_t exp = (bits >> mantBits) & 0x1Fu;
+		const uint32_t mant = bits & ((1u << mantBits) - 1u);
+		if (exp == 0) return std::ldexp(static_cast<float>(mant), -14 - mantBits);
+		if (exp == 31) return 0.0f;
+		return std::ldexp(1.0f + static_cast<float>(mant) / static_cast<float>(1u << mantBits), static_cast<int>(exp) - 15);
+	};
+	auto readCenterAndSky = [&](Vector3& outCenter, Vector3& outSky) {
+		RenderTexture& sceneRT = A::GameSceneRT(s);
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool recorded = sceneRT.RecordAmbientReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		REQUIRE(recorded);
+
+		const uint8_t* pixels = nullptr;
+		REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&pixels)))));
+		const uint32_t cx = sceneRT.GetWidth() / 2;
+		const uint32_t cy = sceneRT.GetHeight() / 2;
+		const auto sample = [&](uint32_t x, uint32_t y) {
+			uint32_t packed = 0;
+			std::memcpy(&packed, pixels + y * rowPitch + x * 4, sizeof(packed));
+			return Vector3{
+				unpackUFloat(packed & 0x7FFu, 6),
+				unpackUFloat((packed >> 11) & 0x7FFu, 6),
+				unpackUFloat((packed >> 22) & 0x3FFu, 5)
+			};
+		};
+		outCenter = sample(cx, cy);
+		outSky = sample(10, 10);
+		readback->Unmap(0, nullptr);
+	};
+
+	s.NewScene();
+	GameObject& sphere = s.CreateSphere("AmbientSphere", { 0.0f, 0.0f, 0.0f });
+	sphere.scale = { 2.0f, 2.0f, 2.0f };
+	sphere.lightingType = 6; // PBR
+	sphere.isLit = true;
+	sphere.materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -6.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+
+	LightGroup* lights = A::Lights(s);
+	REQUIRE(lights != nullptr);
+	const Vector3 savedAmbColor = lights->GetAmbientColor();
+	const float savedAmbIntensity = lights->GetAmbientIntensity();
+	struct RestoreLights {
+		LightGroup* l;
+		Vector3 c;
+		float i;
+		~RestoreLights() { if (l) { l->SetAmbientColor(c); l->SetAmbientIntensity(i); } }
+	} restore{ lights, savedAmbColor, savedAmbIntensity };
+
+	// 1. No ambient & no environment -> ambient target must be black (even with directional light active)
+	lights->SetAmbientIntensity(0.0f);
+	s.PostSettings().environmentIntensity = 0.0f;
+	s.Update(0.0f, RizeEngine::GetInput());
+	Vector3 centerOff{}, skyOff{};
+	readCenterAndSky(centerOff, skyOff);
+	CHECK(centerOff.x < 1e-4f);
+	CHECK(centerOff.y < 1e-4f);
+	CHECK(centerOff.z < 1e-4f);
+	CHECK(skyOff.x < 1e-4f);
+	CHECK(skyOff.y < 1e-4f);
+	CHECK(skyOff.z < 1e-4f);
+
+	// 2. With ambient & environment -> sphere has non-zero ambient, sky stays black
+	lights->SetAmbientColor({ 0.5f, 0.6f, 0.7f });
+	lights->SetAmbientIntensity(1.0f);
+	s.PostSettings().environmentIntensity = 1.0f;
+	s.Update(0.0f, RizeEngine::GetInput());
+	Vector3 centerOn{}, skyOn{};
+	readCenterAndSky(centerOn, skyOn);
+	CHECK(centerOn.x > 0.05f);
+	CHECK(centerOn.y > 0.05f);
+	CHECK(centerOn.z > 0.05f);
+	CHECK(skyOn.x < 1e-4f);
+	CHECK(skyOn.y < 1e-4f);
+	CHECK(skyOn.z < 1e-4f);
+}
+
+TEST_CASE(Render, SceneViewDebugModesShowDistinctImages)
+{
+	s.NewScene();
+	GameObject& left = s.CreateSphere("DebugSphere", { -1.5f, 0.0f, 0.0f });
+	left.scale = { 1.8f, 1.8f, 1.8f };
+	left.lightingType = 6; // PBR
+	left.isLit = true;
+	left.materialColor = { 0.8f, 0.3f, 0.2f, 1.0f };
+	if (auto* pbr = AddPbr(s, left)) {
+		pbr->roughness = 0.25f;
+	}
+
+	GameObject& right = s.CreateCube("DebugCube", { 1.5f, 0.0f, 0.0f });
+	right.scale = { 1.8f, 1.8f, 1.8f };
+	right.lightingType = 6;
+	right.isLit = true;
+	right.materialColor = { 0.2f, 0.7f, 0.9f, 1.0f };
+	if (auto* pbr = AddPbr(s, right)) {
+		pbr->roughness = 0.85f;
+		pbr->emissive = { 0.9f, 0.6f, 0.1f };
+		pbr->emissiveStrength = 1.5f;
+	}
+
+	Camera& edCam = A::EditorCamera(s);
+	const Vector3 savedPos = edCam.translation;
+	const Vector3 savedRot = edCam.rotation;
+	const bool savedGrid = A::ShowGrid(s);
+	const bool savedPost = A::ScenePostPreview(s);
+	const SceneGbuffer::ViewMode savedMode = A::SceneViewMode(s);
+	struct RestoreView {
+		EditorSuite& s;
+		Vector3 pos, rot;
+		bool grid, post;
+		SceneGbuffer::ViewMode mode;
+		~RestoreView() {
+			A::EditorCamera(s).translation = pos;
+			A::EditorCamera(s).rotation = rot;
+			A::ShowGrid(s) = grid;
+			A::ScenePostPreview(s) = post;
+			A::SceneViewMode(s) = mode;
+		}
+	} restore{ s, savedPos, savedRot, savedGrid, savedPost, savedMode };
+
+	edCam.translation = { 0.0f, 0.0f, -6.5f };
+	edCam.rotation = { 0.0f, 0.0f, 0.0f };
+	A::ShowGrid(s) = false;
+	A::ScenePostPreview(s) = false;
+	s.PostSettings().environmentIntensity = 1.0f;
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	A::SceneViewMode(s) = SceneGbuffer::ViewMode::Lit;
+	const std::vector<float> litSig = CaptureViewSignature(s, A::EditViewRT(s));
+	REQUIRE(!litSig.empty());
+
+	std::vector<float> albedoSig;
+	std::vector<float> unlitSig;
+	const SceneGbuffer::ViewMode modes[] = {
+		SceneGbuffer::ViewMode::Albedo,
+		SceneGbuffer::ViewMode::Normals,
+		SceneGbuffer::ViewMode::Roughness,
+		SceneGbuffer::ViewMode::Depth,
+		SceneGbuffer::ViewMode::Ambient,
+		SceneGbuffer::ViewMode::Unlit,
+	};
+	for (SceneGbuffer::ViewMode mode : modes) {
+		A::SceneViewMode(s) = mode;
+		const std::vector<float> sig = CaptureViewSignature(s, A::EditViewRT(s));
+		REQUIRE(!sig.empty());
+		CHECK(LargestSignatureDifference(sig, litSig) > 2.0f);
+		if (mode == SceneGbuffer::ViewMode::Albedo) albedoSig = sig;
+		if (mode == SceneGbuffer::ViewMode::Unlit) unlitSig = sig;
+	}
+	CHECK(LargestSignatureDifference(albedoSig, unlitSig) > 2.0f);
 }
 
 

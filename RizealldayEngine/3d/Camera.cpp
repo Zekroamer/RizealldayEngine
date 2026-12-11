@@ -4,7 +4,7 @@
 #include <algorithm>
 
 DirectXCommon* Camera::sDxCommon_ = nullptr;
-CameraForGPU Camera::sDefaultData_ = { { 0.0f, 0.0f, -10.0f }, 0.0f };
+CameraForGPU Camera::sDefaultData_ = { { 0.0f, 0.0f, -10.0f }, 0.0f, Mathematics::MakeIdentity4x4(), 0u, {} };
 uint64_t Camera::sDefaultUploadFrame_ = UINT64_MAX;
 D3D12_GPU_VIRTUAL_ADDRESS Camera::sDefaultUploadAddress_ = 0;
 
@@ -55,6 +55,8 @@ void Camera::Initialize() {
     matViewProjection_ = Mathematics::Multiply(matView_, matProjection_);
     data_.worldPosition = translation;
     data_.time = shaderTime;
+    data_.view = matView_;
+    data_.debugViewMode = debugViewMode;
     ++version_;
 }
 
@@ -65,5 +67,7 @@ void Camera::Update() {
     matViewProjection_ = Mathematics::Multiply(matView_, matProjection_);
     data_.worldPosition = translation;
     data_.time = shaderTime;
+    data_.view = matView_;
+    data_.debugViewMode = debugViewMode;
     ++version_;
 }

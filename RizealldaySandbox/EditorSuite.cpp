@@ -276,6 +276,7 @@ EditorSuite::~EditorSuite()
 	scriptModule_.Unload();
 	Object3d::StaticSetShadowMap(nullptr);
 	Object3d::StaticSetEnvironment({});
+	Object3d::StaticSetViewTextures({});
 	Object3d::StaticSetLightGroup(nullptr);
 	// Slots taken from the free list in Initialize (fixed slots are ignored by FreeSrvIndex)
 	if (dxCommon_) {
@@ -356,7 +357,13 @@ void EditorSuite::Initialize(
 	editorCamera_.rotation = { 0.25f, 0.0f, 0.0f };
 
 	// Setup Offscreen RenderTargets for Scene, Game, and 3D Model Preview views
+	viewTextures_.Initialize(dxCommon_);
+	const D3D12_GPU_DESCRIPTOR_HANDLE neutralViewTable = viewTextures_.GetNeutralTable();
+	for (D3D12_GPU_DESCRIPTOR_HANDLE& h : lastViewTables_) h = neutralViewTable;
+	Object3d::StaticSetViewTextures(neutralViewTable);
+
 	postProcess_.Initialize(dxCommon_, &dxc_, DirectXCommon::kPostRtvBaseIndex);
+	postProcess_.SetViewTextures(neutralViewTable);
 #ifdef USE_IMGUI
 	const float editClearColor[4] = { 0.157f, 0.157f, 0.157f, 1.0f }; // Unity 6 background
 	const float gameClearColor[4] = { 0.08f, 0.18f, 0.35f, 1.0f };
@@ -366,12 +373,14 @@ void EditorSuite::Initialize(
 	gameViewRT_.Initialize(dxCommon_, 1920, 1080, 3, 2, 129, gameClearColor);
 	modelPreviewRT_.Initialize(dxCommon_, 512, 512, 4, 4, 132, previewClearColor);
 	scenePostProcess_.Initialize(dxCommon_, &dxc_, DirectXCommon::kScenePostRtvBaseIndex);
+	scenePostProcess_.SetViewTextures(neutralViewTable);
 	scenePostPreview_ = Localization::EditorSettingBool("scenePostPreview", false);
 	assetGridView_ = Localization::EditorSettingBool("assetGridView", true);
 	assetTileSize_ = std::clamp(std::strtof(Localization::EditorSettingString("assetTileSize", "72").c_str(), nullptr), 48.0f, 112.0f);
 #endif
 #ifdef USE_IMGUI
 	editSceneRT_.Initialize(dxCommon_, 1920, 1080, DirectXCommon::kSceneRtvBaseIndex, DirectXCommon::kSceneDsvBaseIndex, dxCommon_->AllocateSrvIndex(), editClearColor, true, dxCommon_->AllocateSrvIndex());
+	editSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex, DirectXCommon::kSceneGbufferRtvBaseIndex + 1);
 	// Readable depth: decals of an effect show in the Effect Studio Viewer too
 	previewSceneRT_.Initialize(dxCommon_, 512, 512, DirectXCommon::kSceneRtvBaseIndex + 2, DirectXCommon::kSceneDsvBaseIndex + 2, dxCommon_->AllocateSrvIndex(), previewClearColor, true, dxCommon_->AllocateSrvIndex());
 	InitializeGameSceneTarget(1920, 1080);

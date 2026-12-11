@@ -1,4 +1,4 @@
-// Shared by the post-process passes and by screen effects: #include "Post.hlsli" and write
+﻿// Shared by the post-process passes and by screen effects: #include "Post.hlsli" and write
 //   float4 main(PostVSOutput input) : SV_TARGET
 // A screen effect reads the HDR scene and returns the HDR scene. Set its parameters from a script with SetScreenEffect.
 struct PostVSOutput
@@ -36,6 +36,16 @@ SamplerState gLinearSampler : register(s0);
 SamplerState gPointSampler : register(s1);
 SamplerState gWrapSampler : register(s2);  // linear, repeat
 Texture2D<float4> gEffectInput : register(t8); // screen effects: the picture before the effect's first pass
+
+// Contiguous per-view textures table (root parameter 10, ViewTextures)
+Texture2D<float4> gViewNormals : register(t0, space1);
+Texture2D<float4> gViewAmbient : register(t1, space1);
+Texture2D<float4> gViewOpaqueColor : register(t2, space1);
+Texture2D<float>  gViewOpaqueDepth : register(t3, space1);
+Texture2D<float>  gViewCharacterDepth : register(t4, space1);
+Texture2D<float4> gViewHistoryColor : register(t5, space1);
+Texture2D<float2> gViewMotionVectors : register(t6, space1);
+Texture2D<float4> gViewSpare : register(t7, space1);
 
 // How much of a screen effect shows at this pixel: lerp(scene, effect, EffectAmount(uv)) at the end of an effect
 float EffectAmount(float2 uv)
