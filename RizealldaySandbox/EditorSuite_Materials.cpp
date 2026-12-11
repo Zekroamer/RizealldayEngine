@@ -524,6 +524,22 @@ bool EditorSuite::ApplyStylizedMaterial(GameObject& obj, Material& material, Mat
 			std::clamp(st->highlightMaskByLight, 0.0f, 1.0f),
 			0.0f
 		};
+	} else if (st->part == static_cast<int>(StylizedPart::Eye)) {
+		maps.stylizedPart = LoadMaterialTexture(st->matcapTexture, false);
+		hasPartTex = (maps.stylizedPart != 0);
+		material.stylizedPartColor = { 1.0f, 1.0f, 1.0f, static_cast<float>(std::clamp(st->matcapBlend, 0, 1)) };
+		material.stylizedPartParamsA = {
+			(std::max)(st->matcapStrength, 0.0f),
+			(std::max)(st->irisDepth, 0.0f),
+			st->irisCenter.x,
+			st->irisCenter.y
+		};
+		material.stylizedPartParamsB = {
+			(std::max)(st->irisRadius, 0.0f),
+			std::clamp(st->eyeShadowDim, 0.0f, 1.0f),
+			0.0f,
+			0.0f
+		};
 	}
 	material.stylizedRampFlags = {
 		maps.stylizedRamp != 0 ? 1.0f : 0.0f,

@@ -145,4 +145,33 @@ inline float KajiyaKayLobe(
 	return std::pow(base, (std::max)(exponent, 1.0f));
 }
 
+// ---- Ticket 09: Eye parallax iris ----
+
+/// Computes tangent-space UV shift for a recessed iris inside the circle (`irisCenter`, `irisRadius`).
+/// `viewTangent` is the unit view direction (toward camera) expressed in tangent space (x = T, y = B, z = N).
+/// Returns (0, 0) outside the iris circle, when depth/radius <= 0, or when viewing straight on (viewTangent.xy == 0).
+inline Vector2 EyeParallaxOffset(
+	const Vector2& uv,
+	const Vector2& irisCenter,
+	float irisRadius,
+	float irisDepth,
+	const Vector3& viewTangent)
+{
+	if (irisRadius <= 1.0e-5f || std::abs(irisDepth) <= 1.0e-6f) {
+		return { 0.0f, 0.0f };
+	}
+	const float dx = uv.x - irisCenter.x;
+	const float dy = uv.y - irisCenter.y;
+	const float distSq = dx * dx + dy * dy;
+	const float rSq = irisRadius * irisRadius;
+	if (distSq >= rSq) {
+		return { 0.0f, 0.0f };
+	}
+	// Smooth radial dome falloff: 1 at iris centre, 0 at the circle rim
+	const float mask = std::sqrt((std::max)(1.0f - distSq / rSq, 0.0f));
+	const float denom = (std::max)(std::abs(viewTangent.z), 0.25f);
+	const float scale = (irisDepth * mask) / denom;
+	return { -viewTangent.x * scale, -viewTangent.y * scale };
+}
+
 } // namespace StylizedMath

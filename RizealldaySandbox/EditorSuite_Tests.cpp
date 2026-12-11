@@ -12053,6 +12053,181 @@ TEST_CASE(Render, StylizedHairCylinderAngelRingMovesWithCamera)
 	CHECK(high2 > low2 + 60.0f);
 }
 
+TEST_CASE(Math, StylizedEyeParallaxOffset)
+{
+	const Vector2 center{ 0.5f, 0.5f };
+	const float radius = 0.25f;
+
+	// 1. View straight on -> zero shift
+	const Vector2 straight = StylizedMath::EyeParallaxOffset(center, center, radius, 0.05f, { 0.0f, 0.0f, 1.0f });
+	CHECK(std::abs(straight.x) < 1e-6f && std::abs(straight.y) < 1e-6f);
+
+	// 2. View from the +T side -> shifts toward -T (opposite side), proportional to depth
+	const Vector3 sideView = StylizedMath::SafeNormalize({ 0.6f, 0.0f, 0.8f });
+	const Vector2 shift1 = StylizedMath::EyeParallaxOffset(center, center, radius, 0.04f, sideView);
+	const Vector2 shift2 = StylizedMath::EyeParallaxOffset(center, center, radius, 0.08f, sideView);
+	CHECK(shift1.x < -0.01f && std::abs(shift1.y) < 1e-6f);
+	CHECK(std::abs(shift2.x - shift1.x * 2.0f) < 1e-5f);
+
+	// 3. Outside the iris radius -> zero shift
+	const Vector2 outside = StylizedMath::EyeParallaxOffset({ 0.9f, 0.5f }, center, radius, 0.05f, sideView);
+	CHECK(outside.x == 0.0f && outside.y == 0.0f);
+}
+
+TEST_CASE(Render, StylizedEyeMatcapTopWhiteBottomBlack)
+{
+	namespace fs = std::filesystem;
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "StylizedEyeMatcapProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Effects", ec);
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		float ambient;
+		DirectionalLightData dirLight;
+		~Cleanup() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
+			A::MaterialTextures(s).clear();
+			A::ProjectRoot(s) = root;
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot, savedAmbient, savedDirLight };
+	A::ProjectRoot(s) = projRoot;
+
+	// Write a 32x32 2-colour MatCap BMP: top half (v < 0.5) = WHITE, bottom half (v >= 0.5) = BLACK.
+	// Note: BMP rows are stored bottom-to-top (row 0 = bottom of image, row h-1 = top of image).
+	const std::string matcapRel = "Assets/Effects/eye_matcap.bmp";
+	{
+		const uint32_t rw = 32, rh = 32;
+		const uint32_t dataBytes = rw * rh * 3;
+		const uint32_t fileBytes = 54 + dataBytes;
+		std::vector<uint8_t> bmp(fileBytes, 0);
+		bmp[0] = 'B'; bmp[1] = 'M';
+		std::memcpy(&bmp[2], &fileBytes, 4);
+		uint32_t off = 54; std::memcpy(&bmp[10], &off, 4);
+		uint32_t dib = 40; std::memcpy(&bmp[14], &dib, 4);
+		std::memcpy(&bmp[18], &rw, 4);
+		std::memcpy(&bmp[22], &rh, 4);
+		uint16_t planes = 1; std::memcpy(&bmp[26], &planes, 2);
+		uint16_t bpp = 24; std::memcpy(&bmp[28], &bpp, 2);
+		std::memcpy(&bmp[34], &dataBytes, 4);
+		for (uint32_t y = 0; y < rh; ++y) {
+			const uint8_t val = (y >= rh / 2) ? 255 : 0; // top half in BMP = high y -> WHITE
+			for (uint32_t x = 0; x < rw; ++x) {
+				const size_t i = 54 + (static_cast<size_t>(y) * rw + x) * 3;
+				bmp[i + 0] = val; bmp[i + 1] = val; bmp[i + 2] = val;
+			}
+		}
+		std::ofstream f(projRoot / matcapRel, std::ios::binary | std::ios::trunc);
+		f.write(reinterpret_cast<const char*>(bmp.data()), static_cast<std::streamsize>(bmp.size()));
+	}
+	A::MaterialTextures(s).clear();
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	s.PostSettings().environmentIntensity = 0.0f;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.name == "Ground Plane") obj.isActive = false;
+	}
+	uint32_t dirLightId = 0;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.hasLight && obj.lightType == GameObject::LightType::Directional) { dirLightId = obj.id; break; }
+	}
+	REQUIRE(dirLightId != 0);
+	if (A::Lights(s)) A::Lights(s)->SetAmbientIntensity(0.0f);
+
+	GameObject& eye = s.CreateSphere("EyeSphere", { 0.0f, 0.0f, 0.0f });
+	const uint32_t eyeId = eye.id;
+	eye.scale = { 2.0f, 2.0f, 2.0f };
+	eye.materialColor = { 0.08f, 0.08f, 0.08f, 1.0f }; // dark base so MatCap signal is unambiguous
+	eye.isLit = true;
+	REQUIRE(s.AddComponentByName(eye, kStylizedMaterialComponent));
+	{
+		auto* st = s.FindGameObjectById(eyeId, false)->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+		REQUIRE(st != nullptr);
+		st->part = static_cast<int>(StylizedPart::Eye);
+		st->keyLightMode = static_cast<int>(StylizedKeyLightMode::SceneSun);
+		st->litTint = { 1.0f, 1.0f, 1.0f };
+		st->receiveShadow = false;
+		st->terminatorStrength = 0.0f;
+		st->rimStrength = 0.0f;
+		st->ambientStrength = 0.0f;
+		strncpy_s(st->matcapTexture, matcapRel.c_str(), _TRUNCATE);
+		st->matcapBlend = 0; // Add
+		st->matcapStrength = 1.0f;
+		st->irisDepth = 0.0f;
+	}
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -4.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+
+	auto measureTopBottom = [&](float lightPitchRad, float& outTop, float& outBottom) {
+		GameObject* dl = s.FindGameObjectById(dirLightId, false);
+		REQUIRE(dl != nullptr);
+		dl->rotation = { lightPitchRad, 0.0f, 0.0f };
+		dl->rotationQuat = Quaternion::FromEuler(dl->rotation);
+		dl->lightColor = { 1.0f, 1.0f, 1.0f };
+		dl->lightIntensity = 1.0f;
+		dl->lightCastShadow = false;
+		s.Update(0.0f, RizeEngine::GetInput());
+
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool ok = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		CHECK(ok);
+		if (!ok) return;
+		const uint32_t w = A::GameViewRT(s).GetWidth();
+		const uint32_t h = A::GameViewRT(s).GetHeight();
+		const uint8_t* ptr = nullptr;
+		if (SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr))))) {
+			const Matrix4x4& vp = A::GameCamera(s).GetViewProjectionMatrix();
+			auto lumaAtWorld = [&](const Vector3& wp) {
+				const float cx = wp.x * vp.m[0][0] + wp.y * vp.m[1][0] + wp.z * vp.m[2][0] + vp.m[3][0];
+				const float cy = wp.x * vp.m[0][1] + wp.y * vp.m[1][1] + wp.z * vp.m[2][1] + vp.m[3][1];
+				const float cw = wp.x * vp.m[0][3] + wp.y * vp.m[1][3] + wp.z * vp.m[2][3] + vp.m[3][3];
+				const float u = (cx / cw) * 0.5f + 0.5f;
+				const float v = 0.5f - (cy / cw) * 0.5f;
+				const uint32_t px = std::clamp(static_cast<uint32_t>(u * static_cast<float>(w)), 0u, w - 1u);
+				const uint32_t py = std::clamp(static_cast<uint32_t>(v * static_cast<float>(h)), 0u, h - 1u);
+				const size_t idx = static_cast<size_t>(py) * rowPitch + static_cast<size_t>(px) * 4;
+				return (static_cast<float>(ptr[idx]) + static_cast<float>(ptr[idx + 1]) + static_cast<float>(ptr[idx + 2])) / 3.0f;
+			};
+			outTop = lumaAtWorld({ 0.0f, 0.55f, -0.83f });
+			outBottom = lumaAtWorld({ 0.0f, -0.55f, -0.83f });
+			readback->Unmap(0, nullptr);
+		}
+	};
+
+	// Light from above (+1.2) vs light from below (-1.2): MatCap keeps top bright and bottom dark in BOTH!
+	float top1 = 0.0f, bot1 = 0.0f;
+	measureTopBottom(1.2f, top1, bot1);
+	CHECK(top1 > 210.0f);
+	CHECK(bot1 < 100.0f);
+
+	float top2 = 0.0f, bot2 = 0.0f;
+	measureTopBottom(-1.2f, top2, bot2);
+	CHECK(top2 > 210.0f);
+	CHECK(bot2 < 100.0f);
+}
+
 
 TEST_CASE(Vfx, TrailFollowsAndAgesAway)
 {

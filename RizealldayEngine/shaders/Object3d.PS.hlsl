@@ -530,10 +530,37 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
     float32_t3 toEye = normalize(gCamera.worldPosition - worldPos);
     const float32_t viewDepth = dot(float32_t4(worldPos, 1.0f), viewDepthRow);
 
-    // Stylized Material (lightingType 7): anime cel body shading (Tickets 07-09 extend Face/Hair/Eye parts)
+    // Stylized Material (lightingType 7): anime cel Body (06), Face SDF (07), Hair Kajiya-Kay (08), Eye MatCap+Parallax (09)
     if (gMaterial.lightingType == 7)
     {
+        const int32_t stylizedPart = (int32_t)round(gMaterial.stylizedKeyColorAndPart.w);
+        float32_t2 sampleUv = uv;
         float32_t3 stylizedAlbedo = albedo;
+
+        // Ticket 09: Eye parallax iris UV offset (skipped cleanly when mesh has no vertex tangents)
+        if (stylizedPart == 3 && gMaterial.stylizedPartParamsA.y > 1e-5f && gMaterial.stylizedPartParamsB.x > 1e-5f
+            && dot(input.tangent.xyz, input.tangent.xyz) > 1e-6f)
+        {
+            const float32_t2 dIris = uv - gMaterial.stylizedPartParamsA.zw;
+            const float32_t r = gMaterial.stylizedPartParamsB.x;
+            const float32_t distSq = dot(dIris, dIris);
+            if (distSq < r * r)
+            {
+                float32_t3 eyeT = input.tangent.xyz - N * dot(input.tangent.xyz, N);
+                const float32_t eyeTLenSq = dot(eyeT, eyeT);
+                if (eyeTLenSq > 1e-6f)
+                {
+                    eyeT *= rsqrt(eyeTLenSq);
+                    const float32_t3 eyeB = cross(N, eyeT) * (input.tangent.w < 0.0f ? -1.0f : 1.0f);
+                    const float32_t3 viewTan = float32_t3(dot(toEye, eyeT), dot(toEye, eyeB), dot(toEye, N));
+                    const float32_t mask = sqrt(saturate(1.0f - distSq / (r * r)));
+                    const float32_t scale = (gMaterial.stylizedPartParamsA.y * mask) / max(abs(viewTan.z), 0.25f);
+                    sampleUv = uv - viewTan.xy * scale;
+                    stylizedAlbedo = (gMaterial.color * gTexture.Sample(gSampler, sampleUv)).rgb;
+                }
+            }
+        }
+
         const float32_t flatten = saturate(gMaterial.stylizedRimParams.w);
         if (flatten > 0.001f)
         {
@@ -543,7 +570,7 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
             {
                 const float32_t maxDim = float32_t(max(texW, texH));
                 const float32_t lowMip = clamp(log2(max(maxDim / 64.0f, 1.0f)), 0.0f, float32_t(mipCount - 1u));
-                const float32_t3 lowRgb = (gMaterial.color * gTexture.SampleLevel(gSampler, uv, lowMip)).rgb;
+                const float32_t3 lowRgb = (gMaterial.color * gTexture.SampleLevel(gSampler, sampleUv, lowMip)).rgb;
                 const float32_t luma = dot(stylizedAlbedo, float32_t3(0.2126f, 0.7152f, 0.0722f));
                 const float32_t lowLuma = dot(lowRgb, float32_t3(0.2126f, 0.7152f, 0.0722f));
                 if (luma > lowLuma && luma > 1e-4f)
@@ -556,7 +583,6 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
 
         const float32_t3 keyL = normalize(gMaterial.stylizedKeyDirAndFlags.xyz + float32_t3(0.0f, 1e-6f, 0.0f));
         const float32_t3 keyColor = gMaterial.stylizedKeyColorAndPart.xyz;
-        const int32_t stylizedPart = (int32_t)round(gMaterial.stylizedKeyColorAndPart.w);
         float32_t ndotl = dot(N, keyL);
 
         // Ticket 07: Face SDF shadow (replaces N.L with art-directed SDF threshold when part == Face and SDF texture is set)
@@ -588,18 +614,28 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
         }
 
         // Shadow pushes N.L toward the shadow side before the ramp (never multiplies the colour to black)
+        float32_t castShadowFactor = 1.0f;
         if (gMaterial.stylizedKeyDirAndFlags.w > 0.5f && gMaterial.receiveShadows != 0 && dirLight.active != 0)
         {
             const float32_t shadow = CalculateShadow(worldPos, N, normalize(dirLight.direction), viewDepth);
-            const float32_t shadowFactor = 1.0f - (1.0f - shadow) * shadowStrength;
-            ndotl = lerp(-1.0f, ndotl, shadowFactor);
+            castShadowFactor = 1.0f - (1.0f - shadow) * shadowStrength;
+            if (stylizedPart != 3)
+            {
+                ndotl = lerp(-1.0f, ndotl, castShadowFactor);
+            }
         }
 
         const float32_t shadowToMid = gMaterial.stylizedShadowTint.w;
         const float32_t midToLit = gMaterial.stylizedMidTint.w;
         const float32_t soft = max(gMaterial.stylizedLitTint.w, 1e-4f);
         float32_t3 rampColor;
-        if (gMaterial.stylizedRampFlags.x > 0.5f)
+        if (stylizedPart == 3)
+        {
+            // Eyes ignore the ramp's shadow side and use litTint, gently dimmed in cast shadows by eyeShadowDim
+            const float32_t eyeDim = lerp(1.0f, castShadowFactor, saturate(gMaterial.stylizedPartParamsB.y));
+            rampColor = gMaterial.stylizedLitTint.rgb * eyeDim;
+        }
+        else if (gMaterial.stylizedRampFlags.x > 0.5f)
         {
             const float32_t rampU = saturate(ndotl * 0.5f + 0.5f);
             rampColor = gStylizedRamp.SampleLevel(gClampSampler, float32_t2(rampU, saturate(gMaterial.stylizedRampFlags.y)), 0.0f).rgb;
@@ -611,9 +647,9 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
             rampColor = lerp(lerp(gMaterial.stylizedShadowTint.rgb, gMaterial.stylizedMidTint.rgb, tMid), gMaterial.stylizedLitTint.rgb, tLit);
         }
 
-        // Warm terminator band around shadowToMid (added, never multiplied)
+        // Warm terminator band around shadowToMid (added, never multiplied; omitted on Eyes)
         float32_t3 terminatorAdd = float32_t3(0.0f, 0.0f, 0.0f);
-        if (gMaterial.stylizedTerminator.w > 1e-5f)
+        if (stylizedPart != 3 && gMaterial.stylizedTerminator.w > 1e-5f)
         {
             const float32_t halfW = max(gMaterial.stylizedTerminator.w * 0.5f, 1e-4f);
             const float32_t termBand = 1.0f - smoothstep(0.0f, halfW, abs(ndotl - shadowToMid));
@@ -661,7 +697,27 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
         const float32_t3 envIrradiance = gEnvironment.SampleLevel(gSampler, N, environmentMaxMip).rgb * environmentIntensity;
         const float32_t3 ambientTerm = (ambientColor * ambientIntensity + envIrradiance) * max(gMaterial.stylizedRimParams.z, 0.0f) * stylizedAlbedo;
 
-        const float32_t3 stylizedColor = stylizedAlbedo * rampColor * keyColor + hairAdd + terminatorAdd + rimAdd + ambientTerm + surfaceEmissive;
+        float32_t3 stylizedColor = stylizedAlbedo * rampColor * keyColor + hairAdd + terminatorAdd + rimAdd + ambientTerm + surfaceEmissive;
+
+        // Ticket 09: Eye MatCap (sampled from view-space normal; top of image = +viewY)
+        if (stylizedPart == 3 && gMaterial.stylizedRampFlags.z > 0.5f)
+        {
+            const float32_t3 viewNRaw = mul(N, (float32_t3x3)gCamera.view);
+            const float32_t viewNLenSq = dot(viewNRaw, viewNRaw);
+            const float32_t3 viewN = viewNLenSq > 1e-6f ? viewNRaw * rsqrt(viewNLenSq) : float32_t3(0.0f, 0.0f, -1.0f);
+            const float32_t2 matcapUv = float32_t2(viewN.x * 0.5f + 0.5f, 0.5f - viewN.y * 0.5f);
+            const float32_t3 matcapRgb = gStylizedPartTex.SampleLevel(gClampSampler, matcapUv, 0.0f).rgb;
+            const float32_t matcapStrength = max(gMaterial.stylizedPartParamsA.x, 0.0f);
+            if (gMaterial.stylizedPartColor.w >= 0.5f)
+            {
+                stylizedColor *= lerp(float32_t3(1.0f, 1.0f, 1.0f), matcapRgb, saturate(matcapStrength));
+            }
+            else
+            {
+                stylizedColor += matcapRgb * matcapStrength;
+            }
+        }
+
         output.color = float32_t4(stylizedColor, surfaceColor.a);
 #ifdef RIZE_SCENE_MRT
         output.ambient = float32_t4(max(ambientTerm, 0.0f), 1.0f);
