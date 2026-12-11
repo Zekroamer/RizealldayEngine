@@ -10055,6 +10055,70 @@ TEST_CASE(Vfx, GpuParticlesAreSimulatedAndDrawn)
 	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
 }
 
+TEST_CASE(Vfx, GpuParticlesDrawOnlyTheLivingInSlotOrder)
+{
+	A::AimAudioListener(s, { 0.0f, 0.0f, -20.0f }, 0.0f);
+	A::State(s) = EditorSceneState::Play;
+	A::GameTime(s) = 0.0;
+	GpuParticles::GetInstance()->Clear();
+	GameObject& obj = s.CreateGameObject("Alive List", GameObjectType::Empty);
+	const uint32_t id = obj.id;
+	REQUIRE(s.AddComponentByName(obj, kGpuParticlesComponent));
+	auto* p = obj.components.Get<GpuParticlesComponent>(kGpuParticlesComponent);
+	p->emitting = false;
+	p->capacity = 3000; // three groups of the list's scan
+	p->burst = 2500;
+	p->lifeMin = p->lifeMax = 1.0f;
+	s.UpdateWorldMatrices();
+
+	// The living slots (as drawn) and the instance count of both argument sets
+	const auto readAlive = [&](std::vector<uint32_t>& slots) {
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint64_t arguments = 0;
+		const bool recorded = GpuParticles::GetInstance()->RecordAliveReadback(A::Dx(s)->GetCommandList(), id, readback, arguments);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		slots.clear();
+		const uint32_t* data = nullptr;
+		if (!recorded || FAILED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint32_t**>(&data))))) return false;
+		const uint32_t* args = data + arguments / 4;
+		const bool argumentsAgree = args[0] == 6u && args[5] == args[1] && args[1] <= 3000u;
+		slots.assign(data, data + (std::min)(args[1], 3000u));
+		readback->Unmap(0, nullptr);
+		return argumentsAgree;
+	};
+	const auto range = [](uint32_t from, uint32_t to) { std::vector<uint32_t> v; for (uint32_t i = from; i < to; ++i) v.push_back(i); return v; };
+	std::vector<uint32_t> slots;
+
+	CaptureGameViewSignature(s); // simulates the burst into slots 0..2499
+	CHECK(readAlive(slots));
+	CHECK_MSG(slots == range(0, 2500), std::format("{} living", slots.size()));
+
+	// The ring wraps: the next burst fills 2500..2999 and 0..499, the list stays in slot order
+	const auto runUntil = [&](double until) { // small steps: a long frame step is cut short
+		for (double t = A::GameTime(s) + 0.1; t <= until + 1e-6; t += 0.1) {
+			A::GameTime(s) = t;
+			CaptureGameViewSignature(s);
+		}
+	};
+	runUntil(1.3); // the first burst has died
+	s.FindGameObjectById(id, false)->components.Get<GpuParticlesComponent>(kGpuParticlesComponent)->burst = 1000;
+	CaptureGameViewSignature(s);
+	CHECK(readAlive(slots));
+	std::vector<uint32_t> expected = range(0, 500);
+	for (uint32_t i : range(2500, 3000)) expected.push_back(i);
+	CHECK_MSG(slots == expected, std::format("{} living", slots.size()));
+
+	runUntil(2.6); // all dead: nothing is drawn
+	CHECK(readAlive(slots));
+	CHECK(slots.empty());
+	A::State(s) = EditorSceneState::Edit;
+	CHECK(A::Dx(s)->GetDevice()->GetDeviceRemovedReason() == S_OK);
+}
+
 TEST_CASE(Vfx, GpuParticleShapesStayInsideTheirShape)
 {
 	const auto dot = [](const Vector3& a, const Vector3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };

@@ -22,6 +22,12 @@ namespace {
 	static_assert(sizeof(GraphConstants) == 44 * 4, "keep in sync with GraphConstants in ParticleGraphShaderSource");
 	constexpr uint32_t kMaxCapacity = 1000000;
 	constexpr uint32_t kThreadGroupSize = 64;
+	// The alive list (GpuParticleAlive.CS.hlsl): [capacity] slots, [groups] counts, DrawInstanced args (16 bytes), DrawIndexedInstanced args (20)
+	constexpr uint32_t kAliveGroupSize = 1024; // its pass 1 scans every group count in one group, so capacity <= 1024 x 1024
+	static_assert(kMaxCapacity <= kAliveGroupSize * kAliveGroupSize, "the alive list's scan covers 1024 groups");
+	uint32_t AliveGroups(uint32_t capacity) { return (capacity + kAliveGroupSize - 1) / kAliveGroupSize; }
+	UINT64 AliveArgsOffset(uint32_t capacity) { return (static_cast<UINT64>(capacity) + AliveGroups(capacity)) * 4; }
+	struct AliveConstants { uint32_t capacity, stride, pass, indexCount, groups; };
 
 	struct ComputeConstants {
 		Vector3 origin; float deltaTime;
@@ -133,7 +139,7 @@ void GpuParticles::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 
 	// Draw: constants, particles (vertex shader), four textures t1..t4 (one table each: any texture handles)
 	D3D12_DESCRIPTOR_RANGE ranges[kMaterialTextures] = {};
-	D3D12_ROOT_PARAMETER drawParameters[2 + kMaterialTextures] = {};
+	D3D12_ROOT_PARAMETER drawParameters[3 + kMaterialTextures] = {};
 	drawParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	drawParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 	drawParameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
@@ -146,6 +152,9 @@ void GpuParticles::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 		drawParameters[2 + i].DescriptorTable.NumDescriptorRanges = 1;
 		drawParameters[2 + i].DescriptorTable.pDescriptorRanges = &ranges[i];
 	}
+	drawParameters[2 + kMaterialTextures].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // t5: the alive list
+	drawParameters[2 + kMaterialTextures].Descriptor.ShaderRegister = 5;
+	drawParameters[2 + kMaterialTextures].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 	D3D12_STATIC_SAMPLER_DESC samplers[2] = {};
 	samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
 	samplers[0].AddressU = samplers[0].AddressV = samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -159,7 +168,39 @@ void GpuParticles::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	drawDesc.NumParameters = _countof(drawParameters);
 	drawDesc.pStaticSamplers = samplers;
 	drawDesc.NumStaticSamplers = _countof(samplers);
+	drawDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT; // model particles read a vertex buffer
 	drawSignature_ = MakeSignature(device, drawDesc);
+
+	// Alive list: constants, particles (t0), the list (u0); draws read their instance count from it
+	D3D12_ROOT_PARAMETER aliveParameters[3] = {};
+	aliveParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+	aliveParameters[0].Constants.Num32BitValues = sizeof(AliveConstants) / 4;
+	aliveParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+	aliveParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+	D3D12_ROOT_SIGNATURE_DESC aliveDesc{};
+	aliveDesc.pParameters = aliveParameters;
+	aliveDesc.NumParameters = _countof(aliveParameters);
+	aliveSignature_ = MakeSignature(device, aliveDesc);
+	Microsoft::WRL::ComPtr<IDxcBlob> aliveCs = compile(L"shaders/GpuParticleAlive.CS.hlsl", L"cs_6_0");
+	assert(aliveCs);
+	if (!aliveCs) return;
+	D3D12_COMPUTE_PIPELINE_STATE_DESC alivePso{};
+	alivePso.pRootSignature = aliveSignature_.Get();
+	alivePso.CS = { aliveCs->GetBufferPointer(), aliveCs->GetBufferSize() };
+	hr = device->CreateComputePipelineState(&alivePso, IID_PPV_ARGS(&alivePso_));
+	assert(SUCCEEDED(hr));
+	D3D12_INDIRECT_ARGUMENT_DESC drawArgument{};
+	drawArgument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+	D3D12_COMMAND_SIGNATURE_DESC command{};
+	command.ByteStride = sizeof(D3D12_DRAW_ARGUMENTS);
+	command.NumArgumentDescs = 1;
+	command.pArgumentDescs = &drawArgument;
+	hr = device->CreateCommandSignature(&command, nullptr, IID_PPV_ARGS(&quadCommand_));
+	assert(SUCCEEDED(hr));
+	drawArgument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+	command.ByteStride = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+	hr = device->CreateCommandSignature(&command, nullptr, IID_PPV_ARGS(&meshCommand_));
+	assert(SUCCEEDED(hr));
 
 	vertexShader_ = compile(L"shaders/GpuParticle.VS.hlsl", L"vs_6_0");
 	graphVertexShader_ = compile(L"shaders/GpuParticleGraph.VS.hlsl", L"vs_6_0");
@@ -379,12 +420,16 @@ void GpuParticles::Finalize()
 	alphaPso_.Reset();
 	additivePso_.Reset();
 	drawSignature_.Reset();
+	aliveSignature_.Reset();
+	alivePso_.Reset();
+	quadCommand_.Reset();
+	meshCommand_.Reset();
 	dxCommon_ = nullptr;
 }
 
 void GpuParticles::Simulate(ID3D12GraphicsCommandList* cmdList, uint64_t id, const Vector3& origin, float deltaTime, uint32_t emitCount, const GpuParticleSettings& settings)
 {
-	if (!dxCommon_ || !computePso_) return;
+	if (!dxCommon_ || !computePso_ || !alivePso_) return;
 	const uint32_t capacity = std::clamp(settings.capacity, 1u, kMaxCapacity);
 	// A graph that does not compile (yet) falls back to the settings, so the emitter never just vanishes
 	const auto graph = settings.graph != 0 ? graphs_.find(settings.graph) : graphs_.end();
@@ -392,6 +437,7 @@ void GpuParticles::Simulate(ID3D12GraphicsCommandList* cmdList, uint64_t id, con
 	Emitter& emitter = emitters_[id];
 	if (!emitter.buffer || emitter.settings.capacity != capacity || emitter.usesGraph != usesGraph) {
 		if (emitter.buffer) dxCommon_->DeferRelease(emitter.buffer);
+		if (emitter.alive) dxCommon_->DeferRelease(emitter.alive);
 		D3D12_HEAP_PROPERTIES heap{};
 		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 		D3D12_RESOURCE_DESC resource{};
@@ -404,8 +450,12 @@ void GpuParticles::Simulate(ID3D12GraphicsCommandList* cmdList, uint64_t id, con
 		resource.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 		resource.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 		emitter.buffer.Reset();
+		emitter.alive.Reset();
+		D3D12_RESOURCE_DESC alive = resource;
+		alive.Width = AliveArgsOffset(capacity) + sizeof(D3D12_DRAW_ARGUMENTS) + sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
 		// Committed resources start zeroed: age 0, life 0 = dead
-		if (FAILED(dxCommon_->GetDevice()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &resource, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&emitter.buffer)))) {
+		if (FAILED(dxCommon_->GetDevice()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &resource, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&emitter.buffer)))
+			|| FAILED(dxCommon_->GetDevice()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &alive, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&emitter.alive)))) {
 			emitters_.erase(id);
 			return;
 		}
@@ -511,10 +561,7 @@ void GpuParticles::Simulate(ID3D12GraphicsCommandList* cmdList, uint64_t id, con
 		}
 		cmdList->SetComputeRoot32BitConstants(0, sizeof(GraphConstants) / 4, &g, 0);
 		cmdList->Dispatch((capacity + kThreadGroupSize - 1) / kThreadGroupSize, 1, 1);
-		barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-		cmdList->ResourceBarrier(1, &barrier);
-		emitter.isShaderResource = true;
+		FinishSimulate(cmdList, emitter, capacity, barrier);
 		return;
 	}
 	cmdList->SetComputeRootSignature(computeSignature_.Get());
@@ -538,11 +585,65 @@ void GpuParticles::Simulate(ID3D12GraphicsCommandList* cmdList, uint64_t id, con
 	}
 	cmdList->SetComputeRoot32BitConstants(0, sizeof(ComputeConstants) / 4, &constants, 0);
 	cmdList->Dispatch((capacity + kThreadGroupSize - 1) / kThreadGroupSize, 1, 1);
+	FinishSimulate(cmdList, emitter, capacity, barrier);
+}
 
-	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	cmdList->ResourceBarrier(1, &barrier);
+void GpuParticles::FinishSimulate(ID3D12GraphicsCommandList* cmdList, Emitter& emitter, uint32_t capacity, D3D12_RESOURCE_BARRIER& barrier)
+{
+	constexpr D3D12_RESOURCE_STATES kListRead = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	D3D12_RESOURCE_BARRIER barriers[2] = { barrier, barrier };
+	barriers[0].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	barriers[1].Transition.pResource = emitter.alive.Get();
+	barriers[1].Transition.StateBefore = emitter.isShaderResource ? kListRead : D3D12_RESOURCE_STATE_COMMON;
+	barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	cmdList->ResourceBarrier(2, barriers);
 	emitter.isShaderResource = true;
+
+	const GpuParticleMesh& mesh = emitter.settings.mesh;
+	AliveConstants constants{ capacity, emitter.usesGraph ? kGraphParticleBytes : kParticleBytes, 0u, mesh.indexCount, AliveGroups(capacity) };
+	cmdList->SetComputeRootSignature(aliveSignature_.Get());
+	cmdList->SetPipelineState(alivePso_.Get());
+	cmdList->SetComputeRootShaderResourceView(1, emitter.buffer->GetGPUVirtualAddress());
+	cmdList->SetComputeRootUnorderedAccessView(2, emitter.alive->GetGPUVirtualAddress());
+	D3D12_RESOURCE_BARRIER uav{};
+	uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+	uav.UAV.pResource = emitter.alive.Get();
+	for (uint32_t pass = 0; pass < 3; ++pass) {
+		constants.pass = pass;
+		cmdList->SetComputeRoot32BitConstants(0, sizeof(AliveConstants) / 4, &constants, 0);
+		cmdList->Dispatch(pass == 1 ? 1 : constants.groups, 1, 1);
+		if (pass < 2) cmdList->ResourceBarrier(1, &uav);
+	}
+	barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	barriers[1].Transition.StateAfter = kListRead;
+	cmdList->ResourceBarrier(1, &barriers[1]);
+}
+
+bool GpuParticles::RecordAliveReadback(ID3D12GraphicsCommandList* cmdList, uint64_t id, Microsoft::WRL::ComPtr<ID3D12Resource>& readback, uint64_t& argumentsOffset) const
+{
+	const auto found = emitters_.find(id);
+	if (!dxCommon_ || found == emitters_.end() || !found->second.alive || !found->second.isShaderResource) return false;
+	ID3D12Resource* alive = found->second.alive.Get();
+	const D3D12_RESOURCE_DESC desc = alive->GetDesc();
+	D3D12_HEAP_PROPERTIES heap{};
+	heap.Type = D3D12_HEAP_TYPE_READBACK;
+	D3D12_RESOURCE_DESC buffer = desc;
+	buffer.Flags = D3D12_RESOURCE_FLAG_NONE;
+	readback.Reset();
+	if (FAILED(dxCommon_->GetDevice()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback)))) return false;
+	D3D12_RESOURCE_BARRIER barrier{};
+	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	barrier.Transition.pResource = alive;
+	barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+	cmdList->ResourceBarrier(1, &barrier);
+	cmdList->CopyBufferRegion(readback.Get(), 0, alive, 0, desc.Width);
+	std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+	cmdList->ResourceBarrier(1, &barrier);
+	argumentsOffset = AliveArgsOffset(found->second.settings.capacity);
+	return true;
 }
 
 void GpuParticles::EndFrame()
@@ -556,6 +657,7 @@ void GpuParticles::EndFrame()
 			++it; // kept: a pooled object usually comes back soon
 		} else {
 			dxCommon_->DeferRelease(emitter.buffer);
+			dxCommon_->DeferRelease(emitter.alive);
 			it = emitters_.erase(it);
 		}
 	}
@@ -564,7 +666,10 @@ void GpuParticles::EndFrame()
 void GpuParticles::Clear()
 {
 	if (!dxCommon_) return;
-	for (auto& [id, emitter] : emitters_) dxCommon_->DeferRelease(emitter.buffer);
+	for (auto& [id, emitter] : emitters_) {
+		dxCommon_->DeferRelease(emitter.buffer);
+		dxCommon_->DeferRelease(emitter.alive);
+	}
 	emitters_.clear();
 }
 
@@ -639,12 +744,15 @@ void GpuParticles::DrawList(ID3D12GraphicsCommandList* cmdList, const Camera& ca
 			const uint32_t handle = emitter.settings.materialTextures[slot] != 0 ? emitter.settings.materialTextures[slot] : emitter.settings.textureHandle;
 			cmdList->SetGraphicsRootDescriptorTable(2 + slot, TextureManager::GetInstance()->GetGPUHandle(handle));
 		}
+		// One instance per living particle: the count comes from the alive list the last Simulate built
+		cmdList->SetGraphicsRootShaderResourceView(2 + kMaterialTextures, emitter.alive->GetGPUVirtualAddress());
+		const UINT64 arguments = AliveArgsOffset(emitter.settings.capacity);
 		if (drawMesh) {
 			cmdList->IASetVertexBuffers(0, 1, &mesh.vertices);
 			cmdList->IASetIndexBuffer(&mesh.indices);
-			cmdList->DrawIndexedInstanced(mesh.indexCount, emitter.settings.capacity, 0, 0, 0);
+			cmdList->ExecuteIndirect(meshCommand_.Get(), 1, emitter.alive.Get(), arguments + sizeof(D3D12_DRAW_ARGUMENTS), nullptr, 0);
 		} else {
-			cmdList->DrawInstanced(6, emitter.settings.capacity, 0, 0);
+			cmdList->ExecuteIndirect(quadCommand_.Get(), 1, emitter.alive.Get(), arguments, nullptr, 0);
 		}
 	}
 }

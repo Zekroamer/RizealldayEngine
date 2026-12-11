@@ -15,6 +15,7 @@ struct GraphParticle
     float custom;
 };
 StructuredBuffer<GraphParticle> gParticles : register(t0);
+StructuredBuffer<uint> gAlive : register(t5); // the living particles' slots (GpuParticleAlive.CS.hlsl): one instance each
 
 GpuParticleVSOutput main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 {
@@ -23,7 +24,7 @@ GpuParticleVSOutput main(uint vertexId : SV_VertexID, uint instanceId : SV_Insta
         float2(-1.0f, -1.0f), float2(1.0f, 1.0f), float2(1.0f, -1.0f)
     };
     GpuParticleVSOutput output;
-    const GraphParticle p = gParticles[instanceId];
+    const GraphParticle p = gParticles[gAlive[instanceId]];
     const float2 baseCorner = kCorners[vertexId];
     output.uv = baseCorner * float2(0.5f, -0.5f) + 0.5f;
     if (p.age >= p.life || !(p.size > 0.0f))

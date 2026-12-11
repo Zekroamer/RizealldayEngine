@@ -55,6 +55,7 @@ float4 Key(float t, float4 start, float4 middle, float4 end)
 }
 #endif
 StructuredBuffer<Particle> gParticles : register(t0);
+StructuredBuffer<uint> gAlive : register(t5); // the living particles' slots (GpuParticleAlive.CS.hlsl): one instance each
 
 // Rodrigues: v turned by `angle` radians about the unit axis k
 float3 TurnAbout(float3 v, float3 k, float angle)
@@ -68,7 +69,8 @@ float3 TurnAbout(float3 v, float3 k, float angle)
 MeshParticleVSOutput main(MeshVertex vertex, uint instanceId : SV_InstanceID)
 {
     MeshParticleVSOutput output;
-    const Particle p = gParticles[instanceId];
+    const uint slot = gAlive[instanceId];
+    const Particle p = gParticles[slot];
 #ifdef RIZE_GRAPH_PARTICLES
     const bool alive = p.age < p.life && p.size > 0.0f;
 #else
@@ -92,7 +94,7 @@ MeshParticleVSOutput main(MeshVertex vertex, uint instanceId : SV_InstanceID)
 #else
     const float size = Key(t, gSizeStart.xxxx, gSizeMiddle.xxxx, gSizeEnd.xxxx).x * p.sizeScale;
     const float4 color = Key(t, gColorStart, gColorMiddle, gColorEnd);
-    const float random = frac(sin(p.life * 12.9898f + instanceId * 78.233f) * 43758.5453f);
+    const float random = frac(sin(p.life * 12.9898f + slot * 78.233f) * 43758.5453f);
     const float spin = p.rotation * 0.01745329f;
 #endif
     // Each particle tumbles about its own axis at its own speed; Upright keeps them standing (a turn about Y only)

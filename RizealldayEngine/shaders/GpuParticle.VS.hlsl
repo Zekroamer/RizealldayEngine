@@ -12,6 +12,7 @@ struct Particle // 48 bytes, as in GpuParticle.CS.hlsl
     float pad;
 };
 StructuredBuffer<Particle> gParticles : register(t0);
+StructuredBuffer<uint> gAlive : register(t5); // the living particles' slots (GpuParticleAlive.CS.hlsl): one instance each
 
 // Same formula as GpuParticleKey in GpuParticles.h
 float4 Key(float t, float4 start, float4 middle, float4 end)
@@ -30,7 +31,8 @@ GpuParticleVSOutput main(uint vertexId : SV_VertexID, uint instanceId : SV_Insta
         float2(-1.0f, -1.0f), float2(1.0f, 1.0f), float2(1.0f, -1.0f)
     };
     GpuParticleVSOutput output;
-    const Particle p = gParticles[instanceId];
+    const uint slot = gAlive[instanceId];
+    const Particle p = gParticles[slot];
     const float2 baseCorner = kCorners[vertexId];
     output.uv = baseCorner * float2(0.5f, -0.5f) + 0.5f;
     // A rotation taken from a parent particle turns the quad on screen
@@ -71,7 +73,7 @@ GpuParticleVSOutput main(uint vertexId : SV_VertexID, uint instanceId : SV_Insta
     output.position = mul(float4(world, 1.0f), gViewProjection);
     output.color = Key(t, gColorStart, gColorMiddle, gColorEnd);
     // A new random number each time the slot is reused: its life is drawn at random on every spawn
-    const float random = frac(sin(p.life * 12.9898f + instanceId * 78.233f) * 43758.5453f);
+    const float random = frac(sin(p.life * 12.9898f + slot * 78.233f) * 43758.5453f);
     output.data = float4(t, random, sqrt(dot(p.velocity, p.velocity)), 0.0f);
     return output;
 }

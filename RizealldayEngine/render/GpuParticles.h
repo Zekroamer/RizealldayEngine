@@ -224,12 +224,16 @@ public:
 	size_t EmitterCount() const { return emitters_.size(); }
 	/// GPU buffers created so far (a pooled object that comes back reuses its buffer)
 	uint64_t BufferCreations() const { return bufferCreations_; }
+	/// Tests: copies an emitter's alive list into a new READBACK buffer; read it after the frame's fence.
+	/// Layout: living slots (uint32, slot order), then at AliveArgumentsOffset the DrawInstanced and DrawIndexedInstanced arguments
+	bool RecordAliveReadback(ID3D12GraphicsCommandList* cmdList, uint64_t id, Microsoft::WRL::ComPtr<ID3D12Resource>& readback, uint64_t& argumentsOffset) const;
 	/// An emitter not simulated for this many EndFrames is released; until then it is hidden and kept for reuse
 	static constexpr uint32_t kIdleFramesBeforeRelease = 120;
 
 private:
 	struct Emitter {
 		Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+		Microsoft::WRL::ComPtr<ID3D12Resource> alive; // living slots + draw arguments (GpuParticleAlive.CS.hlsl), rebuilt by every Simulate
 		GpuParticleSettings settings;
 		Vector3 origin{ 0.0f, 0.0f, 0.0f };
 		uint32_t ringHead = 0;
@@ -248,6 +252,8 @@ private:
 	};
 	/// mesh: the vertex shader reads VertexData from a vertex buffer; a non-additive mesh writes depth (solid pieces)
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreateDrawPso(IDxcBlob* ps, bool additive, IDxcBlob* vs, bool mesh = false, bool writeDepth = false) const;
+	/// After the update: the buffer becomes readable and the alive list + draw arguments are rebuilt
+	void FinishSimulate(ID3D12GraphicsCommandList* cmdList, Emitter& emitter, uint32_t capacity, D3D12_RESOURCE_BARRIER& barrier);
 	/// only == nullptr: every emitter except the preview one
 	void DrawList(ID3D12GraphicsCommandList* cmdList, const Camera& camera, const std::vector<uint64_t>* only);
 
@@ -273,6 +279,10 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> computeSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> computePso_;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> drawSignature_;
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> aliveSignature_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> alivePso_;
+	Microsoft::WRL::ComPtr<ID3D12CommandSignature> quadCommand_; // DrawInstanced from the alive list's arguments
+	Microsoft::WRL::ComPtr<ID3D12CommandSignature> meshCommand_; // DrawIndexedInstanced
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> alphaPso_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> additivePso_;
 	std::unordered_map<uint64_t, Emitter> emitters_;

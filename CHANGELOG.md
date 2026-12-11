@@ -24,6 +24,7 @@
 - Mesh Collider dengan mesh yang sama memakai satu shape Jolt bersama.
 - Memahat terrain mengubah vertex langsung, 30 kali per detik. Sebelumnya file `.obj` ditulis ulang tiap 0,15 detik.
 - Audio lebih dari 10 detik (musik) di-stream dari file, tidak lagi didekode penuh ke RAM saat dimuat. Loop dan pitch tetap jalan.
+- GPU Particles hanya menggambar partikel yang hidup (daftar dibuat di GPU, lalu `ExecuteIndirect`). Waktu GPU per frame: sampel tornado 2,32 → 1,56 ms, sampel effects 2,70 → 2,43 ms. Paling terasa untuk partikel model.
 - Export game mengompres gambar 256 px ke atas menjadi BC7 lengkap dengan mipmap (folder `Cooked`): memori tekstur sekitar 4 kali lebih kecil dan mipmap tidak dibuat lagi saat game mulai. Gambar kecil dan normal map tetap seperti biasa.
 
 ## [2.14.0] — 2026-11-21
