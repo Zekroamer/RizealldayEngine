@@ -505,6 +505,25 @@ bool EditorSuite::ApplyStylizedMaterial(GameObject& obj, Material& material, Mat
 		StylizedMath::ComputeHeadBasis(basisMatrix, st->faceRight, st->faceForward, st->flipForward, headRight, headForward);
 		material.stylizedHeadRight = { headRight.x, headRight.y, headRight.z, st->sdfBias };
 		material.stylizedHeadForward = { headForward.x, headForward.y, headForward.z, (std::max)(st->sdfSoftness, 1e-4f) };
+	} else if (st->part == static_cast<int>(StylizedPart::Hair)) {
+		maps.stylizedPart = LoadMaterialTexture(st->shiftTexture, true);
+		hasPartTex = (maps.stylizedPart != 0);
+		material.stylizedPartColor = {
+			st->highlightColor.x, st->highlightColor.y, st->highlightColor.z,
+			static_cast<float>(std::clamp(st->strandAxis, 0, 1))
+		};
+		material.stylizedPartParamsA = {
+			(std::max)(st->primaryExponent, 1.0f),
+			(std::max)(st->primaryStrength, 0.0f),
+			(std::max)(st->secondaryExponent, 1.0f),
+			(std::max)(st->secondaryStrength, 0.0f)
+		};
+		material.stylizedPartParamsB = {
+			st->strandShift,
+			st->secondaryShift,
+			std::clamp(st->highlightMaskByLight, 0.0f, 1.0f),
+			0.0f
+		};
 	}
 	material.stylizedRampFlags = {
 		maps.stylizedRamp != 0 ? 1.0f : 0.0f,

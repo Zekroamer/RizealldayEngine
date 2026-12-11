@@ -112,4 +112,37 @@ inline float EvaluateFaceSdfLit(float sdfSample, float threshold, float sdfSoftn
 	return Smoothstep(threshold - soft, threshold + soft, sdfSample);
 }
 
+// ---- Ticket 08: Hair Kajiya-Kay highlight ----
+
+/// Evaluates one shifted Kajiya-Kay hair specular lobe for unit/non-unit `tangent`, `normal`, `lightDir` (toward light),
+/// and `viewDir` (toward camera). Returns 0 (never NaN) when `tangent` is zero or degenerate.
+/// Maximum (1.0) holds at the half-angle condition T . (L + V) == 0 (i.e. T.L == -T.V).
+inline float KajiyaKayLobe(
+	const Vector3& tangent,
+	const Vector3& normal,
+	const Vector3& lightDir,
+	const Vector3& viewDir,
+	float shift,
+	float exponent)
+{
+	if (::Dot(tangent, tangent) <= 1.0e-8f) {
+		return 0.0f;
+	}
+	const Vector3 tNorm = SafeNormalize(tangent);
+	const Vector3 nNorm = SafeNormalize(normal);
+	const Vector3 shiftedRaw{ tNorm.x + nNorm.x * shift, tNorm.y + nNorm.y * shift, tNorm.z + nNorm.z * shift };
+	if (::Dot(shiftedRaw, shiftedRaw) <= 1.0e-8f) {
+		return 0.0f;
+	}
+	const Vector3 t = SafeNormalize(shiftedRaw);
+	const Vector3 l = SafeNormalize(lightDir);
+	const Vector3 v = SafeNormalize(viewDir);
+	const float tDotL = std::clamp(::Dot(t, l), -1.0f, 1.0f);
+	const float tDotV = std::clamp(::Dot(t, v), -1.0f, 1.0f);
+	const float sinTL = std::sqrt((std::max)(1.0f - tDotL * tDotL, 0.0f));
+	const float sinTV = std::sqrt((std::max)(1.0f - tDotV * tDotV, 0.0f));
+	const float base = std::clamp(sinTL * sinTV - tDotL * tDotV, 0.0f, 1.0f);
+	return std::pow(base, (std::max)(exponent, 1.0f));
+}
+
 } // namespace StylizedMath

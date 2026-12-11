@@ -11857,6 +11857,202 @@ TEST_CASE(Render, StylizedFaceSdfFollowsLightAndRotation)
 	CHECK(std::abs(l4 - r4) < 5.0f);
 }
 
+TEST_CASE(Math, StylizedHairKajiyaKayLobe)
+{
+	const Vector3 T{ 0.0f, 1.0f, 0.0f };
+	const Vector3 N{ 0.0f, 0.0f, -1.0f };
+
+	// 1. Maximum (= 1.0) holds at the half-angle condition T.(L + V) == 0 (T.L == -T.V)
+	const Vector3 L{ 0.0f, 0.5f, -0.8660254f };   // T.L = +0.5
+	const Vector3 Vpeak{ 0.0f, -0.5f, -0.8660254f }; // T.V = -0.5 -> T.(L+V) = 0
+	const Vector3 Voff{ 0.0f, 0.2f, -0.9797959f };   // off half-angle
+	const float peak = StylizedMath::KajiyaKayLobe(T, N, L, Vpeak, 0.0f, 32.0f);
+	const float off = StylizedMath::KajiyaKayLobe(T, N, L, Voff, 0.0f, 32.0f);
+	CHECK(std::abs(peak - 1.0f) < 1e-5f);
+	CHECK(off < peak * 0.5f);
+
+	// 2. Higher exponent narrows the lobe off-peak
+	const Vector3 Vnear{ 0.0f, -0.35f, -0.9367497f };
+	const float wide = StylizedMath::KajiyaKayLobe(T, N, L, Vnear, 0.0f, 8.0f);
+	const float narrow = StylizedMath::KajiyaKayLobe(T, N, L, Vnear, 0.0f, 64.0f);
+	CHECK(narrow < wide);
+
+	// 3. Zero tangent -> 0 (never NaN)
+	const float zeroT = StylizedMath::KajiyaKayLobe({ 0.0f, 0.0f, 0.0f }, N, L, Vpeak, 0.2f, 32.0f);
+	CHECK(std::isfinite(zeroT) && zeroT == 0.0f);
+
+	// 4. Positive shift tilts strand toward N, shifting peak toward larger V.y when L is horizontal
+	const Vector3 Lside{ 0.0f, 0.0f, -1.0f };
+	const float shiftUnshifted = StylizedMath::KajiyaKayLobe(T, N, Lside, Lside, 0.0f, 32.0f);
+	const float shiftMoved = StylizedMath::KajiyaKayLobe(T, N, Lside, Lside, 0.4f, 32.0f);
+	CHECK(std::abs(shiftUnshifted - 1.0f) < 1e-5f);
+	CHECK(shiftMoved < 0.7f);
+}
+
+TEST_CASE(Render, StylizedHairCylinderAngelRingMovesWithCamera)
+{
+	namespace fs = std::filesystem;
+	const fs::path savedRoot = A::ProjectRoot(s);
+	const fs::path projRoot = A::TempRoot() / "StylizedHairTestProj";
+	std::error_code ec;
+	fs::create_directories(projRoot / "Assets" / "Models", ec);
+	const float savedAmbient = A::Lights(s) ? A::Lights(s)->GetAmbientIntensity() : 0.3f;
+	const DirectionalLightData savedDirLight = A::Lights(s) ? A::Lights(s)->GetDirectionalLight() : DirectionalLightData{};
+	struct Cleanup {
+		EditorSuite& s;
+		fs::path root, dir;
+		float ambient;
+		DirectionalLightData dirLight;
+		~Cleanup() {
+			if (A::Lights(s)) {
+				A::Lights(s)->SetAmbientIntensity(ambient);
+				A::Lights(s)->GetDirectionalLight() = dirLight;
+				A::Lights(s)->Update();
+			}
+			A::ProjectRoot(s) = root;
+			std::error_code e;
+			fs::remove_all(dir, e);
+		}
+	} cleanup{ s, savedRoot, projRoot, savedAmbient, savedDirLight };
+	A::ProjectRoot(s) = projRoot;
+
+	// Build a vertical cylinder OBJ (radius 0.9, y in [-2, +2], 32 radial segments, UV.v along Y -> bitangent along Y)
+	const std::string cylRel = "Assets/Models/hair_cylinder.obj";
+	{
+		std::ofstream out(projRoot / cylRel, std::ios::trunc);
+		const int segs = 32;
+		const float radius = 0.9f;
+		const float halfH = 2.0f;
+		for (int iy = 0; iy <= 1; ++iy) {
+			const float y = iy == 0 ? -halfH : halfH;
+			const float v = static_cast<float>(iy);
+			for (int i = 0; i <= segs; ++i) {
+				const float u = static_cast<float>(i) / static_cast<float>(segs);
+				const float a = u * 6.28318530718f;
+				const float nx = std::cos(a);
+				const float nz = std::sin(a);
+				out << "v " << (nx * radius) << " " << y << " " << (nz * radius) << "\n";
+				out << "vt " << u << " " << v << "\n";
+				out << "vn " << nx << " 0 " << nz << "\n";
+			}
+		}
+		const int row = segs + 1;
+		for (int i = 0; i < segs; ++i) {
+			const int a = 1 + i;
+			const int b = 1 + i + 1;
+			const int c = 1 + row + i;
+			const int d = 1 + row + i + 1;
+			out << "f " << a << "/" << a << "/" << a << " " << c << "/" << c << "/" << c << " " << b << "/" << b << "/" << b << "\n";
+			out << "f " << b << "/" << b << "/" << b << " " << c << "/" << c << "/" << c << " " << d << "/" << d << "/" << d << "\n";
+			// Double-sided so winding never culls
+			out << "f " << a << "/" << a << "/" << a << " " << b << "/" << b << "/" << b << " " << c << "/" << c << "/" << c << "\n";
+			out << "f " << b << "/" << b << "/" << b << " " << d << "/" << d << "/" << d << " " << c << "/" << c << "/" << c << "\n";
+		}
+	}
+
+	s.NewScene();
+	s.PostSettings() = PostProcessSettings{};
+	s.PostSettings().environmentIntensity = 0.0f;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.name == "Ground Plane") obj.isActive = false;
+	}
+	uint32_t dirLightId = 0;
+	for (GameObject& obj : A::Objects(s)) {
+		if (obj.hasLight && obj.lightType == GameObject::LightType::Directional) { dirLightId = obj.id; break; }
+	}
+	REQUIRE(dirLightId != 0);
+	{
+		GameObject* dl = s.FindGameObjectById(dirLightId, false);
+		// Light travels along +Z -> key light vector toward light is -Z (horizontal side light on front of cylinder)
+		dl->rotation = { 0.0f, 0.0f, 0.0f };
+		dl->rotationQuat = Quaternion::Identity();
+		dl->lightColor = { 1.0f, 1.0f, 1.0f };
+		dl->lightIntensity = 1.0f;
+		dl->lightCastShadow = false;
+	}
+	if (A::Lights(s)) A::Lights(s)->SetAmbientIntensity(0.0f);
+
+	GameObject& cyl = s.CreateCube("HairCylinder", { 0.0f, 0.0f, 0.0f });
+	cyl.meshType = GameObject::MeshType::CustomModel;
+	cyl.modelPath = cylRel;
+	const uint32_t cylId = cyl.id;
+	cyl.materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+	cyl.isLit = true;
+	REQUIRE(s.AddComponentByName(cyl, kStylizedMaterialComponent));
+	{
+		auto* st = s.FindGameObjectById(cylId, false)->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+		REQUIRE(st != nullptr);
+		st->part = static_cast<int>(StylizedPart::Hair);
+		st->keyLightMode = static_cast<int>(StylizedKeyLightMode::SceneSun);
+		st->shadowTint = { 0.12f, 0.12f, 0.15f };
+		st->midTint = { 0.12f, 0.12f, 0.15f };
+		st->litTint = { 0.12f, 0.12f, 0.15f }; // dark uniform base so Kajiya-Kay band stands out clearly
+		st->receiveShadow = false;
+		st->terminatorStrength = 0.0f;
+		st->rimStrength = 0.0f;
+		st->ambientStrength = 0.0f;
+		st->strandAxis = 1; // Bitangent (along cylinder Y axis)
+		st->highlightColor = { 1.0f, 1.0f, 1.0f };
+		st->primaryExponent = 48.0f;
+		st->primaryStrength = 1.4f;
+		st->secondaryStrength = 0.0f;
+		st->strandShift = 0.0f;
+		st->highlightMaskByLight = 0.0f;
+	}
+
+	auto sampleCylinderBand = [&](float camY, float& outLowLuma, float& outHighLuma) {
+		GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+		REQUIRE(cam != nullptr);
+		cam->translation = { 0.0f, camY, -4.5f };
+		cam->rotation = { 0.0f, 0.0f, 0.0f };
+		cam->rotationQuat = Quaternion::Identity();
+		s.Update(0.0f, RizeEngine::GetInput());
+
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool ok = A::GameViewRT(s).RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		CHECK(ok);
+		if (!ok) return;
+		const uint32_t w = A::GameViewRT(s).GetWidth();
+		const uint32_t h = A::GameViewRT(s).GetHeight();
+		const uint8_t* ptr = nullptr;
+		if (SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr))))) {
+			const Matrix4x4& vp = A::GameCamera(s).GetViewProjectionMatrix();
+			auto lumaAtWorld = [&](const Vector3& wp) {
+				const float cx = wp.x * vp.m[0][0] + wp.y * vp.m[1][0] + wp.z * vp.m[2][0] + vp.m[3][0];
+				const float cy = wp.x * vp.m[0][1] + wp.y * vp.m[1][1] + wp.z * vp.m[2][1] + vp.m[3][1];
+				const float cw = wp.x * vp.m[0][3] + wp.y * vp.m[1][3] + wp.z * vp.m[2][3] + vp.m[3][3];
+				const float u = (cx / cw) * 0.5f + 0.5f;
+				const float v = 0.5f - (cy / cw) * 0.5f;
+				const uint32_t px = std::clamp(static_cast<uint32_t>(u * static_cast<float>(w)), 0u, w - 1u);
+				const uint32_t py = std::clamp(static_cast<uint32_t>(v * static_cast<float>(h)), 0u, h - 1u);
+				const size_t idx = static_cast<size_t>(py) * rowPitch + static_cast<size_t>(px) * 4;
+				return (static_cast<float>(ptr[idx]) + static_cast<float>(ptr[idx + 1]) + static_cast<float>(ptr[idx + 2])) / 3.0f;
+			};
+			outLowLuma = lumaAtWorld({ 0.0f, -0.7f, -0.9f });
+			outHighLuma = lumaAtWorld({ 0.0f, 0.7f, -0.9f });
+			readback->Unmap(0, nullptr);
+		}
+	};
+
+	// Camera at y = -0.7 -> bright horizontal band at y = -0.7
+	float low1 = 0.0f, high1 = 0.0f;
+	sampleCylinderBand(-0.7f, low1, high1);
+	CHECK(low1 > high1 + 60.0f);
+
+	// Moving camera up to y = +0.7 moves the bright horizontal band up to y = +0.7
+	float low2 = 0.0f, high2 = 0.0f;
+	sampleCylinderBand(0.7f, low2, high2);
+	CHECK(high2 > low2 + 60.0f);
+}
+
 
 TEST_CASE(Vfx, TrailFollowsAndAgesAway)
 {

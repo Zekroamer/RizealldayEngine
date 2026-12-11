@@ -408,6 +408,25 @@ float32_t3 PbrLight(float32_t3 N, float32_t3 V, float32_t3 L, float32_t3 radianc
     return (diffuseColor * (1.0f - F) + D * visibility * F * kPi) * NdotL * radiance;
 }
 
+// Shifted Kajiya-Kay hair lobe (Ticket 08): matches StylizedMath::KajiyaKayLobe.
+// Peaks at the half-angle condition T.(L + V) == 0; returns 0 (never NaN) on degenerate tangents.
+float32_t StylizedKajiyaKayLobe(float32_t3 strandT, float32_t3 N, float32_t3 L, float32_t3 V, float32_t shift, float32_t exponent)
+{
+    const float32_t3 shifted = strandT + N * shift;
+    const float32_t lenSq = dot(shifted, shifted);
+    if (lenSq <= 1e-8f)
+    {
+        return 0.0f;
+    }
+    const float32_t3 T = shifted * rsqrt(lenSq);
+    const float32_t tDotL = clamp(dot(T, L), -1.0f, 1.0f);
+    const float32_t tDotV = clamp(dot(T, V), -1.0f, 1.0f);
+    const float32_t sinTL = sqrt(saturate(1.0f - tDotL * tDotL));
+    const float32_t sinTV = sqrt(saturate(1.0f - tDotV * tDotV));
+    const float32_t base = saturate(sinTL * sinTV - tDotL * tDotV);
+    return pow(base, max(exponent, 1.0f));
+}
+
 // Karis' fit of the environment BRDF, so no lookup texture is needed
 float32_t3 EnvironmentBrdf(float32_t3 F0, float32_t roughness, float32_t NdotV)
 {
@@ -614,11 +633,35 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
             rimAdd = gMaterial.stylizedRimColorAndWidth.rgb * rimFactor;
         }
 
+        // Ticket 08: Hair Kajiya-Kay dual-lobe angel ring highlight (added on top of ramp colour)
+        float32_t3 hairAdd = float32_t3(0.0f, 0.0f, 0.0f);
+        if (stylizedPart == 2 && dot(input.tangent.xyz, input.tangent.xyz) > 1e-6f)
+        {
+            float32_t3 hairT = input.tangent.xyz - N * dot(input.tangent.xyz, N);
+            const float32_t hairTLenSq = dot(hairT, hairT);
+            if (hairTLenSq > 1e-6f)
+            {
+                hairT *= rsqrt(hairTLenSq);
+                const float32_t3 hairB = cross(N, hairT) * (input.tangent.w < 0.0f ? -1.0f : 1.0f);
+                const float32_t3 strandDir = (gMaterial.stylizedPartColor.w >= 0.5f) ? hairB : hairT;
+                const float32_t texShift = (gMaterial.stylizedRampFlags.z > 0.5f)
+                    ? (gStylizedPartTex.Sample(gSampler, uv).r - 0.5f) : 0.0f;
+                const float32_t shift1 = gMaterial.stylizedPartParamsB.x + texShift;
+                const float32_t shift2 = shift1 + gMaterial.stylizedPartParamsB.y;
+                const float32_t lobe1 = StylizedKajiyaKayLobe(strandDir, N, keyL, toEye, shift1, gMaterial.stylizedPartParamsA.x)
+                    * max(gMaterial.stylizedPartParamsA.y, 0.0f);
+                const float32_t lobe2 = StylizedKajiyaKayLobe(strandDir, N, keyL, toEye, shift2, gMaterial.stylizedPartParamsA.z)
+                    * max(gMaterial.stylizedPartParamsA.w, 0.0f);
+                const float32_t lightMask = lerp(1.0f, saturate(ndotl), saturate(gMaterial.stylizedPartParamsB.z));
+                hairAdd = gMaterial.stylizedPartColor.rgb * keyColor * (lobe1 + lobe2) * lightMask;
+            }
+        }
+
         // Small flat scene ambient / environment term so characters fit the scene
         const float32_t3 envIrradiance = gEnvironment.SampleLevel(gSampler, N, environmentMaxMip).rgb * environmentIntensity;
         const float32_t3 ambientTerm = (ambientColor * ambientIntensity + envIrradiance) * max(gMaterial.stylizedRimParams.z, 0.0f) * stylizedAlbedo;
 
-        const float32_t3 stylizedColor = stylizedAlbedo * rampColor * keyColor + terminatorAdd + rimAdd + ambientTerm + surfaceEmissive;
+        const float32_t3 stylizedColor = stylizedAlbedo * rampColor * keyColor + hairAdd + terminatorAdd + rimAdd + ambientTerm + surfaceEmissive;
         output.color = float32_t4(stylizedColor, surfaceColor.a);
 #ifdef RIZE_SCENE_MRT
         output.ambient = float32_t4(max(ambientTerm, 0.0f), 1.0f);
