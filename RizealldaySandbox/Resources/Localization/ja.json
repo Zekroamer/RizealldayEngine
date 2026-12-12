@@ -2175,5 +2175,11 @@
 	"Keys the procedural sky time of day (0..24 h) at the cursor.": "カーソル位置にプロシージャル空の時刻（0..24 時間）をキー登録します。",
 	"Angle Fade": "角度フェード",
 	"Decal Lit": "ライティングを受ける",
-	"Cast shadows from this local light (up to 4 nearest spot + 1 nearest point per view)": "このローカルライトから影を落とします（ビューごとに最も近いスポット最大4灯＋ポイント1灯）"
+	"Cast shadows from this local light (up to 4 nearest spot + 1 nearest point per view)": "このローカルライトから影を落とします（ビューごとに最も近いスポット最大4灯＋ポイント1灯）",
+	"Subsurface": "サブサーフェス散乱 (SSS)",
+	"Subsurface Color": "サブサーフェス色",
+	"Screen-space subsurface scattering strength for skin, wax, leaves or jelly (0 = off).": "肌・蝋・葉・ゼリーなどのスクリーンスペース・サブサーフェス散乱強度（0 = 無効）。",
+	"Per-channel scatter colour (red scatters farthest in skin).": "チャンネルごとの散乱色（肌では赤が最も遠くまで散乱します）。",
+	"On: marks this surface for Screen-Space Subsurface Scattering (skin, wax, leaves, jelly).": "On: このサーフェスをスクリーンスペース・サブサーフェス散乱（肌・蝋・葉・ゼリー）の対象にします。",
+	"Scatter colour controlling per-channel subsurface bleed when Subsurface is On.": "Subsurface が On のときのチャンネルごとの散乱にじみ幅を制御する色。"
 }

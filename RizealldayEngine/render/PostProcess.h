@@ -113,6 +113,13 @@ public:
 		aerialMaxDistance_ = maxDistance;
 		aerialEnabled_ = enabled;
 	}
+	/// Screen-space subsurface scattering parameters for the next Prepare (Ticket 22; active only when >= 1 scene surface opts in)
+	void SetSubsurface(bool active, float strength, const Vector3& scatterColor)
+	{
+		sssActive_ = active && strength > 0.001f;
+		sssStrength_ = strength;
+		sssColor_ = scatterColor;
+	}
 
 	/// Previous-frame & CaptureScreen history (copied before UI so UI never smears into feedback/transitions).
 	void SetHistoryEnabled(bool enabled) { recordHistory_ = enabled; }
@@ -247,7 +254,7 @@ private:
 	uint32_t rtvBase_ = 0;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature_;
 	Microsoft::WRL::ComPtr<IDxcBlob> vertexShader_;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> compositeFinal_, compositeTemp_, compositeToEffect_, fxaaFinal_, bloomDown_, bloomUp_, ssaoPass_, ssaoBlur_, dofDown_, dofGather_, dofComposite_, ssrPass_, ssrComposite_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> compositeFinal_, compositeTemp_, compositeToEffect_, fxaaFinal_, bloomDown_, bloomUp_, ssaoPass_, ssaoBlur_, dofDown_, dofGather_, dofComposite_, ssrPass_, ssrComposite_, sssPass_;
 	// Auto exposure compute pipeline + 64-bin histogram + 1-float adapted exposure buffer (Ticket 14)
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> autoExposureRootSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> autoExposureHistPso_;
@@ -303,6 +310,9 @@ private:
 	D3D12_GPU_DESCRIPTOR_HANDLE aerialLutSrv_{};
 	float aerialMaxDistance_ = 300.0f;
 	bool aerialEnabled_ = false;
+	bool sssActive_ = false;
+	float sssStrength_ = 0.0f;
+	Vector3 sssColor_{ 1.0f, 0.35f, 0.2f };
 	bool useFxaa_ = false;
 	bool compositeCopy_ = false; // effects after tone mapping already composited: Composite copies (or runs FXAA)
 };

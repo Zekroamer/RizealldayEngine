@@ -90,4 +90,8 @@ struct StylizedMaterialComponent {
 
 	// Screen-space ambient occlusion strength on stylized surfaces (Ticket 16; 0 = none)
 	float aoStrength = 0.0f;
+
+	// Screen-space subsurface scattering (Ticket 22; 0 = off)
+	float subsurface = 0.0f;
+	Vector3 subsurfaceColor = { 1.0f, 0.35f, 0.2f };
 };

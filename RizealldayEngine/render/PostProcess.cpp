@@ -29,6 +29,7 @@ PostProcess::~PostProcess()
 	if (dofComposite_) dxCommon_->DeferRelease(dofComposite_);
 	if (ssrPass_) dxCommon_->DeferRelease(ssrPass_);
 	if (ssrComposite_) dxCommon_->DeferRelease(ssrComposite_);
+	if (sssPass_) dxCommon_->DeferRelease(sssPass_);
 	for (auto& [file, pso] : effectPsos_) {
 		if (pso) dxCommon_->DeferRelease(pso);
 	}
@@ -89,6 +90,7 @@ void PostProcess::Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t 
 	dofComposite_ = CreatePso(compile(L"shaders/Post.DofComposite.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	ssrPass_ = CreatePso(compile(L"shaders/Post.Ssr.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	ssrComposite_ = CreatePso(compile(L"shaders/Post.SsrComposite.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
+	sssPass_ = CreatePso(compile(L"shaders/Post.Sss.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	CreateAutoExposureResources(dxc);
 
 	// 1x1x1 neutral Texture3D fallback so Post.Composite's Texture3D t5 always has a dimension-matched SRV bound
@@ -240,6 +242,8 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	if (!ssr) return false;
 	auto ssrComposite = dxc->TryCompileShader(shaderDir + L"/Post.SsrComposite.PS.hlsl", L"ps_6_0", error);
 	if (!ssrComposite) return false;
+	auto sss = dxc->TryCompileShader(shaderDir + L"/Post.Sss.PS.hlsl", L"ps_6_0", error);
+	if (!sss) return false;
 	auto histCs = dxc->TryCompileShader(shaderDir + L"/Post.AutoExposureHistogram.CS.hlsl", L"cs_6_0", error);
 	if (!histCs) return false;
 	auto adaptCs = dxc->TryCompileShader(shaderDir + L"/Post.AutoExposureAdapt.CS.hlsl", L"cs_6_0", error);
@@ -258,6 +262,7 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	auto freshDofComposite = CreatePso(dofComposite.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
 	auto freshSsr = CreatePso(ssr.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
 	auto freshSsrComposite = CreatePso(ssrComposite.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
+	auto freshSss = CreatePso(sss.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> freshHistPso, freshAdaptPso;
 	if (autoExposureRootSignature_) {
 		D3D12_COMPUTE_PIPELINE_STATE_DESC csDesc{};
@@ -275,7 +280,7 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	}
 	if (!freshCompositeFinal || !freshCompositeTemp || !freshCompositeToEffect || !freshFxaaFinal ||
 		!freshBloomDown || !freshBloomUp || !freshSsao || !freshSsaoBlur ||
-		!freshDofDown || !freshDofGather || !freshDofComposite || !freshSsr || !freshSsrComposite) {
+		!freshDofDown || !freshDofGather || !freshDofComposite || !freshSsr || !freshSsrComposite || !freshSss) {
 		if (error) *error = "CreateGraphicsPipelineState failed for PostProcess.";
 		return false;
 	}
@@ -312,6 +317,7 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	retire(dofComposite_);
 	retire(ssrPass_);
 	retire(ssrComposite_);
+	retire(sssPass_);
 	if (freshHistPso) { retire(autoExposureHistPso_); autoExposureHistPso_ = std::move(freshHistPso); }
 	if (freshAdaptPso) { retire(autoExposureAdaptPso_); autoExposureAdaptPso_ = std::move(freshAdaptPso); }
 	vertexShader_ = std::move(vs);
@@ -328,6 +334,7 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	dofComposite_ = std::move(freshDofComposite);
 	ssrPass_ = std::move(freshSsr);
 	ssrComposite_ = std::move(freshSsrComposite);
+	sssPass_ = std::move(freshSss);
 
 	// Retire every cached screen effect PSO: file effects swap in place; graph effects clear so the editor rebuilds them
 	for (auto it = effectPsos_.begin(); it != effectPsos_.end();) {
@@ -799,6 +806,36 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 		occlusion_ = ssao_[1].srv;
 		constants.flags |= 8u;
 		if (settings.aoOnlyAmbient) constants.flags |= 1024u;
+	}
+
+	// Screen-Space Subsurface Scattering (Ticket 22): 2-pass separable 11-tap blur on kMaterialFlagSkinSss pixels.
+	// Runs when at least one visible scene material opts into Subsurface; skipped (0 ms) otherwise.
+	if (sssActive_ && sssStrength_ > 0.001f && cameraPerspective_ && sssPass_) {
+		Constants sssPass = constants;
+		std::memcpy(sssPass.params, cameraInfo_, sizeof(cameraInfo_));
+		const float clampedStrength = std::clamp(sssStrength_, 0.0f, 1.0f);
+		const float worldRadius = 0.20f * clampedStrength;
+		sssPass.params[4] = 1.0f; // horizontal
+		sssPass.params[5] = 0.0f;
+		sssPass.params[6] = worldRadius;
+		sssPass.params[7] = clampedStrength;
+		sssPass.params[8] = std::clamp(sssColor_.x, 0.0f, 1.0f);
+		sssPass.params[9] = std::clamp(sssColor_.y, 0.0f, 1.0f);
+		sssPass.params[10] = std::clamp(sssColor_.z, 0.0f, 1.0f);
+		sssPass.params[11] = 0.0f;
+
+		Target& sssTemp = FreeEffectTarget(source, source);
+		BeginPass(cmdList, sssTemp, false);
+		DrawFullscreen(cmdList, sssPass_.Get(), sssPass, source, source, depth);
+		EndPass(cmdList, sssTemp);
+
+		sssPass.params[4] = 0.0f; // vertical
+		sssPass.params[5] = 1.0f;
+		Target& sssOut = FreeEffectTarget(sssTemp.srv, source);
+		BeginPass(cmdList, sssOut, false);
+		DrawFullscreen(cmdList, sssPass_.Get(), sssPass, sssTemp.srv, sssTemp.srv, depth);
+		EndPass(cmdList, sssOut);
+		source = sssOut.srv;
 	}
 
 	// Screen effects run even with the look settings off: they are gameplay, not a look

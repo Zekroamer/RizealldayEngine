@@ -2175,5 +2175,11 @@
 	"Keys the procedural sky time of day (0..24 h) at the cursor.": "Merekam waktu hari langit prosedural (0..24 jam) di posisi kursor.",
 	"Angle Fade": "Pudar Sudut",
 	"Decal Lit": "Terkena Cahaya",
-	"Cast shadows from this local light (up to 4 nearest spot + 1 nearest point per view)": "Mencetak bayangan dari lampu lokal ini (hingga 4 spot terdekat + 1 point terdekat per tampilan)"
+	"Cast shadows from this local light (up to 4 nearest spot + 1 nearest point per view)": "Mencetak bayangan dari lampu lokal ini (hingga 4 spot terdekat + 1 point terdekat per tampilan)",
+	"Subsurface": "Subsurface Scattering (SSS)",
+	"Subsurface Color": "Warna Subsurface",
+	"Screen-space subsurface scattering strength for skin, wax, leaves or jelly (0 = off).": "Kekuatan subsurface scattering ruang layar untuk kulit, lilin, daun, atau jeli (0 = mati).",
+	"Per-channel scatter colour (red scatters farthest in skin).": "Warna sebaran per kanal (merah menyebar paling jauh pada kulit).",
+	"On: marks this surface for Screen-Space Subsurface Scattering (skin, wax, leaves, jelly).": "On: menandai permukaan ini untuk Screen-Space Subsurface Scattering (kulit, lilin, daun, jeli).",
+	"Scatter colour controlling per-channel subsurface bleed when Subsurface is On.": "Warna sebaran yang mengatur radius tembus cahaya per kanal saat Subsurface aktif."
 }

@@ -5,8 +5,6 @@
 using SceneJson::Json;
 
 namespace {
-constexpr const char* kPbrMaterialComponent = "PBR Material";
-
 const std::vector<ComponentField>& MaterialFields()
 {
 	return ComponentRegistry::Get().Find(kPbrMaterialComponent)->fields;
@@ -16,7 +14,10 @@ bool SameValues(const PbrMaterialComponent& a, const PbrMaterialComponent& b)
 {
 	return a.metallic == b.metallic && a.roughness == b.roughness && a.normalStrength == b.normalStrength &&
 		a.emissive.x == b.emissive.x && a.emissive.y == b.emissive.y && a.emissive.z == b.emissive.z &&
-		a.emissiveStrength == b.emissiveStrength && std::strcmp(a.albedoMap, b.albedoMap) == 0 &&
+		a.emissiveStrength == b.emissiveStrength &&
+		a.subsurface == b.subsurface &&
+		a.subsurfaceColor.x == b.subsurfaceColor.x && a.subsurfaceColor.y == b.subsurfaceColor.y && a.subsurfaceColor.z == b.subsurfaceColor.z &&
+		std::strcmp(a.albedoMap, b.albedoMap) == 0 &&
 		std::strcmp(a.normalMap, b.normalMap) == 0 && std::strcmp(a.ormMap, b.ormMap) == 0 && std::strcmp(a.emissiveMap, b.emissiveMap) == 0;
 }
 
@@ -103,6 +104,10 @@ void EditorSuite::RegisterMaterialComponent()
 		RIZE_FIELD(PbrMaterialComponent, normalStrength, ComponentFieldType::Float, 0.0f, 2.0f),
 		RIZE_FIELD(PbrMaterialComponent, emissive, ComponentFieldType::Color, 0.0f, 0.0f),
 		RIZE_FIELD(PbrMaterialComponent, emissiveStrength, ComponentFieldType::Float, 0.0f, 100.0f),
+		ComponentField{ "subsurface", ComponentFieldType::Float, offsetof(PbrMaterialComponent, subsurface), sizeof(float), 0.0f, 1.0f,
+			"Screen-space subsurface scattering strength for skin, wax, leaves or jelly (0 = off)." },
+		ComponentField{ "subsurfaceColor", ComponentFieldType::Color, offsetof(PbrMaterialComponent, subsurfaceColor), sizeof(Vector3), 0.0f, 0.0f,
+			"Per-channel scatter colour (red scatters farthest in skin)." },
 		asset("albedoMap", offsetof(PbrMaterialComponent, albedoMap), "Color texture. Empty = the object's texture."),
 		asset("normalMap", offsetof(PbrMaterialComponent, normalMap), "Normal map (green up). Empty = the model's own."),
 		asset("ormMap", offsetof(PbrMaterialComponent, ormMap), "R occlusion, G roughness, B metallic; multiplied with the values above. Empty = the model's own."),
@@ -202,7 +207,10 @@ void EditorSuite::RegisterMaterialComponent()
 		tipField(RIZE_FIELD(StylizedMaterialComponent, contactLength, ComponentFieldType::Float, 0.01f, 2.0f), "World-space distance the contact shadow ray marches toward the key light."),
 		tipField(RIZE_FIELD(StylizedMaterialComponent, contactThickness, ComponentFieldType::Float, 0.005f, 1.0f), "Maximum depth difference (world units) for a character depth sample to count as an occluder."),
 		// Ambient occlusion strength (Ticket 16)
-		tipField(RIZE_FIELD(StylizedMaterialComponent, aoStrength, ComponentFieldType::Float, 0.0f, 1.0f), "How much screen-space ambient occlusion darkens this stylized surface (0 = none).")
+		tipField(RIZE_FIELD(StylizedMaterialComponent, aoStrength, ComponentFieldType::Float, 0.0f, 1.0f), "How much screen-space ambient occlusion darkens this stylized surface (0 = none)."),
+		// Screen-space subsurface scattering (Ticket 22)
+		tipField(RIZE_FIELD(StylizedMaterialComponent, subsurface, ComponentFieldType::Float, 0.0f, 1.0f), "Screen-space subsurface scattering strength for skin, wax, leaves or jelly (0 = off)."),
+		tipField(RIZE_FIELD(StylizedMaterialComponent, subsurfaceColor, ComponentFieldType::Color, 0.0f, 0.0f), "Per-channel scatter colour (red scatters farthest in skin).")
 	});
 	stylized.fieldShown = [](const void* data, const ComponentField& field) {
 		const auto* st = static_cast<const StylizedMaterialComponent*>(data);
@@ -407,6 +415,7 @@ bool EditorSuite::ApplyPbrMaterial(GameObject& obj, Material& material, Material
 	material.normalStrength = pbr->normalStrength;
 	material.emissiveColor = pbr->emissive;
 	material.emissiveStrength = pbr->emissiveStrength;
+	material.subsurface = std::clamp(pbr->subsurface, 0.0f, 1.0f);
 	if (const uint32_t albedo = LoadMaterialTexture(pbr->albedoMap, false)) albedoHandle = albedo;
 	maps.normal = LoadMaterialTexture(pbr->normalMap, true);
 	maps.orm = LoadMaterialTexture(pbr->ormMap, true);
@@ -564,5 +573,6 @@ bool EditorSuite::ApplyStylizedMaterial(GameObject& obj, Material& material, Mat
 		(std::max)(st->contactThickness, 0.001f),
 		std::clamp(st->aoStrength, 0.0f, 1.0f)
 	};
+	material.subsurface = std::clamp(st->subsurface, 0.0f, 1.0f);
 	return true;
 }

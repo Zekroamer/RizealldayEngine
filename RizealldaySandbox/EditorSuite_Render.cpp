@@ -879,6 +879,8 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		const bool sceneProceduralSky = (skybox_.GetMode() == SkyboxMode::Procedural);
 		if (sceneProceduralSky) skybox_.UpdateAerialPerspective(cmdList, editorCamera_);
 		scenePostProcess_.SetAerialPerspective(skybox_.GetAerialPerspectiveSrv(), skybox_.GetAerialMaxDistance(), sceneProceduralSky);
+		const SceneSubsurfaceInfo sssInfo = ScanSceneSubsurface();
+		scenePostProcess_.SetSubsurface(sssInfo.active, sssInfo.strength, sssInfo.color);
 		scenePostProcess_.Prepare(cmdList, editSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
 		editViewRT_.BeginRender(false);
 		scenePostProcess_.Composite(cmdList);
@@ -934,6 +936,8 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		const bool gameProceduralSky = (skybox_.GetMode() == SkyboxMode::Procedural) && (gameCamera_ != nullptr);
 		if (gameProceduralSky) skybox_.UpdateAerialPerspective(cmdList, *gameCamera_);
 		postProcess_.SetAerialPerspective(skybox_.GetAerialPerspectiveSrv(), skybox_.GetAerialMaxDistance(), gameProceduralSky);
+		const SceneSubsurfaceInfo sssInfo = ScanSceneSubsurface();
+		postProcess_.SetSubsurface(sssInfo.active, sssInfo.strength, sssInfo.color);
 		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
 		gameViewRT_.BeginRender(false);
 		postProcess_.Composite(cmdList);
@@ -1055,6 +1059,8 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		const bool gameProceduralSky = (skybox_.GetMode() == SkyboxMode::Procedural) && (gameCamera_ != nullptr);
 		if (gameProceduralSky) skybox_.UpdateAerialPerspective(cmdList, *gameCamera_);
 		postProcess_.SetAerialPerspective(skybox_.GetAerialPerspectiveSrv(), skybox_.GetAerialMaxDistance(), gameProceduralSky);
+		const SceneSubsurfaceInfo sssInfo = ScanSceneSubsurface();
+		postProcess_.SetSubsurface(sssInfo.active, sssInfo.strength, sssInfo.color);
 		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
 		dxCommon_->BindMainRenderTarget();
 		postProcess_.Composite(cmdList);
@@ -1141,13 +1147,55 @@ float EditorSuite::GetCurrentExposure() const
 	return postSettings_.autoExposure ? postProcess_.GetCurrentExposure() : postSettings_.exposure;
 }
 
+EditorSuite::SceneSubsurfaceInfo EditorSuite::ScanSceneSubsurface() const
+{
+	SceneSubsurfaceInfo info{};
+	float weightSum = 0.0f;
+	Vector3 weightedColor{ 0.0f, 0.0f, 0.0f };
+	const auto& meshCache = graphCaches_[static_cast<size_t>(GraphKind::Mesh)];
+	for (const GameObject& obj : gameObjects_) {
+		if (!obj.isActive || !obj.hasMesh || !obj.meshEnabled) continue;
+		if (obj.components.Empty()) continue;
+		float strength = 0.0f;
+		Vector3 color{ 1.0f, 0.35f, 0.2f };
+		if (const auto* meshMat = obj.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); meshMat && meshMat->graph[0] != '\0') {
+			const auto it = meshCache.find(meshMat->graph);
+			if (it != meshCache.end() && it->second.ok) {
+				if (it->second.usesSubsurface) {
+					strength = 1.0f;
+					color = it->second.subsurfaceColor;
+				}
+			}
+		} else if (const auto* st = obj.components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent)) {
+			strength = std::clamp(st->subsurface, 0.0f, 1.0f);
+			color = st->subsurfaceColor;
+		} else if (const auto* pbr = obj.components.Get<PbrMaterialComponent>(kPbrMaterialComponent)) {
+			strength = std::clamp(pbr->subsurface, 0.0f, 1.0f);
+			color = pbr->subsurfaceColor;
+		}
+		if (strength > 0.001f) {
+			info.active = true;
+			info.strength = (std::max)(info.strength, strength);
+			weightedColor.x += color.x * strength;
+			weightedColor.y += color.y * strength;
+			weightedColor.z += color.z * strength;
+			weightSum += strength;
+		}
+	}
+	if (weightSum > 1e-5f) {
+		info.color = { weightedColor.x / weightSum, weightedColor.y / weightSum, weightedColor.z / weightSum };
+	}
+	return info;
+}
+
 bool EditorSuite::NeedsReleaseSceneGbuffer() const
 {
 	// Enabled in Release when any active screen graph reads Scene Normal / Material Flags,
-	// when ambient-only SSAO / SSR reads scene normals & ambient, or when lit/angle-faded decals exist.
+	// when ambient-only SSAO / SSR / SSS reads scene normals & ambient, or when lit/angle-faded decals exist.
 	if (postProcess_.AnyEffectReadsNormals()
 		|| (postSettings_.enabled && postSettings_.ssao && postSettings_.aoOnlyAmbient)
-		|| (postSettings_.enabled && postSettings_.ssr)) {
+		|| (postSettings_.enabled && postSettings_.ssr)
+		|| ScanSceneSubsurface().active) {
 		return true;
 	}
 	for (const GameObject& obj : gameObjects_) {

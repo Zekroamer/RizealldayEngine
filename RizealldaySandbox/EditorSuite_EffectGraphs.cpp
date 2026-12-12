@@ -396,6 +396,16 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 			entry.castsShadow = castsShadow;
 			entry.readsScene = code.stages[0].readsScene;
 			entry.usesObjectRandom = code.stages[0].usesObjectRandom || (code.stages.size() > 1 && code.stages[1].usesObjectRandom);
+			entry.usesSubsurface = false;
+			entry.subsurfaceColor = { 1.0f, 0.35f, 0.2f };
+			if (outputNode != graph.nodes.end()) {
+				const auto sssIt = outputNode->values.find("Subsurface");
+				entry.usesSubsurface = (sssIt != outputNode->values.end() && sssIt->second.x >= 0.5f);
+				const auto colIt = outputNode->values.find("Subsurface Color");
+				if (colIt != outputNode->values.end()) {
+					entry.subsurfaceColor = { colIt->second.x, colIt->second.y, colIt->second.z };
+				}
+			}
 			const auto bounds = moves ? outputNode->values.find("Offset Bounds") : outputNode->values.end();
 			entry.offsetBounds = !moves ? 0.0f : (bounds != outputNode->values.end() ? (std::max)(bounds->second.x, 0.0f) : 1.0f);
 			entry.vatDuration = 0.0f;

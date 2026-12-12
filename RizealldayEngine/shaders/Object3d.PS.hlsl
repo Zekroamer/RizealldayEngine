@@ -23,7 +23,7 @@ struct Material
     float32_t normalStrength;
     float32_t emissiveStrength;
     float32_t3 emissiveColor;
-    float32_t pad2;
+    float32_t subsurface;
     // Stylized Material (lightingType 7, Tickets 06-09); keep math/VertexData.h in sync
     float32_t4 stylizedKeyDirAndFlags;
     float32_t4 stylizedKeyColorAndPart;
@@ -341,6 +341,7 @@ struct MeshSurface
     float32_t3 emissive;
     int32_t unlit;        // 1 = base color + emissive is the final colour
     int32_t receivesSsr;  // 1 = sets kMaterialFlagReceivesSsr (Ticket 18)
+    int32_t subsurface;   // 1 = sets kMaterialFlagSkinSss (Ticket 22)
 };
 MeshSurface MeshGraphSurface(VertexShaderOutput input);
 #endif
@@ -407,10 +408,18 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
     {
         materialFlags |= kMaterialFlagReceivesSsr;
     }
+    if (surface.subsurface != 0)
+    {
+        materialFlags |= kMaterialFlagSkinSss;
+    }
 #else
     if (isPbr && roughness < 0.85f)
     {
         materialFlags |= kMaterialFlagReceivesSsr;
+    }
+    if (gMaterial.subsurface > 0.001f)
+    {
+        materialFlags |= kMaterialFlagSkinSss;
     }
 #endif
     output.normal = PackSceneNormal(N, roughness, materialFlags);

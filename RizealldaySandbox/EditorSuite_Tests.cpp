@@ -6124,6 +6124,8 @@ const char* const kRenderBaselineFile = "Tests/Baselines/render_scene.json";
 std::vector<float> gCapturedRowMeans;
 /// Maximum RGB channel value across the upper half of the last capture (e.g. night star pixels)
 uint8_t gCapturedTopMaxChannel = 0;
+/// Middle horizontal row RGB (0..255) of the last capture for fine horizontal edge/terminator checks
+std::vector<Vector3> gCapturedCenterRowRgb;
 
 /// Renders one real frame and returns the Game view as average RGB (0..255) per grid cell.
 /// A coarse grid survives the small rasterization differences between a GPU and WARP.
@@ -6147,11 +6149,20 @@ std::vector<float> CaptureViewSignature(EditorSuite& s, RenderTexture& rt)
 	if (FAILED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&pixels))))) return {};
 	gCapturedRowMeans.assign(rt.GetHeight(), 0.0f);
 	gCapturedTopMaxChannel = 0;
+	gCapturedCenterRowRgb.assign(rt.GetWidth(), Vector3{ 0.0f, 0.0f, 0.0f });
+	const uint32_t midY = rt.GetHeight() / 2;
 	for (uint32_t y = 0; y < rt.GetHeight(); ++y) {
 		const uint8_t* row = pixels + y * rowPitch;
 		double rowSum = 0.0;
 		for (uint32_t x = 0; x < rt.GetWidth(); ++x) {
 			rowSum += row[x * 4 + 1];
+			if (y == midY) {
+				gCapturedCenterRowRgb[x] = {
+					static_cast<float>(row[x * 4 + 0]),
+					static_cast<float>(row[x * 4 + 1]),
+					static_cast<float>(row[x * 4 + 2])
+				};
+			}
 			if (y < rt.GetHeight() / 2) {
 				const uint8_t peak = (std::max)({ row[x * 4 + 0], row[x * 4 + 1], row[x * 4 + 2] });
 				if (peak > gCapturedTopMaxChannel) gCapturedTopMaxChannel = peak;
@@ -23669,6 +23680,206 @@ TEST_CASE(Render, CascadeShadowBorderBlendsSmoothly)
 	}
 	CHECK_MSG(maxRowJump < 6.0f,
 		std::format("cascade border across floor should blend smoothly (maxRowJump={:.2f})", maxRowJump));
+}
+
+// ===========================================================================
+// Ticket 22: Screen-space subsurface scattering for skin
+// ===========================================================================
+
+TEST_CASE(Render, SubsurfaceScatteringWidensTerminatorAndLeavesNonSssUnchanged)
+{
+	// Sphere on the left with hard directional terminator (Stylized Material for razor-sharp step) + plain non-SSS cube on the right.
+	// With SSS on, the terminator gradient must widen and the shadow side near the terminator must show r > g,
+	// while the non-SSS cube must remain pixel-identical.
+	s.NewScene();
+	A::Objects(s).clear();
+	A::State(s) = EditorSceneState::Play;
+	PostProcessSettings& post = A::PostSettings(s);
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.fxaa = false;
+	post.environmentIntensity = 0.0f;
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.0f, 0.0f, 0.0f, 1.0f });
+
+	if (A::Lights(s)) {
+		A::Lights(s)->ClearLights();
+		A::Lights(s)->SetAmbientColor({ 0.0f, 0.0f, 0.0f });
+		A::Lights(s)->SetAmbientIntensity(0.0f);
+		DirectionalLightData& dl = A::Lights(s)->GetDirectionalLight();
+		dl.active = 1;
+		dl.direction = { 1.0f, 0.0f, 0.0f }; // light travels toward +X => -X face is lit, +X face is shadowed
+		dl.color = { 1.0f, 1.0f, 1.0f, 1.0f };
+		dl.intensity = 1.0f;
+		A::Lights(s)->SetShadowActive(0);
+		A::Lights(s)->Update();
+	}
+
+	const uint32_t sphereId = s.CreateSphere("SkinSphere", { -1.1f, 0.0f, 0.0f }).id;
+	GameObject* sphere = s.FindGameObjectById(sphereId, false);
+	REQUIRE(sphere != nullptr);
+	sphere->scale = { 1.2f, 1.2f, 1.2f };
+	sphere->materialColor = { 0.9f, 0.9f, 0.9f, 1.0f };
+	REQUIRE(s.AddComponentByName(*sphere, kStylizedMaterialComponent));
+	auto* st = sphere->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+	REQUIRE(st != nullptr);
+	st->part = static_cast<int>(StylizedPart::Body);
+	st->shadowTint = { 0.001f, 0.001f, 0.001f };
+	st->midTint = { 0.9f, 0.9f, 0.9f };
+	st->litTint = { 0.9f, 0.9f, 0.9f };
+	st->shadowToMid = 0.0f;
+	st->midToLit = 0.5f;
+	st->softness = 0.005f;
+	st->terminatorStrength = 0.0f;
+	st->rimStrength = 0.0f;
+	st->ambientStrength = 0.0f;
+	st->subsurface = 0.0f;
+	st->subsurfaceColor = { 1.0f, 0.30f, 0.15f };
+
+	// Plain non-SSS cube placed to the right of the sphere
+	const uint32_t cubeId = s.CreateCube("PlainCube", { 1.5f, 0.0f, 0.0f }).id;
+	GameObject* cube = s.FindGameObjectById(cubeId, false);
+	REQUIRE(cube != nullptr);
+	cube->scale = { 1.1f, 1.1f, 1.1f };
+	cube->isLit = false;
+	cube->lightingType = 0;
+	cube->materialColor = { 0.35f, 0.65f, 0.55f, 1.0f };
+
+	s.UpdateWorldMatrices();
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.1f, 0.0f, -4.8f }, { 0.0f, 0.0f, 0.0f });
+
+	CHECK(!A::NeedsReleaseSceneGbuffer(s));
+	const std::vector<float> offSig = CaptureGameViewSignature(s);
+	const std::vector<Vector3> offRow = gCapturedCenterRowRgb;
+	REQUIRE(!offSig.empty());
+	REQUIRE(offRow.size() > 100);
+
+	// Enable SSS on the sphere
+	st->subsurface = 1.0f;
+	CHECK(A::NeedsReleaseSceneGbuffer(s));
+	const std::vector<float> onSig = CaptureGameViewSignature(s);
+	const std::vector<Vector3> onRow = gCapturedCenterRowRgb;
+	REQUIRE(onSig.size() == offSig.size());
+	REQUIRE(onRow.size() == offRow.size());
+
+	// Measure horizontal terminator transition width on the left half (where the sphere sits)
+	const size_t w = offRow.size();
+	const size_t sphereMaxX = w / 2;
+	auto measureTerminator = [&](const std::vector<Vector3>& row, int& outHighX, int& outLowX) {
+		float peak = 0.0f;
+		int peakX = -1;
+		for (size_t x = 0; x < sphereMaxX; ++x) {
+			if (row[x].x > peak) { peak = row[x].x; peakX = static_cast<int>(x); }
+		}
+		outHighX = peakX;
+		outLowX = peakX;
+		if (peakX < 0 || peak < 50.0f) return;
+		const float hiThresh = peak * 0.80f;
+		const float loThresh = peak * 0.15f;
+		for (int x = peakX; x < static_cast<int>(sphereMaxX); ++x) {
+			if (row[x].x >= hiThresh) outHighX = x;
+			if (row[x].x >= loThresh) outLowX = x;
+		}
+	};
+	int offHi = 0, offLo = 0, onHi = 0, onLo = 0;
+	measureTerminator(offRow, offHi, offLo);
+	measureTerminator(onRow, onHi, onLo);
+	const int offWidth = offLo - offHi;
+	const int onWidth = onLo - onHi;
+	CHECK_MSG(onWidth > offWidth + 2,
+		std::format("SSS-on terminator gradient width ({}) should be wider than SSS-off ({}) [hi {}->{}, lo {}->{}]",
+			onWidth, offWidth, offHi, onHi, offLo, onLo));
+
+	// On the shadow side right past the off-state terminator, red must scatter farther than green (r > g)
+	int warmPixels = 0;
+	float maxRedMinusGreen = -999.0f;
+	for (int x = offLo + 1; x <= (std::min)(onLo + 4, static_cast<int>(sphereMaxX) - 1); ++x) {
+		const float diff = onRow[x].x - onRow[x].y;
+		if (diff > maxRedMinusGreen) maxRedMinusGreen = diff;
+		if (onRow[x].x > onRow[x].y + 4.0f && onRow[x].x > offRow[x].x + 4.0f) {
+			++warmPixels;
+		}
+	}
+	CHECK_MSG(warmPixels >= 2 && maxRedMinusGreen > 6.0f,
+		std::format("shadow side near terminator should show warm scatter (r > g): warmPixels={}, max(r-g)={:.1f}",
+			warmPixels, maxRedMinusGreen));
+
+	// Non-SSS cube on the right half must remain unchanged
+	float cubeMaxDiff = 0.0f;
+	int cubePixelCount = 0;
+	for (size_t x = w * 60 / 100; x < w * 90 / 100; ++x) {
+		if (offRow[x].y > 80.0f) {
+			++cubePixelCount;
+			cubeMaxDiff = (std::max)(cubeMaxDiff, std::abs(onRow[x].x - offRow[x].x));
+			cubeMaxDiff = (std::max)(cubeMaxDiff, std::abs(onRow[x].y - offRow[x].y));
+			cubeMaxDiff = (std::max)(cubeMaxDiff, std::abs(onRow[x].z - offRow[x].z));
+		}
+	}
+	CHECK_MSG(cubePixelCount >= 10 && cubeMaxDiff < 0.5f,
+		std::format("non-SSS cube pixels must be unchanged (pixels={}, maxDiff={:.2f})", cubePixelCount, cubeMaxDiff));
+
+	// Verify PBR Material subsurface opt-in also warms a PBR sphere's terminator
+	sphere->components.Remove(kStylizedMaterialComponent);
+	REQUIRE(s.AddComponentByName(*sphere, "PBR Material"));
+	auto* pbr = sphere->components.Get<PbrMaterialComponent>("PBR Material");
+	REQUIRE(pbr != nullptr);
+	pbr->roughness = 0.85f;
+	pbr->metallic = 0.0f;
+	pbr->subsurface = 0.0f;
+	pbr->subsurfaceColor = { 1.0f, 0.30f, 0.15f };
+	CHECK(!A::NeedsReleaseSceneGbuffer(s));
+	const std::vector<float> pbrOff = CaptureGameViewSignature(s);
+	const std::vector<Vector3> pbrOffRow = gCapturedCenterRowRgb;
+	pbr->subsurface = 1.0f;
+	CHECK(A::NeedsReleaseSceneGbuffer(s));
+	const std::vector<float> pbrOn = CaptureGameViewSignature(s);
+	const std::vector<Vector3> pbrOnRow = gCapturedCenterRowRgb;
+	REQUIRE(pbrOff.size() == pbrOn.size());
+	float pbrWarmDelta = 0.0f;
+	for (size_t x = 0; x < sphereMaxX; ++x) {
+		if (pbrOffRow[x].x < 8.0f && pbrOnRow[x].x > pbrOnRow[x].y + 3.0f) {
+			pbrWarmDelta = (std::max)(pbrWarmDelta, pbrOnRow[x].x - pbrOnRow[x].y);
+		}
+	}
+	CHECK_MSG(pbrWarmDelta > 3.0f,
+		std::format("PBR Material subsurface should scatter warm red light into shadow side (max r-g={:.1f})", pbrWarmDelta));
+}
+
+TEST_CASE(Render, SubsurfaceOptInMeshGraphAndSerialization)
+{
+	s.NewScene();
+	// 1. Mesh Graph "Mesh Output" Subsurface = On compiles and sets usesSubsurface
+	NodeGraph graph = MakeMeshTemplate("Blank");
+	auto outIt = std::find_if(graph.nodes.begin(), graph.nodes.end(), [](const GraphNode& n) { return n.type == "Mesh Output"; });
+	REQUIRE(outIt != graph.nodes.end());
+	outIt->values["Subsurface"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	outIt->values["Subsurface Color"] = { 0.9f, 0.25f, 0.15f, 1.0f };
+	const GraphStagesCode code = GenerateGraphStages(graph, NodeLibrary::Effects());
+	REQUIRE(code.ok);
+	CHECK(code.stages[0].body.find("subsurface = 1;") != std::string::npos);
+
+	const std::filesystem::path graphPath = A::TempRoot() / "sss_mesh.vfxmesh.json";
+	{
+		std::ofstream out(graphPath, std::ios::trunc);
+		out << graph.ToJson();
+	}
+	const EffectMaterialEntry* entry = s.GetMeshMaterial(graphPath.string());
+	REQUIRE(entry != nullptr);
+	CHECK_MSG(entry->ok, entry->errors.empty() ? std::string("ok") : entry->errors.front().message);
+	CHECK(entry->usesSubsurface);
+	CHECK(std::abs(entry->subsurfaceColor.x - 0.9f) < 1e-4f);
+
+	const uint32_t meshObjId = s.CreateSphere("GraphSkin", { 0.0f, 0.0f, 0.0f }).id;
+	GameObject* meshObj = s.FindGameObjectById(meshObjId, false);
+	REQUIRE(meshObj != nullptr);
+	REQUIRE(s.AddComponentByName(*meshObj, kMeshMaterialComponent));
+	auto* mm = meshObj->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	REQUIRE(mm != nullptr);
+	strncpy_s(mm->graph, graphPath.string().c_str(), _TRUNCATE);
+	CHECK(A::NeedsReleaseSceneGbuffer(s));
 }
 
 int EditorSuite::RunSelfTests(const std::string& filter)

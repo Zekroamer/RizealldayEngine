@@ -37,7 +37,7 @@ struct Material {
 	float normalStrength = 1.0f;
 	float emissiveStrength = 0.0f;
 	Vector3 emissiveColor = { 1.0f, 1.0f, 1.0f };
-	float pad2 = 0.0f;
+	float subsurface = 0.0f; // Ticket 22: screen-space subsurface scattering opt-in (> 0 sets kMaterialFlagSkinSss)
 	// Stylized Material (lightingType 7, Tickets 06-09); keep Object3d.PS.hlsl in sync
 	Vector4 stylizedKeyDirAndFlags{ 0.0f, 1.0f, 0.0f, 1.0f };           // xyz = unit toward key light, w = receiveShadow (0/1)
 	Vector4 stylizedKeyColorAndPart{ 1.0f, 1.0f, 1.0f, 0.0f };          // xyz = key light color * intensity, w = part (0..3)

@@ -337,6 +337,8 @@ struct EffectMaterialEntry {
 	bool castsShadow = true;             // mesh graphs: see-through ones may cast nothing
 	bool readsScene = false;             // mesh graphs: samples opaque scene color/depth copy (triggers copy when translucent & visible)
 	bool usesObjectRandom = false;       // mesh graphs: reads Object Random (fills MeshGraphConstants::vat.w per object id)
+	bool usesSubsurface = false;         // mesh graphs: Mesh Output "Subsurface" = On (Ticket 22)
+	Vector3 subsurfaceColor{ 1.0f, 0.35f, 0.2f }; // mesh graphs: Mesh Output "Subsurface Color"
 	float offsetBounds = 0.0f;           // mesh graphs with a Vertex offset: how far it may move the mesh (culling)
 	float vatDuration = 0.0f;            // mesh graphs with a VAT Sample: seconds of one pass (0 = no VAT)
 	int screenPasses = 1;                // screen graphs: Screen Output "Passes"
@@ -1602,6 +1604,12 @@ private:
 	float GetTimeOfDay() const { return skybox_.GetProcedural().timeOfDay; }
 	void SyncSunToTimeOfDay();
 	bool NeedsReleaseSceneGbuffer() const;
+	struct SceneSubsurfaceInfo {
+		bool active = false;
+		float strength = 0.0f;
+		Vector3 color{ 1.0f, 0.35f, 0.2f };
+	};
+	SceneSubsurfaceInfo ScanSceneSubsurface() const;
 	D3D12_GPU_DESCRIPTOR_HANDLE RenderCharacterDepthPrepass(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target, uint32_t viewIndex, bool evaluateBones);
 	D3D12_GPU_DESCRIPTOR_HANDLE BindViewTextures(uint32_t viewIndex, const RenderTexture& target, bool includeOpaqueCopy = false, ID3D12Resource* historyRes = nullptr);
 	ViewTextures viewTextures_{};
