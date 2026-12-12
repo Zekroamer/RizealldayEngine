@@ -25,6 +25,7 @@ void EditorSuite::StartPlayMode()
 	playModeStartDirty_ = isSceneDirty_;
 	playModePostSettings_ = postSettings_;
 	playModeSceneScreenEffects_ = sceneScreenEffects_;
+	ResetExposure();
 	DestroyAllScriptInstances();
 	sceneState_ = EditorSceneState::Play;
 	timeScale_ = 1.0f;
@@ -154,6 +155,7 @@ void EditorSuite::StopPlayMode()
 	isSceneDirty_ = playModeStartDirty_; // what scripts did (AddComponent, AttachToBone, ...) is gone with the run
 	postSettings_ = playModePostSettings_; // scripts may have changed the look
 	sceneScreenEffects_ = playModeSceneScreenEffects_;
+	ResetExposure();
 
 	// 3. Re-create Edit-mode script instances so Inspector can display exposed fields
 	EnsureEditModeScriptInstances();

@@ -41,6 +41,16 @@ struct PostProcessSettings {
 	float fogDensity = 0.02f;
 	float fogHeight = 0.0f;        // world height where it is as dense as fogDensity
 	float fogHeightFalloff = 0.1f; // how fast it thins out above that; 0 = the same everywhere
+	// Auto exposure / eye adaptation (Ticket 14, default off so old scenes and Baseline.* stay unchanged)
+	bool autoExposure = false;
+	float exposureCompensation = 0.0f; // EV offset (-5..+5)
+	float minEV = -6.0f;
+	float maxEV = 8.0f;
+	float adaptSpeedUp = 1.5f;   // seconds to brighten when entering dark areas
+	float adaptSpeedDown = 0.8f; // seconds to darken when entering bright areas
+	float lowPercent = 0.50f;    // lower histogram percentile cutoff (0..1)
+	float highPercent = 0.95f;   // upper histogram percentile cutoff (0..1)
+	float centerWeight = 2.5f;   // centre-weighted metering multiplier (>= 1)
 };
 
 /// HDR scene -> 8-bit output. Knows nothing about the editor: it takes textures and settings.
@@ -102,7 +112,12 @@ public:
 	void Resize(uint32_t width, uint32_t height);
 
 	/// Runs screen effects, bloom and (when needed) the first half of FXAA. `scene` must have finished rendering.
-	void Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene, const PostProcessSettings& settings, float gameTime);
+	/// `realDeltaTime` is unscaled wall/frame delta (not paused by Hitstop) used by auto-exposure eye adaptation.
+	void Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene, const PostProcessSettings& settings, float gameTime, float realDeltaTime = 1.0f / 60.0f);
+	/// Jumps auto exposure straight to the target on the next Prepare (scene load, camera cut, scripts, Timeline).
+	void ResetExposure() { exposureResetPending_ = true; }
+	/// Latest GPU-adapted exposure multiplier (updated with zero stall via double-buffered 4-byte readback).
+	float GetCurrentExposure() const { return lastAdaptedExposure_; }
 	/// Draws the result of the last Prepare into the bound target (sRGB 8-bit with a D24S8 depth buffer)
 	void Composite(ID3D12GraphicsCommandList* cmdList);
 	/// Shows `scene` unchanged in the bound target (Scene view, previews): no Prepare needed.
@@ -187,6 +202,9 @@ private:
 	Target& FreeEffectTarget(D3D12_GPU_DESCRIPTOR_HANDLE a, D3D12_GPU_DESCRIPTOR_HANDLE b);
 
 	void CreateRootSignature();
+	void CreateAutoExposureResources(DXCManager* dxc);
+	void RunAutoExposure(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* sourceResource, D3D12_GPU_DESCRIPTOR_HANDLE source, uint32_t width, uint32_t height,
+		const PostProcessSettings& settings, float realDeltaTime);
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreatePso(IDxcBlob* ps, DXGI_FORMAT format, bool withDepthFormat, bool additive, IDxcBlob* vsOverride = nullptr);
 	void CreateTarget(Target& target, uint32_t rtvIndex, uint32_t width, uint32_t height, DXGI_FORMAT format);
 	void ReleaseTarget(Target& target);
@@ -203,6 +221,17 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature_;
 	Microsoft::WRL::ComPtr<IDxcBlob> vertexShader_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> compositeFinal_, compositeTemp_, compositeToEffect_, fxaaFinal_, bloomDown_, bloomUp_, ssaoPass_, ssaoBlur_;
+	// Auto exposure compute pipeline + 64-bin histogram + 1-float adapted exposure buffer (Ticket 14)
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> autoExposureRootSignature_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> autoExposureHistPso_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> autoExposureAdaptPso_;
+	Microsoft::WRL::ComPtr<ID3D12Resource> histogramBuffer_;
+	Microsoft::WRL::ComPtr<ID3D12Resource> exposureBuffer_;
+	D3D12_RESOURCE_STATES exposureBufferState_ = D3D12_RESOURCE_STATE_COMMON;
+	Microsoft::WRL::ComPtr<ID3D12Resource> exposureReadback_[2];
+	bool exposureReadbackValid_[2] = {};
+	bool exposureResetPending_ = true;
+	float lastAdaptedExposure_ = 1.0f;
 	std::map<std::wstring, Microsoft::WRL::ComPtr<ID3D12PipelineState>> effectPsos_;
 	ScreenEffect effects_[kEffectPasses];
 

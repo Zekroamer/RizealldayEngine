@@ -148,6 +148,7 @@ void EditorSuite::UpdateTimelines(float deltaTime)
 			++timelineEventsFired_;
 			if (event->name == "CaptureScreen") CaptureScreen();
 			else if (event->name == "ReleaseCapturedScreen") ReleaseCapturedScreen();
+			else if (event->name == "ResetExposure") ResetExposure();
 			DispatchScriptAnimationEvent(ownerId, event->name.c_str());
 		}
 	}

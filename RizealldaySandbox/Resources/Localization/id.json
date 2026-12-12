@@ -2109,5 +2109,20 @@
 	"LUT Grade": "Gradasi LUT",
 	"Burn Transition": "Transisi Bakar",
 	"Wipe Transition": "Transisi Sapuan",
-	"Hit Invert": "Inversi Pukulan"
+	"Hit Invert": "Inversi Pukulan",
+	"Auto Exposure": "Eksposur Otomatis",
+	"Adapts exposure to scene brightness like the human eye": "Menyesuaikan eksposur dengan kecerahan scene seperti mata manusia",
+	"Exposure Compensation (EV)": "Kompensasi Eksposur (EV)",
+	"Min EV": "EV Minimum",
+	"Max EV": "EV Maksimum",
+	"Adapt Speed Up": "Kecepatan Adaptasi Terang",
+	"Seconds to brighten when entering a dark area": "Detik untuk menerangkan saat masuk ke area gelap",
+	"Adapt Speed Down": "Kecepatan Adaptasi Gelap",
+	"Seconds to darken when entering a bright area": "Detik untuk menggelapkan saat masuk ke area terang",
+	"Low Percent": "Persen Bawah",
+	"High Percent": "Persen Atas",
+	"Center Weight": "Bobot Tengah",
+	"How much more the center of the screen counts than the edges": "Seberapa besar pengaruh bagian tengah layar dibanding tepi",
+	"Reset Exposure": "Reset Eksposur",
+	"Jump straight to the current scene brightness (useful after moving the camera)": "Langsung menyesuaikan ke kecerahan scene saat ini (berguna setelah kamera berpindah)"
 }

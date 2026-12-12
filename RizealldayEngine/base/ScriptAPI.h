@@ -127,6 +127,15 @@ struct ScriptPostProcess {
 	float fogDensity = 0.02f;
 	float fogHeight = 0.0f;
 	float fogHeightFalloff = 0.1f;
+	bool autoExposure = false;
+	float exposureCompensation = 0.0f;
+	float minEV = -6.0f;
+	float maxEV = 8.0f;
+	float adaptSpeedUp = 1.5f;
+	float adaptSpeedDown = 0.8f;
+	float lowPercent = 0.50f;
+	float highPercent = 0.95f;
+	float centerWeight = 2.5f;
 };
 
 /// Mesh Renderer settings readable/writable from scripts (hit flash, fade, hide)
@@ -422,12 +431,16 @@ struct EngineAPI {
 	void (*captureScreen)(void* ctx) = nullptr;
 	void (*releaseCapturedScreen)(void* ctx) = nullptr;
 	bool (*isScreenCaptured)(void* ctx) = nullptr;
+
+	// Auto exposure (API v21): jump straight to target on camera cuts and read the current adapted multiplier
+	void (*resetExposure)(void* ctx) = nullptr;
+	float (*getCurrentExposure)(void* ctx) = nullptr;
 };
 
 /// Engine <-> GameScripts.dll compatibility check. Bump kScriptApiVersion when the meaning of the API changes;
 /// layout changes of EngineAPI / ScriptGameObjectView / ScriptBase are caught automatically by the sizes.
 /// The fingerprint is defined at the end of this header (it needs the complete ScriptBase).
-constexpr uint32_t kScriptApiVersion = 20; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity, 20: CaptureScreen / ReleaseCapturedScreen / IsScreenCaptured
+constexpr uint32_t kScriptApiVersion = 21; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity, 20: CaptureScreen / ReleaseCapturedScreen / IsScreenCaptured, 21: auto exposure fields + ResetExposure / GetCurrentExposure
 
 /// Size of the UI canvas used by the UI* helpers (stretched over the game view)
 constexpr float kUICanvasWidth = 1280.0f;
@@ -931,6 +944,14 @@ public:
 	}
 	bool IsScreenCaptured() const {
 		return engineApi_ && engineApi_->isScreenCaptured && engineApi_->isScreenCaptured(engineApi_->hostContext);
+	}
+	/// Jumps auto exposure straight to the current scene's brightness on the next frame (call on camera cuts)
+	void ResetExposure() const {
+		if (engineApi_ && engineApi_->resetExposure) engineApi_->resetExposure(engineApi_->hostContext);
+	}
+	/// Current exposure multiplier (adapted multiplier when auto exposure is on, else postSettings.exposure)
+	float GetCurrentExposure() const {
+		return (engineApi_ && engineApi_->getCurrentExposure) ? engineApi_->getCurrentExposure(engineApi_->hostContext) : 1.0f;
 	}
 
 	// ---- Gamepad ------------------------------------------------------------

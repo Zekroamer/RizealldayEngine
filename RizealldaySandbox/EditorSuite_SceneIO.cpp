@@ -205,6 +205,15 @@ void EditorSuite::WriteSceneSettingsJson(void* outJson) const
 	post["fogDensity"] = Num(postSettings_.fogDensity);
 	post["fogHeight"] = Num(postSettings_.fogHeight);
 	post["fogHeightFalloff"] = Num(postSettings_.fogHeightFalloff);
+	post["autoExposure"] = postSettings_.autoExposure;
+	post["exposureCompensation"] = Num(postSettings_.exposureCompensation);
+	post["minEV"] = Num(postSettings_.minEV);
+	post["maxEV"] = Num(postSettings_.maxEV);
+	post["adaptSpeedUp"] = Num(postSettings_.adaptSpeedUp);
+	post["adaptSpeedDown"] = Num(postSettings_.adaptSpeedDown);
+	post["lowPercent"] = Num(postSettings_.lowPercent);
+	post["highPercent"] = Num(postSettings_.highPercent);
+	post["centerWeight"] = Num(postSettings_.centerWeight);
 	// The scene's own screen effects, in drawing order (a graph also by GUID, so a moved file is still found)
 	if (!sceneScreenEffects_.empty()) {
 		Json list = Json::array();
@@ -582,6 +591,7 @@ void EditorSuite::ReadSceneSettingsJson(const void* json)
 
 	// Scenes saved before post-processing existed keep their look: no key = off
 	postSettings_ = PostProcessSettings{};
+	ResetExposure();
 	sceneScreenEffects_.clear();
 	if (const Json* post = SceneJson::Find(root, "postProcess"); post && post->is_object()) {
 		SceneJson::Read(*post, "enabled", postSettings_.enabled);
@@ -607,6 +617,15 @@ void EditorSuite::ReadSceneSettingsJson(const void* json)
 		SceneJson::Read(*post, "fogDensity", postSettings_.fogDensity);
 		SceneJson::Read(*post, "fogHeight", postSettings_.fogHeight);
 		SceneJson::Read(*post, "fogHeightFalloff", postSettings_.fogHeightFalloff);
+		SceneJson::Read(*post, "autoExposure", postSettings_.autoExposure);
+		SceneJson::Read(*post, "exposureCompensation", postSettings_.exposureCompensation);
+		SceneJson::Read(*post, "minEV", postSettings_.minEV);
+		SceneJson::Read(*post, "maxEV", postSettings_.maxEV);
+		SceneJson::Read(*post, "adaptSpeedUp", postSettings_.adaptSpeedUp);
+		SceneJson::Read(*post, "adaptSpeedDown", postSettings_.adaptSpeedDown);
+		SceneJson::Read(*post, "lowPercent", postSettings_.lowPercent);
+		SceneJson::Read(*post, "highPercent", postSettings_.highPercent);
+		SceneJson::Read(*post, "centerWeight", postSettings_.centerWeight);
 		if (const Json* list = SceneJson::Find(*post, "screenEffects"); list && list->is_array()) {
 			for (const Json& item : *list) {
 				if (!item.is_object() || sceneScreenEffects_.size() >= PostProcess::kMaxStackEffects) continue;
@@ -1188,6 +1207,7 @@ void EditorSuite::NewScene()
 	skybox_.SetExposure(1.0f);
 
 	postSettings_ = PostProcessSettings{};
+	ResetExposure();
 	sceneScreenEffects_.clear();
 	postSettings_.enabled = true; // new scenes start with the filmic look
 	postSettings_.ssao = true;

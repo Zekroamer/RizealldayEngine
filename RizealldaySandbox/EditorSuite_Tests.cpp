@@ -41,6 +41,7 @@
 #include "Terrain.h"
 #include "math/GerstnerWave.h"
 #include "math/StylizedMath.h"
+#include "render/AutoExposureMath.h"
 #include "base/DXCManager.h"
 #include <random>
 #include <set>
@@ -287,6 +288,9 @@ struct EditorSuiteTestAccess {
 		s.openFileRecord_.text = saved;
 	}
 	static PostProcessSettings& PostSettings(EditorSuite& s) { return s.postSettings_; }
+	static float& DeltaTime(EditorSuite& s) { return s.currentDeltaTime_; }
+	static void ResetExposure(EditorSuite& s) { s.ResetExposure(); }
+	static float CurrentExposure(const EditorSuite& s) { return s.GetCurrentExposure(); }
 	static bool LogHas(const EditorSuite& s, const std::string& part)
 	{
 		for (const auto& entry : s.consoleLogs_) if (entry.message.find(part) != std::string::npos) return true;
@@ -22210,6 +22214,188 @@ TEST_CASE(GameUI, ScriptApiChangesWhatIsDrawn)
 	CHECK(api.uiSetImage(host, "Icon", "Resources/circle.png"));
 	CHECK(std::string(s.FindGameObjectById(imageId, false)->components.Get<UIImageComponent>(kUIImageComponent)->texture) == "Resources/circle.png");
 	A::RecordGameViewRect(s, 0.0f, 0.0f);
+}
+
+TEST_CASE(Math, AutoExposurePercentileIgnoresOutliersAndAdapts)
+{
+	(void)s;
+	// 64-bin synthetic histogram: 20% pitch-black outliers (bin 0), 3% blinding sun outliers (bin 63),
+	// and 77% mid-tone pixels concentrated in bin 30. Default [50%, 95%] must land strictly inside bin 30.
+	uint32_t hist[AutoExposureMath::kHistogramBins] = {};
+	hist[0] = 2000u;
+	hist[30] = 7700u;
+	hist[63] = 300u;
+
+	const float expectedBin30Log = AutoExposureMath::kMinLogLum + ((30.0f + 0.5f) / static_cast<float>(AutoExposureMath::kHistogramBins)) * (AutoExposureMath::kMaxLogLum - AutoExposureMath::kMinLogLum);
+	const float avgLog = AutoExposureMath::ComputePercentileLogLuminance(hist, 0.50f, 0.95f);
+	CHECK_NEAR(avgLog, expectedBin30Log, 1e-4f);
+
+	// Even doubling the extreme outlier bins within [0..50%) and (95%..100%] must not move the average
+	hist[0] = 4000u;
+	hist[30] = 5600u;
+	hist[63] = 400u;
+	CHECK_NEAR(AutoExposureMath::ComputePercentileLogLuminance(hist, 0.50f, 0.95f), expectedBin30Log, 1e-4f);
+
+	// Target exposure: clamping to [minEV, maxEV] and EV compensation (+1 EV doubles exposure)
+	const float baseExp = AutoExposureMath::TargetExposureFromLogLum(0.0f, -6.0f, 8.0f, 0.0f);
+	const float plus1Ev = AutoExposureMath::TargetExposureFromLogLum(0.0f, -6.0f, 8.0f, 1.0f);
+	CHECK_NEAR(baseExp, AutoExposureMath::kTargetKeyLuminance, 1e-4f);
+	CHECK_NEAR(plus1Ev, baseExp * 2.0f, 1e-4f);
+	CHECK_NEAR(
+		AutoExposureMath::TargetExposureFromLogLum(-20.0f, -6.0f, 8.0f, 0.0f),
+		AutoExposureMath::TargetExposureFromLogLum(-6.0f, -6.0f, 8.0f, 0.0f),
+		1e-4f);
+
+	// Exponential adaptation: reset jumps straight to target; up and down speeds differ
+	CHECK_NEAR(AutoExposureMath::AdaptExposure(0.1f, 4.0f, 0.016f, 1.5f, 0.8f, true), 4.0f, 1e-4f);
+	const float adaptedUp = AutoExposureMath::AdaptExposure(1.0f, 4.0f, 0.5f, 2.0f, 0.5f, false);
+	const float adaptedDown = AutoExposureMath::AdaptExposure(4.0f, 1.0f, 0.5f, 2.0f, 0.5f, false);
+	CHECK(adaptedUp > 1.0f && adaptedUp < 4.0f);
+	CHECK(adaptedDown < 4.0f && adaptedDown > 1.0f);
+	// Faster downward tau (0.5s) moves further in EV space than slower upward tau (2.0s) in the same 0.5s
+	CHECK(std::abs(std::log2(adaptedDown) - std::log2(1.0f)) < std::abs(std::log2(adaptedUp) - std::log2(4.0f)));
+}
+
+TEST_CASE(Render, AutoExposureAdaptsDarkAndBrightToMidGrey)
+{
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 1.5f, -8.0f }, { 0.0f, 0.0f, 0.0f });
+	// Full-frame unlit wall directly in front of the game camera so every pixel has a known linear HDR luminance
+	GameObject& wall = s.CreateCube("ExposureWall", { 0.0f, 1.5f, -3.0f });
+	wall.scale = { 40.0f, 40.0f, 1.0f };
+	wall.isLit = false;
+	wall.lightingType = 0;
+
+	PostProcessSettings& post = A::PostSettings(s);
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = true;
+	post.bloom = false;
+	post.fxaa = false;
+	post.ssao = false;
+	post.exposure = 1.0f;
+	post.autoExposure = false;
+
+	// With autoExposure off, dark wall stays dark and bright wall stays near-white
+	wall.materialColor = { 0.04f, 0.04f, 0.04f, 1.0f };
+	const std::vector<float> darkOff = CaptureGameViewSignature(s);
+	CHECK(SignatureCell(darkOff, 4, 4, 1) < 80.0f);
+	CHECK_NEAR(LargestSignatureDifference(darkOff, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+
+	wall.materialColor = { 6.0f, 6.0f, 6.0f, 1.0f };
+	const std::vector<float> brightOff = CaptureGameViewSignature(s);
+	CHECK(SignatureCell(brightOff, 4, 4, 1) > 220.0f);
+
+	// Enable auto exposure with fast adaptation for test convergence
+	post.autoExposure = true;
+	post.minEV = -8.0f;
+	post.maxEV = 8.0f;
+	post.adaptSpeedUp = 0.25f;
+	post.adaptSpeedDown = 0.25f;
+	post.exposureCompensation = 0.0f;
+	A::DeltaTime(s) = 0.05f;
+
+	// 1. Bright HDR scene (linear 6.0): reset jumps straight to target -> mid-grey (~127.5 +/- 10% of 255)
+	A::ResetExposure(s);
+	std::vector<float> brightAdapted;
+	for (int i = 0; i < 4; ++i) brightAdapted = CaptureGameViewSignature(s);
+	const float brightCenter = SignatureCell(brightAdapted, 4, 4, 1);
+	CHECK_MSG(brightCenter >= 102.0f && brightCenter <= 153.0f,
+		std::format("bright scene adapted to mid-grey, got {}", brightCenter));
+	CHECK_MSG(A::CurrentExposure(s) < 0.12f,
+		std::format("bright scene readback exposure should be low, got {}", A::CurrentExposure(s)));
+
+	// 2. Switch to dark scene (linear 0.04) WITHOUT reset: first frame is still dark, then N frames adapt to mid-grey
+	wall.materialColor = { 0.04f, 0.04f, 0.04f, 1.0f };
+	const std::vector<float> darkFirst = CaptureGameViewSignature(s);
+	CHECK_MSG(SignatureCell(darkFirst, 4, 4, 1) < 70.0f,
+		std::format("first frame after dark transition should still be adapting, got {}", SignatureCell(darkFirst, 4, 4, 1)));
+
+	std::vector<float> darkAdapted;
+	for (int i = 0; i < 30; ++i) darkAdapted = CaptureGameViewSignature(s);
+	const float darkCenter = SignatureCell(darkAdapted, 4, 4, 1);
+	CHECK_MSG(darkCenter >= 102.0f && darkCenter <= 153.0f,
+		std::format("dark scene adapted to mid-grey, got {}", darkCenter));
+	CHECK_MSG(A::CurrentExposure(s) > 4.0f,
+		std::format("dark scene readback exposure should be high, got {}", A::CurrentExposure(s)));
+
+	// 3. Switch back to bright scene WITHOUT reset: adapts back down to mid-grey
+	wall.materialColor = { 6.0f, 6.0f, 6.0f, 1.0f };
+	std::vector<float> brightAgain;
+	for (int i = 0; i < 30; ++i) brightAgain = CaptureGameViewSignature(s);
+	const float brightAgainCenter = SignatureCell(brightAgain, 4, 4, 1);
+	CHECK_MSG(brightAgainCenter >= 102.0f && brightAgainCenter <= 153.0f,
+		std::format("bright scene re-adapted to mid-grey, got {}", brightAgainCenter));
+
+	// Turning autoExposure back off restores the original dark look immediately
+	post.autoExposure = false;
+	wall.materialColor = { 0.04f, 0.04f, 0.04f, 1.0f };
+	CHECK_NEAR(LargestSignatureDifference(darkOff, CaptureGameViewSignature(s)), 0.0f, 1.0f);
+}
+
+TEST_CASE(Post, AutoExposureSaveLoadPlayAndScript)
+{
+	PostProcessSettings& post = A::PostSettings(s);
+	post.enabled = true;
+	post.ssaoRadius = 1.75f;
+	post.shadowCascades = 2;
+	post.autoExposure = true;
+	post.exposureCompensation = 0.65f;
+	post.minEV = -4.5f;
+	post.maxEV = 6.5f;
+	post.adaptSpeedUp = 2.2f;
+	post.adaptSpeedDown = 0.6f;
+	post.lowPercent = 0.40f;
+	post.highPercent = 0.90f;
+	post.centerWeight = 3.25f;
+
+	// Save / load JSON round-trip
+	const std::string saved = s.SerializeSceneToString();
+	s.NewScene();
+	CHECK(!A::PostSettings(s).autoExposure);
+	CHECK(s.DeserializeSceneFromString(saved));
+	CHECK(A::PostSettings(s).autoExposure);
+	CHECK_NEAR(A::PostSettings(s).exposureCompensation, 0.65f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).minEV, -4.5f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).maxEV, 6.5f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).adaptSpeedUp, 2.2f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).adaptSpeedDown, 0.6f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).lowPercent, 0.40f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).highPercent, 0.90f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).centerWeight, 3.25f, 1e-4f);
+
+	// Play mode snapshot/restore + ScriptPostProcess must never clobber lighting quality / SSAO
+	s.StartPlayMode();
+	EngineAPI& api = A::Api(s);
+	void* host = api.hostContext;
+	ScriptPostProcess sp{};
+	CHECK(api.getPostProcess(host, &sp));
+	CHECK(sp.autoExposure);
+	CHECK_NEAR(sp.exposureCompensation, 0.65f, 1e-4f);
+	CHECK_NEAR(sp.centerWeight, 3.25f, 1e-4f);
+
+	sp.autoExposure = false;
+	sp.exposureCompensation = -1.25f;
+	sp.minEV = -7.0f;
+	sp.maxEV = 5.0f;
+	sp.adaptSpeedUp = 0.9f;
+	sp.adaptSpeedDown = 0.4f;
+	sp.lowPercent = 0.30f;
+	sp.highPercent = 0.85f;
+	sp.centerWeight = 1.5f;
+	CHECK(api.setPostProcess(host, &sp));
+	CHECK(!A::PostSettings(s).autoExposure);
+	CHECK_NEAR(A::PostSettings(s).exposureCompensation, -1.25f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).ssaoRadius, 1.75f, 1e-4f);
+	CHECK(A::PostSettings(s).shadowCascades == 2);
+
+	api.resetExposure(host);
+	CHECK_NEAR(api.getCurrentExposure(host), A::PostSettings(s).exposure, 1e-4f);
+
+	s.StopPlayMode();
+	CHECK(A::PostSettings(s).autoExposure);
+	CHECK_NEAR(A::PostSettings(s).exposureCompensation, 0.65f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).centerWeight, 3.25f, 1e-4f);
 }
 
 int EditorSuite::RunSelfTests(const std::string& filter)

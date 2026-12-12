@@ -67,6 +67,7 @@ public:
 	bool RecordAmbientReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch);
 
 	bool IsInitialized() const { return isInitialized_; }
+	ID3D12Resource* GetColorResource() const { return colorResource_.Get(); }
 	D3D12_GPU_DESCRIPTOR_HANDLE GetSrvGPUHandle() const { return srvGpuHandle_; }
 	uint32_t GetSrvIndex() const { return srvIndex_; }
 	uint32_t GetDepthSrvIndex() const { return depthSrvIndex_; }

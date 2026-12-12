@@ -717,7 +717,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		scenePostProcess_.SetViewTextures(lastViewTables_[0]);
 		scenePostProcess_.SetDebugViewMode(activeViewMode);
 		setPostCamera(scenePostProcess_, editorCamera_);
-		scenePostProcess_.Prepare(cmdList, editSceneRT_, look, static_cast<float>(gameTime_));
+		scenePostProcess_.Prepare(cmdList, editSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
 		editViewRT_.BeginRender(false);
 		scenePostProcess_.Composite(cmdList);
 	} else {
@@ -769,7 +769,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		}
 		postProcess_.SetViewTextures(lastViewTables_[1]);
 		postProcess_.SetDebugViewMode(SceneGbuffer::ViewMode::Lit);
-		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_));
+		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
 		gameViewRT_.BeginRender(false);
 		postProcess_.Composite(cmdList);
 	}
@@ -887,7 +887,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		}
 		postProcess_.SetViewTextures(lastViewTables_[1]);
 		postProcess_.SetDebugViewMode(SceneGbuffer::ViewMode::Lit);
-		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_));
+		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
 		dxCommon_->BindMainRenderTarget();
 		postProcess_.Composite(cmdList);
 	}
@@ -915,6 +915,19 @@ void EditorSuite::ReleaseCapturedScreen()
 bool EditorSuite::IsScreenCaptured() const
 {
 	return postProcess_.IsCaptured();
+}
+
+void EditorSuite::ResetExposure()
+{
+	postProcess_.ResetExposure();
+#ifdef USE_IMGUI
+	scenePostProcess_.ResetExposure();
+#endif
+}
+
+float EditorSuite::GetCurrentExposure() const
+{
+	return postSettings_.autoExposure ? postProcess_.GetCurrentExposure() : postSettings_.exposure;
 }
 
 bool EditorSuite::NeedsReleaseSceneGbuffer() const

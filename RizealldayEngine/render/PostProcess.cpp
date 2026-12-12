@@ -2,6 +2,7 @@
 #include "render/GraphPreamble.h"
 #include "base/DXCManager.h"
 #include "render/PostProcess.h"
+#include "render/AutoExposureMath.h"
 #include "base/RenderTexture.h"
 #include <algorithm>
 #include <cassert>
@@ -27,6 +28,14 @@ PostProcess::~PostProcess()
 	if (fxaaFinal_) dxCommon_->DeferRelease(fxaaFinal_);
 	if (bloomDown_) dxCommon_->DeferRelease(bloomDown_);
 	if (bloomUp_) dxCommon_->DeferRelease(bloomUp_);
+	if (autoExposureHistPso_) dxCommon_->DeferRelease(autoExposureHistPso_);
+	if (autoExposureAdaptPso_) dxCommon_->DeferRelease(autoExposureAdaptPso_);
+	if (autoExposureRootSignature_) dxCommon_->DeferRelease(autoExposureRootSignature_);
+	if (histogramBuffer_) dxCommon_->DeferRelease(histogramBuffer_);
+	if (exposureBuffer_) dxCommon_->DeferRelease(exposureBuffer_);
+	for (auto& rb : exposureReadback_) {
+		if (rb) dxCommon_->DeferRelease(rb);
+	}
 	if (rootSignature_) dxCommon_->DeferRelease(rootSignature_);
 }
 
@@ -60,6 +69,97 @@ void PostProcess::Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t 
 	bloomUp_ = CreatePso(up.Get(), DirectXCommon::kSceneColorFormat, false, true);
 	ssaoPass_ = CreatePso(compile(L"shaders/Post.Ssao.PS.hlsl", L"ps_6_0").Get(), DXGI_FORMAT_R8_UNORM, false, false);
 	ssaoBlur_ = CreatePso(compile(L"shaders/Post.SsaoBlur.PS.hlsl", L"ps_6_0").Get(), DXGI_FORMAT_R8_UNORM, false, false);
+	CreateAutoExposureResources(dxc);
+}
+
+void PostProcess::CreateAutoExposureResources(DXCManager* dxc)
+{
+	ID3D12Device* device = dxCommon_->GetDevice();
+	if (!device || !dxc) return;
+
+	D3D12_DESCRIPTOR_RANGE sceneRange{};
+	sceneRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+	sceneRange.NumDescriptors = 1;
+	sceneRange.BaseShaderRegister = 0;
+
+	D3D12_ROOT_PARAMETER params[4] = {};
+	params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+	params[0].Constants.ShaderRegister = 0;
+	params[0].Constants.Num32BitValues = 16;
+	params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	params[1].DescriptorTable.NumDescriptorRanges = 1;
+	params[1].DescriptorTable.pDescriptorRanges = &sceneRange;
+	params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+	params[2].Descriptor.ShaderRegister = 0;
+	params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+	params[3].Descriptor.ShaderRegister = 1;
+
+	D3D12_STATIC_SAMPLER_DESC sampler{};
+	sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+	sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+	sampler.MaxLOD = D3D12_FLOAT32_MAX;
+	sampler.ShaderRegister = 0;
+	sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+	D3D12_ROOT_SIGNATURE_DESC rsDesc{};
+	rsDesc.pParameters = params;
+	rsDesc.NumParameters = _countof(params);
+	rsDesc.pStaticSamplers = &sampler;
+	rsDesc.NumStaticSamplers = 1;
+	Microsoft::WRL::ComPtr<ID3DBlob> sigBlob, errBlob;
+	HRESULT hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
+	assert(SUCCEEDED(hr));
+	hr = device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&autoExposureRootSignature_));
+	assert(SUCCEEDED(hr));
+
+	auto histCs = dxc->CompileShader(L"shaders/Post.AutoExposureHistogram.CS.hlsl", L"cs_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
+	auto adaptCs = dxc->CompileShader(L"shaders/Post.AutoExposureAdapt.CS.hlsl", L"cs_6_0", dxc->GetDxcUtils(), dxc->GetDxcCompiler(), dxc->GetIncludeHandler());
+	assert(histCs && adaptCs);
+	if (histCs && adaptCs) {
+		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+		desc.pRootSignature = autoExposureRootSignature_.Get();
+		desc.CS = { histCs->GetBufferPointer(), histCs->GetBufferSize() };
+		hr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&autoExposureHistPso_));
+		assert(SUCCEEDED(hr));
+		desc.CS = { adaptCs->GetBufferPointer(), adaptCs->GetBufferSize() };
+		hr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&autoExposureAdaptPso_));
+		assert(SUCCEEDED(hr));
+	}
+
+	D3D12_HEAP_PROPERTIES defaultHeap{};
+	defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+	D3D12_RESOURCE_DESC bufDesc{};
+	bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	bufDesc.Width = 256;
+	bufDesc.Height = 1;
+	bufDesc.DepthOrArraySize = 1;
+	bufDesc.MipLevels = 1;
+	bufDesc.SampleDesc.Count = 1;
+	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	bufDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+	hr = device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &bufDesc,
+		D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&histogramBuffer_));
+	assert(SUCCEEDED(hr));
+	// Buffers on the DEFAULT heap start in COMMON (D3D12 ignores other initial states for buffers)
+	hr = device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &bufDesc,
+		D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&exposureBuffer_));
+	assert(SUCCEEDED(hr));
+	exposureBufferState_ = D3D12_RESOURCE_STATE_COMMON;
+
+	D3D12_HEAP_PROPERTIES readbackHeap{};
+	readbackHeap.Type = D3D12_HEAP_TYPE_READBACK;
+	D3D12_RESOURCE_DESC rbDesc = bufDesc;
+	rbDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+	for (uint32_t i = 0; i < 2; ++i) {
+		hr = device->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
+			D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&exposureReadback_[i]));
+		assert(SUCCEEDED(hr));
+		exposureReadbackValid_[i] = false;
+	}
+	exposureResetPending_ = true;
+	lastAdaptedExposure_ = 1.0f;
+	(void)hr;
 }
 
 bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error)
@@ -82,6 +182,10 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	if (!ssao) return false;
 	auto ssaoBlur = dxc->TryCompileShader(shaderDir + L"/Post.SsaoBlur.PS.hlsl", L"ps_6_0", error);
 	if (!ssaoBlur) return false;
+	auto histCs = dxc->TryCompileShader(shaderDir + L"/Post.AutoExposureHistogram.CS.hlsl", L"cs_6_0", error);
+	if (!histCs) return false;
+	auto adaptCs = dxc->TryCompileShader(shaderDir + L"/Post.AutoExposureAdapt.CS.hlsl", L"cs_6_0", error);
+	if (!adaptCs) return false;
 
 	auto freshCompositeFinal = CreatePso(composite.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, true, false, vs.Get());
 	auto freshCompositeTemp = CreatePso(composite.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, false, false, vs.Get());
@@ -91,6 +195,21 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	auto freshBloomUp = CreatePso(up.Get(), DirectXCommon::kSceneColorFormat, false, true, vs.Get());
 	auto freshSsao = CreatePso(ssao.Get(), DXGI_FORMAT_R8_UNORM, false, false, vs.Get());
 	auto freshSsaoBlur = CreatePso(ssaoBlur.Get(), DXGI_FORMAT_R8_UNORM, false, false, vs.Get());
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> freshHistPso, freshAdaptPso;
+	if (autoExposureRootSignature_) {
+		D3D12_COMPUTE_PIPELINE_STATE_DESC csDesc{};
+		csDesc.pRootSignature = autoExposureRootSignature_.Get();
+		csDesc.CS = { histCs->GetBufferPointer(), histCs->GetBufferSize() };
+		if (FAILED(dxCommon_->GetDevice()->CreateComputePipelineState(&csDesc, IID_PPV_ARGS(&freshHistPso)))) {
+			if (error) *error = "CreateComputePipelineState failed for Post.AutoExposureHistogram.";
+			return false;
+		}
+		csDesc.CS = { adaptCs->GetBufferPointer(), adaptCs->GetBufferSize() };
+		if (FAILED(dxCommon_->GetDevice()->CreateComputePipelineState(&csDesc, IID_PPV_ARGS(&freshAdaptPso)))) {
+			if (error) *error = "CreateComputePipelineState failed for Post.AutoExposureAdapt.";
+			return false;
+		}
+	}
 	if (!freshCompositeFinal || !freshCompositeTemp || !freshCompositeToEffect || !freshFxaaFinal ||
 		!freshBloomDown || !freshBloomUp || !freshSsao || !freshSsaoBlur) {
 		if (error) *error = "CreateGraphicsPipelineState failed for PostProcess.";
@@ -124,6 +243,8 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	retire(bloomUp_);
 	retire(ssaoPass_);
 	retire(ssaoBlur_);
+	if (freshHistPso) { retire(autoExposureHistPso_); autoExposureHistPso_ = std::move(freshHistPso); }
+	if (freshAdaptPso) { retire(autoExposureAdaptPso_); autoExposureAdaptPso_ = std::move(freshAdaptPso); }
 	vertexShader_ = std::move(vs);
 	compositeFinal_ = std::move(freshCompositeFinal);
 	compositeTemp_ = std::move(freshCompositeTemp);
@@ -159,8 +280,8 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 void PostProcess::CreateRootSignature()
 {
 	// t0..t3 scene / bloom / depth / occlusion, t4..t7 a screen effect's textures, t8 the effect's input,
-	// [10] = t0..t7, space1: ViewTextures contiguous 8-SRV table.
-	// Root signature cost: 1 CBV (2) + 10 Descriptor Tables (10) = 12 DWORDs (budget: 64 DWORDs).
+	// [10] = t0..t7, space1: ViewTextures contiguous 8-SRV table, [11] = t9 root SRV: adapted exposure buffer.
+	// Root signature cost: 1 CBV (2) + 10 Descriptor Tables (10) + 1 SRV (2) = 14 DWORDs (budget: 64 DWORDs).
 	D3D12_DESCRIPTOR_RANGE ranges[9] = {};
 	D3D12_DESCRIPTOR_RANGE viewTexturesRange{};
 	viewTexturesRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
@@ -168,7 +289,7 @@ void PostProcess::CreateRootSignature()
 	viewTexturesRange.BaseShaderRegister = 0;
 	viewTexturesRange.RegisterSpace = 1;
 
-	D3D12_ROOT_PARAMETER params[11] = {};
+	D3D12_ROOT_PARAMETER params[12] = {};
 	params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 	for (uint32_t i = 0; i < 9; ++i) {
@@ -184,6 +305,9 @@ void PostProcess::CreateRootSignature()
 	params[10].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 	params[10].DescriptorTable.NumDescriptorRanges = 1;
 	params[10].DescriptorTable.pDescriptorRanges = &viewTexturesRange;
+	params[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+	params[11].Descriptor.ShaderRegister = 9;
+	params[11].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
 	D3D12_STATIC_SAMPLER_DESC samplers[3] = {};
 	samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -359,6 +483,7 @@ void PostProcess::DrawFullscreen(ID3D12GraphicsCommandList* cmdList, ID3D12Pipel
 	cmdList->SetGraphicsRootDescriptorTable(4, occlusion_.ptr != 0 ? occlusion_ : source); // read only with flag 8
 	for (uint32_t i = 0; i < 5; ++i) cmdList->SetGraphicsRootDescriptorTable(5 + i, extra && extra[i].ptr != 0 ? extra[i] : source);
 	if (viewTextures_.ptr != 0) cmdList->SetGraphicsRootDescriptorTable(10, viewTextures_);
+	if (exposureBuffer_) cmdList->SetGraphicsRootShaderResourceView(11, exposureBuffer_->GetGPUVirtualAddress());
 	cmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	cmdList->DrawInstanced(3, 1, 0, 0);
 }
@@ -430,7 +555,110 @@ void PostProcess::CopyToHistoryTexture(ID3D12GraphicsCommandList* cmdList, ID3D1
 	cmdList->ResourceBarrier(2, post);
 }
 
-void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene, const PostProcessSettings& settings, float gameTime)
+void PostProcess::RunAutoExposure(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* sourceResource, D3D12_GPU_DESCRIPTOR_HANDLE source, uint32_t width, uint32_t height,
+	const PostProcessSettings& settings, float realDeltaTime)
+{
+	if (!cmdList || !dxCommon_ || !sourceResource || !autoExposureRootSignature_ || !autoExposureHistPso_ || !autoExposureAdaptPso_ ||
+		!histogramBuffer_ || !exposureBuffer_) return;
+
+	// Harvest the completed 4-byte readback from 2 frames ago (PreDraw already waited for this frameSlot -> zero stall)
+	const uint32_t slot = dxCommon_->GetFrameSlot();
+	if (exposureReadback_[slot] && exposureReadbackValid_[slot]) {
+		const D3D12_RANGE readRange{ 0, sizeof(float) };
+		const D3D12_RANGE writeRange{ 0, 0 };
+		void* mapped = nullptr;
+		if (SUCCEEDED(exposureReadback_[slot]->Map(0, &readRange, &mapped)) && mapped) {
+			const float v = *static_cast<const float*>(mapped);
+			exposureReadback_[slot]->Unmap(0, &writeRange);
+			if (std::isfinite(v) && v > 0.0f) lastAdaptedExposure_ = v;
+		}
+	}
+
+	const uint32_t sampleW = (std::max)(width / 2u, 1u);
+	const uint32_t sampleH = (std::max)(height / 2u, 1u);
+	struct AutoExposureConstants {
+		uint32_t sampleWidth, sampleHeight, frameIndex, resetFlag;
+		float minLogLum, maxLogLum, lowPercent, highPercent;
+		float minEV, maxEV, exposureCompensation, centerWeight;
+		float deltaTime, adaptSpeedUp, adaptSpeedDown, targetKey;
+	} cb{};
+	static_assert(sizeof(AutoExposureConstants) == 64);
+	cb.sampleWidth = sampleW;
+	cb.sampleHeight = sampleH;
+	cb.frameIndex = static_cast<uint32_t>(dxCommon_->GetFrameIndex() & 0xFFFFFFFFull);
+	cb.resetFlag = exposureResetPending_ ? 1u : 0u;
+	cb.minLogLum = AutoExposureMath::kMinLogLum;
+	cb.maxLogLum = AutoExposureMath::kMaxLogLum;
+	cb.lowPercent = std::clamp(settings.lowPercent, 0.0f, 0.99f);
+	cb.highPercent = std::clamp(settings.highPercent, cb.lowPercent + 0.01f, 1.0f);
+	cb.minEV = (std::min)(settings.minEV, settings.maxEV);
+	cb.maxEV = (std::max)(settings.minEV, settings.maxEV);
+	cb.exposureCompensation = settings.exposureCompensation;
+	cb.centerWeight = (std::max)(settings.centerWeight, 1.0f);
+	cb.deltaTime = (std::max)(realDeltaTime, 0.0f);
+	cb.adaptSpeedUp = (std::max)(settings.adaptSpeedUp, 0.0f);
+	cb.adaptSpeedDown = (std::max)(settings.adaptSpeedDown, 0.0f);
+	cb.targetKey = AutoExposureMath::kTargetKeyLuminance;
+	exposureResetPending_ = false;
+
+	D3D12_RESOURCE_BARRIER preBarriers[2] = {};
+	preBarriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	preBarriers[0].Transition = { sourceResource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
+	preBarriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	preBarriers[1].Transition = { exposureBuffer_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+		exposureBufferState_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+	cmdList->ResourceBarrier(2, preBarriers);
+	exposureBufferState_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+	ID3D12DescriptorHeap* heaps[] = { dxCommon_->GetSrvDescriptorHeap() };
+	cmdList->SetDescriptorHeaps(1, heaps);
+	cmdList->SetComputeRootSignature(autoExposureRootSignature_.Get());
+	cmdList->SetComputeRoot32BitConstants(0, 16, &cb, 0);
+	cmdList->SetComputeRootDescriptorTable(1, source);
+	cmdList->SetComputeRootUnorderedAccessView(2, histogramBuffer_->GetGPUVirtualAddress());
+	cmdList->SetComputeRootUnorderedAccessView(3, exposureBuffer_->GetGPUVirtualAddress());
+
+	// 1. Histogram build
+	cmdList->SetPipelineState(autoExposureHistPso_.Get());
+	cmdList->Dispatch((sampleW + 15u) / 16u, (sampleH + 15u) / 16u, 1u);
+
+	D3D12_RESOURCE_BARRIER midBarriers[2] = {};
+	midBarriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+	midBarriers[0].UAV.pResource = histogramBuffer_.Get();
+	midBarriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	midBarriers[1].Transition = { sourceResource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+		D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+	cmdList->ResourceBarrier(2, midBarriers);
+
+	// 2. Percentile average + EV adaptation (also clears histogram for next frame)
+	cmdList->SetPipelineState(autoExposureAdaptPso_.Get());
+	cmdList->Dispatch(1u, 1u, 1u);
+
+	if (exposureReadback_[slot]) {
+		D3D12_RESOURCE_BARRIER toCopy{};
+		toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		toCopy.Transition = { exposureBuffer_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+			D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE };
+		cmdList->ResourceBarrier(1, &toCopy);
+		cmdList->CopyBufferRegion(exposureReadback_[slot].Get(), 0, exposureBuffer_.Get(), 0, sizeof(float));
+		exposureReadbackValid_[slot] = true;
+		D3D12_RESOURCE_BARRIER toSrv{};
+		toSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		toSrv.Transition = { exposureBuffer_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+			D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+		cmdList->ResourceBarrier(1, &toSrv);
+	} else {
+		D3D12_RESOURCE_BARRIER toSrv{};
+		toSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		toSrv.Transition = { exposureBuffer_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+			D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+		cmdList->ResourceBarrier(1, &toSrv);
+	}
+	exposureBufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+}
+
+void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& scene, const PostProcessSettings& settings, float gameTime, float realDeltaTime)
 {
 	Resize(scene.GetWidth(), scene.GetHeight());
 	scene.BeginDepthRead(cmdList);
@@ -448,6 +676,12 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 	constants.bloomIntensity = settings.bloomIntensity;
 	constants.bloomThreshold = settings.bloomThreshold;
 	constants.flags = (settings.enabled ? 1u : 0u) | (settings.toneMapping ? 2u : 0u) | (settings.bloom ? 4u : 0u);
+	if (settings.enabled && settings.autoExposure) {
+		RunAutoExposure(cmdList, scene.GetColorResource(), source, scene.GetWidth(), scene.GetHeight(), settings, realDeltaTime);
+		constants.flags |= 256u;
+	} else {
+		lastAdaptedExposure_ = settings.exposure;
+	}
 	constants.time = gameTime;
 	constants.texelSize[0] = 1.0f / static_cast<float>(scene.GetWidth());
 	constants.texelSize[1] = 1.0f / static_cast<float>(scene.GetHeight());

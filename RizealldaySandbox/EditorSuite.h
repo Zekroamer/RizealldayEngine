@@ -1595,6 +1595,8 @@ private:
 	void CaptureScreen();
 	void ReleaseCapturedScreen();
 	bool IsScreenCaptured() const;
+	void ResetExposure();
+	float GetCurrentExposure() const;
 	bool NeedsReleaseSceneGbuffer() const;
 	D3D12_GPU_DESCRIPTOR_HANDLE RenderCharacterDepthPrepass(ID3D12GraphicsCommandList* cmdList, const Camera& camera, RenderTexture& target, uint32_t viewIndex, bool evaluateBones);
 	D3D12_GPU_DESCRIPTOR_HANDLE BindViewTextures(uint32_t viewIndex, const RenderTexture& target, bool includeOpaqueCopy = false, ID3D12Resource* historyRes = nullptr);

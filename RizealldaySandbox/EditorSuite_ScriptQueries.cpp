@@ -584,7 +584,7 @@ void EditorSuite::SetupEngineAPIExtensions()
 	engineApi_.getPostProcess = [](void* ctx, ScriptPostProcess* out) -> bool {
 		if (!ctx || !out) return false;
 		const PostProcessSettings& p = static_cast<EditorSuite*>(ctx)->postSettings_;
-		*out = { p.enabled, p.toneMapping, p.bloom, p.fxaa, p.exposure, p.bloomThreshold, p.bloomIntensity, p.contrast, p.saturation, p.tint, p.vignette, p.letterbox, p.fogEnabled, p.fogColor, p.fogDensity, p.fogHeight, p.fogHeightFalloff };
+		*out = { p.enabled, p.toneMapping, p.bloom, p.fxaa, p.exposure, p.bloomThreshold, p.bloomIntensity, p.contrast, p.saturation, p.tint, p.vignette, p.letterbox, p.fogEnabled, p.fogColor, p.fogDensity, p.fogHeight, p.fogHeightFalloff, p.autoExposure, p.exposureCompensation, p.minEV, p.maxEV, p.adaptSpeedUp, p.adaptSpeedDown, p.lowPercent, p.highPercent, p.centerWeight };
 		return true;
 	};
 	engineApi_.setPostProcess = [](void* ctx, const ScriptPostProcess* value) -> bool {
@@ -608,6 +608,15 @@ void EditorSuite::SetupEngineAPIExtensions()
 		p.fogDensity = (std::max)(value->fogDensity, 0.0f);
 		p.fogHeight = value->fogHeight;
 		p.fogHeightFalloff = (std::max)(value->fogHeightFalloff, 0.0f);
+		p.autoExposure = value->autoExposure;
+		p.exposureCompensation = std::clamp(value->exposureCompensation, -10.0f, 10.0f);
+		p.minEV = std::clamp(value->minEV, -16.0f, 16.0f);
+		p.maxEV = std::clamp(value->maxEV, p.minEV, 16.0f);
+		p.adaptSpeedUp = std::clamp(value->adaptSpeedUp, 0.01f, 30.0f);
+		p.adaptSpeedDown = std::clamp(value->adaptSpeedDown, 0.01f, 30.0f);
+		p.lowPercent = std::clamp(value->lowPercent, 0.0f, 0.99f);
+		p.highPercent = std::clamp(value->highPercent, p.lowPercent + 0.01f, 1.0f);
+		p.centerWeight = std::clamp(value->centerWeight, 0.0f, 10.0f);
 		return true;
 	};
 	engineApi_.setScreenEffect = [](void* ctx, int slot, const char* shaderFile, const float* params16) -> bool {
@@ -642,6 +651,13 @@ void EditorSuite::SetupEngineAPIExtensions()
 	engineApi_.isScreenCaptured = [](void* ctx) -> bool {
 		const auto* self = static_cast<const EditorSuite*>(ctx);
 		return self && self->IsScreenCaptured();
+	};
+	engineApi_.resetExposure = [](void* ctx) {
+		if (auto* self = static_cast<EditorSuite*>(ctx)) self->ResetExposure();
+	};
+	engineApi_.getCurrentExposure = [](void* ctx) -> float {
+		const auto* self = static_cast<const EditorSuite*>(ctx);
+		return self ? self->GetCurrentExposure() : 1.0f;
 	};
 
 	// ---- Audio ----

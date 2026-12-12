@@ -1,6 +1,8 @@
 ﻿#include "Post.hlsli"
 #include "SceneGbuffer.hlsli"
 
+StructuredBuffer<float> gAdaptedExposure : register(t9);
+
 // ACES filmic curve (Narkowicz fit)
 float3 Aces(float3 c)
 {
@@ -82,7 +84,11 @@ float4 main(PostVSOutput input) : SV_TARGET
     if (gFlags & 4) {
         color += gBloom.Sample(gLinearSampler, input.uv).rgb * gBloomIntensity;
     }
-    color *= gExposure;
+    float exposure = gExposure;
+    if (gFlags & 256u) {
+        exposure *= gAdaptedExposure[0];
+    }
+    color *= exposure;
     if (gFlags & 2) {
         color = Aces(color);
     }

@@ -2109,5 +2109,20 @@
 	"LUT Grade": "LUT カラーグレーディング",
 	"Burn Transition": "燃焼トランジション",
 	"Wipe Transition": "ワイプトランジション",
-	"Hit Invert": "ヒット反転フラッシュ"
+	"Hit Invert": "ヒット反転フラッシュ",
+	"Auto Exposure": "自動露出",
+	"Adapts exposure to scene brightness like the human eye": "人間の目のようにシーンの明るさに合わせて露出を自動調整します",
+	"Exposure Compensation (EV)": "露出補正 (EV)",
+	"Min EV": "最小 EV",
+	"Max EV": "最大 EV",
+	"Adapt Speed Up": "明順応速度",
+	"Seconds to brighten when entering a dark area": "暗い場所に入ったときに明るくなるまでの秒数",
+	"Adapt Speed Down": "暗順応速度",
+	"Seconds to darken when entering a bright area": "明るい場所に入ったときに暗くなるまでの秒数",
+	"Low Percent": "下限パーセント",
+	"High Percent": "上限パーセント",
+	"Center Weight": "中央重点",
+	"How much more the center of the screen counts than the edges": "画面の端に比べて中央をどれだけ重視するか",
+	"Reset Exposure": "露出をリセット",
+	"Jump straight to the current scene brightness (useful after moving the camera)": "現在のシーンの明るさへ即座に合わせます（カメラ移動後に便利です）"
 }

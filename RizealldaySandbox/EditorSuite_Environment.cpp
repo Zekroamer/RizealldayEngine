@@ -39,6 +39,25 @@ void EditorSuite::DrawPostProcessSettingsUI()
 	ImGui::BeginDisabled(!post.enabled);
 	changed |= ImGui::Checkbox(TrId("Tone Mapping (ACES)"), &post.toneMapping);
 	changed |= ImGui::DragFloat(TrId("Exposure"), &post.exposure, 0.01f, 0.0f, 10.0f);
+	changed |= ImGui::Checkbox(TrId("Auto Exposure"), &post.autoExposure);
+	ImGui::SetItemTooltip("%s", Tr("Adapts exposure to scene brightness like the human eye"));
+	if (post.autoExposure) {
+		ImGui::Indent();
+		changed |= ImGui::DragFloat(TrId("Exposure Compensation (EV)"), &post.exposureCompensation, 0.05f, -10.0f, 10.0f);
+		changed |= ImGui::DragFloat(TrId("Min EV"), &post.minEV, 0.1f, -16.0f, post.maxEV);
+		changed |= ImGui::DragFloat(TrId("Max EV"), &post.maxEV, 0.1f, post.minEV, 16.0f);
+		changed |= ImGui::DragFloat(TrId("Adapt Speed Up"), &post.adaptSpeedUp, 0.05f, 0.01f, 30.0f, "%.2f s");
+		ImGui::SetItemTooltip("%s", Tr("Seconds to brighten when entering a dark area"));
+		changed |= ImGui::DragFloat(TrId("Adapt Speed Down"), &post.adaptSpeedDown, 0.05f, 0.01f, 30.0f, "%.2f s");
+		ImGui::SetItemTooltip("%s", Tr("Seconds to darken when entering a bright area"));
+		changed |= ImGui::SliderFloat(TrId("Low Percent"), &post.lowPercent, 0.0f, (std::max)(post.highPercent - 0.01f, 0.0f), "%.2f");
+		changed |= ImGui::SliderFloat(TrId("High Percent"), &post.highPercent, (std::min)(post.lowPercent + 0.01f, 1.0f), 1.0f, "%.2f");
+		changed |= ImGui::DragFloat(TrId("Center Weight"), &post.centerWeight, 0.05f, 0.0f, 10.0f);
+		ImGui::SetItemTooltip("%s", Tr("How much more the center of the screen counts than the edges"));
+		if (ImGui::Button(TrId("Reset Exposure"))) ResetExposure();
+		ImGui::SetItemTooltip("%s", Tr("Jump straight to the current scene brightness (useful after moving the camera)"));
+		ImGui::Unindent();
+	}
 	changed |= ImGui::Checkbox(TrId("Bloom"), &post.bloom);
 	changed |= ImGui::DragFloat(TrId("Bloom Threshold"), &post.bloomThreshold, 0.01f, 0.0f, 10.0f);
 	changed |= ImGui::DragFloat(TrId("Bloom Intensity"), &post.bloomIntensity, 0.01f, 0.0f, 5.0f);
