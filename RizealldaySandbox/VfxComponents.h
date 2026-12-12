@@ -263,8 +263,12 @@ inline constexpr const char* kDecalComponent = "Decal";
 /// Paints a texture on whatever is inside the object's unit box (scale = size), projected along its Y axis
 struct DecalComponent {
 	char texture[260] = {}; // empty = soft circle
+	char normalMap[260] = {}; // optional normal map that tilts the receiving surface normal before lighting
 	Vector4 color{ 1.0f, 1.0f, 1.0f, 1.0f };
 	float intensity = 1.0f;
 	float edgeFade = 0.3f;
+	float angleFade = 60.0f; // degrees from projection axis where decal fades out (prevents stretching on steep walls)
+	float roughness = 0.7f;  // PBR surface roughness when lit
+	bool decalLit = true;    // lit by sun + shadows + local lights + ambient (default true for new decals, false for legacy scenes)
 	bool additive = false;
 };

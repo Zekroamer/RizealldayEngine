@@ -1004,10 +1004,16 @@ float EditorSuite::GetCurrentExposure() const
 bool EditorSuite::NeedsReleaseSceneGbuffer() const
 {
 	// Enabled in Release when any active screen graph reads Scene Normal / Material Flags,
-	// or when ambient-only SSAO / SSR reads scene normals & ambient.
-	return postProcess_.AnyEffectReadsNormals()
+	// when ambient-only SSAO / SSR reads scene normals & ambient, or when lit/angle-faded decals exist.
+	if (postProcess_.AnyEffectReadsNormals()
 		|| (postSettings_.enabled && postSettings_.ssao && postSettings_.aoOnlyAmbient)
-		|| (postSettings_.enabled && postSettings_.ssr);
+		|| (postSettings_.enabled && postSettings_.ssr)) {
+		return true;
+	}
+	for (const GameObject& obj : gameObjects_) {
+		if (obj.isActive && obj.components.Has(kDecalComponent)) return true;
+	}
+	return false;
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::RenderCharacterDepthPrepass(

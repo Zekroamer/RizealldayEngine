@@ -3469,9 +3469,10 @@ TEST_CASE(Render, ShaderHotReloadIncludeDependencyAndStress)
 	}
 	{
 		const std::vector<std::string> owners = touchAndPoll("SceneGbuffer.hlsli");
-		CHECK(owners.size() == 2);
+		CHECK(owners.size() == 3); // Object3d, PostProcess, DecalRenderer include SceneGbuffer.hlsli
 		CHECK(std::find(owners.begin(), owners.end(), "Object3d") != owners.end());
 		CHECK(std::find(owners.begin(), owners.end(), "PostProcess") != owners.end());
+		CHECK(std::find(owners.begin(), owners.end(), "DecalRenderer") != owners.end());
 	}
 	{
 		const std::vector<std::string> owners = touchAndPoll("Post.hlsli");
@@ -23193,6 +23194,195 @@ TEST_CASE(Render, ProceduralSkyAerialPerspectiveFadesFarObjectTowardSky)
 	const float farToSky = rgbDist(11, 4, 8, 1);
 	CHECK_MSG(farToSky + 15.0f < nearToSky,
 		std::format("far object should fade closer to sky colour than near object (nearToSky={:.1f}, farToSky={:.1f})", nearToSky, farToSky));
+}
+
+TEST_CASE(Render, LitDecalReceivesSunAndShadowWhileUnlitStaysEqual)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Objects(s).clear();
+
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.03f, 0.03f, 0.04f, 1.0f });
+	PostProcessSettings& post = A::PostSettings(s);
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.ssao = false;
+	post.fxaa = false;
+	post.exposure = 1.0f;
+	post.environmentIntensity = 0.05f;
+	post.shadowCascades = 0;
+
+	// Floor at y = 0, dark grey so bright white decals stand out clearly
+	const uint32_t floorId = s.CreateCube("Floor", { 0.0f, -0.1f, 0.0f }).id;
+	const uint32_t blockerId = s.CreateCube("Blocker", { -1.0f, 2.5f, 0.0f }).id;
+	const uint32_t sunId = s.CreateGameObject("Sun", GameObjectType::Empty).id;
+	const uint32_t shadowDecalId = s.CreateGameObject("ShadowDecal", GameObjectType::Empty).id;
+	const uint32_t litDecalId = s.CreateGameObject("SunDecal", GameObjectType::Empty).id;
+
+	GameObject* floorObj = s.FindGameObjectById(floorId, false);
+	GameObject* blockerObj = s.FindGameObjectById(blockerId, false);
+	GameObject* sunObj = s.FindGameObjectById(sunId, false);
+	GameObject* shadowDecalObj = s.FindGameObjectById(shadowDecalId, false);
+	GameObject* litDecalObj = s.FindGameObjectById(litDecalId, false);
+	REQUIRE(floorObj && blockerObj && sunObj && shadowDecalObj && litDecalObj);
+
+	floorObj->scale = { 24.0f, 0.2f, 24.0f };
+	floorObj->materialColor = { 0.15f, 0.15f, 0.15f, 1.0f };
+	floorObj->lightingType = 6;
+
+	blockerObj->scale = { 2.8f, 0.4f, 5.0f };
+	blockerObj->materialColor = { 0.2f, 0.2f, 0.2f, 1.0f };
+
+	// Angled sun casting a crisp shadow from blocker (-1, 2.5, 0) onto x ~= -2.5 on the floor
+	Vector3 sunLightDir = { -0.6f, -1.0f, 0.0f };
+	const float dLen = std::sqrt(sunLightDir.x * sunLightDir.x + sunLightDir.y * sunLightDir.y + sunLightDir.z * sunLightDir.z);
+	sunLightDir = { sunLightDir.x / dLen, sunLightDir.y / dLen, sunLightDir.z / dLen };
+	sunObj->hasLight = true;
+	sunObj->lightEnabled = true;
+	sunObj->lightType = GameObject::LightType::Directional;
+	sunObj->lightColor = { 1.0f, 1.0f, 1.0f };
+	sunObj->lightIntensity = 2.0f;
+	sunObj->lightCastShadow = true;
+	sunObj->lightShadowStrength = 1.0f;
+	sunObj->lightDirection = sunLightDir;
+	sunObj->rotation = ProceduralSkyMath::DirectionToEuler(sunLightDir);
+	sunObj->rotationQuat = Quaternion::FromEuler(sunObj->rotation);
+
+	if (A::Lights(s)) {
+		A::Lights(s)->SetAmbientColor({ 0.1f, 0.1f, 0.1f });
+		A::Lights(s)->SetAmbientIntensity(0.2f);
+		auto& dl = A::Lights(s)->GetDirectionalLight();
+		dl.active = 1;
+		dl.direction = sunLightDir;
+		dl.color = { 1.0f, 1.0f, 1.0f, 1.0f };
+		dl.intensity = 2.0f;
+		A::Lights(s)->SetShadowActive(1);
+		A::Lights(s)->SetShadowStrength(1.0f);
+		A::Lights(s)->Update();
+	}
+
+	REQUIRE(s.AddComponentByName(*shadowDecalObj, kDecalComponent));
+	REQUIRE(s.AddComponentByName(*litDecalObj, kDecalComponent));
+	shadowDecalObj->translation = { -2.5f, 0.0f, 0.0f };
+	shadowDecalObj->scale = { 2.4f, 1.0f, 2.4f };
+	litDecalObj->translation = { 2.5f, 0.0f, 0.0f };
+	litDecalObj->scale = { 2.4f, 1.0f, 2.4f };
+
+	DecalComponent* shadowDecal = shadowDecalObj->components.Get<DecalComponent>(kDecalComponent);
+	DecalComponent* litDecal = litDecalObj->components.Get<DecalComponent>(kDecalComponent);
+	REQUIRE(shadowDecal && litDecal);
+	CHECK(shadowDecal->decalLit); // default on for new decals
+	strncpy_s(shadowDecal->texture, "Resources/Model/white.png", _TRUNCATE);
+	strncpy_s(litDecal->texture, "Resources/Model/white.png", _TRUNCATE);
+	shadowDecal->color = { 1.0f, 1.0f, 1.0f, 1.0f };
+	litDecal->color = { 1.0f, 1.0f, 1.0f, 1.0f };
+	shadowDecal->roughness = 0.85f;
+	litDecal->roughness = 0.85f;
+	s.UpdateWorldMatrices();
+
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 4.2f, -7.2f }, { 0.52f, 0.0f, 0.0f });
+
+	// 1. Lit decals: shadowed left decal is markedly darker than sunlit right decal
+	const std::vector<float> litSig = CaptureGameViewSignature(s);
+	REQUIRE(!litSig.empty());
+	float leftPeakLit = 0.0f, rightPeakLit = 0.0f;
+	for (int r = 3; r <= 6; ++r) {
+		for (int c = 2; c <= 6; ++c) leftPeakLit = (std::max)(leftPeakLit, SignatureCell(litSig, c, r, 1));
+		for (int c = 9; c <= 13; ++c) rightPeakLit = (std::max)(rightPeakLit, SignatureCell(litSig, c, r, 1));
+	}
+	CHECK_MSG(rightPeakLit > leftPeakLit + 45.0f,
+		std::format("lit decal in sunlight should be brighter than in shadow (sun={:.1f}, shadow={:.1f})", rightPeakLit, leftPeakLit));
+
+	// 2. Unlit decals: equal in shadow and sunlight
+	shadowDecal->decalLit = false;
+	litDecal->decalLit = false;
+	const std::vector<float> unlitSig = CaptureGameViewSignature(s);
+	REQUIRE(!unlitSig.empty());
+	float leftPeakUnlit = 0.0f, rightPeakUnlit = 0.0f;
+	for (int r = 3; r <= 6; ++r) {
+		for (int c = 2; c <= 6; ++c) leftPeakUnlit = (std::max)(leftPeakUnlit, SignatureCell(unlitSig, c, r, 1));
+		for (int c = 9; c <= 13; ++c) rightPeakUnlit = (std::max)(rightPeakUnlit, SignatureCell(unlitSig, c, r, 1));
+	}
+	CHECK_MSG(leftPeakUnlit > 200.0f && rightPeakUnlit > 200.0f && std::abs(leftPeakUnlit - rightPeakUnlit) < 12.0f,
+		std::format("unlit decals should be bright and equal (left={:.1f}, right={:.1f})", leftPeakUnlit, rightPeakUnlit));
+
+	// 3. Legacy scene JSON without "decalLit" key deserializes with decalLit = false
+	shadowDecal->decalLit = true;
+	auto parsedLegacy = SceneJson::Parse(s.SerializeSceneToString());
+	REQUIRE(parsedLegacy.has_value() && parsedLegacy->contains("gameObjects"));
+	for (auto& objJson : (*parsedLegacy)["gameObjects"]) {
+		if (objJson.contains("components") && objJson["components"].contains(kDecalComponent)) {
+			objJson["components"][kDecalComponent].erase("decalLit");
+		}
+	}
+	CHECK(s.DeserializeSceneFromString(parsedLegacy->dump()));
+	GameObject* reloadedShadow = s.FindGameObjectByName("ShadowDecal", false);
+	REQUIRE(reloadedShadow != nullptr);
+	DecalComponent* reloadedDecal = reloadedShadow->components.Get<DecalComponent>(kDecalComponent);
+	REQUIRE(reloadedDecal != nullptr);
+	CHECK(!reloadedDecal->decalLit);
+}
+
+TEST_CASE(Render, DecalAngleFadePreventsStretchingOnVerticalWall)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Objects(s).clear();
+
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.05f, 0.05f, 0.08f, 1.0f });
+	PostProcessSettings& post = A::PostSettings(s);
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.ssao = false;
+	post.fxaa = false;
+	post.exposure = 1.0f;
+
+	const uint32_t wallId = s.CreateCube("Wall", { 0.0f, 2.0f, 4.0f }).id;
+	GameObject* wallObj = s.FindGameObjectById(wallId, false);
+	REQUIRE(wallObj != nullptr);
+	wallObj->scale = { 8.0f, 6.0f, 0.4f };
+	wallObj->materialColor = { 0.1f, 0.15f, 0.4f, 1.0f };
+	wallObj->lightingType = 0; // Unlit dark blue wall
+	s.UpdateWorldMatrices();
+
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 2.0f, -2.0f }, { 0.0f, 0.0f, 0.0f });
+	const std::vector<float> plainSig = CaptureGameViewSignature(s);
+	REQUIRE(!plainSig.empty());
+
+	// Decal projected from above (+Y axis) onto a vertical wall (normal -Z -> 90 deg angle)
+	const uint32_t decalId = s.CreateGameObject("TopDownDecal", GameObjectType::Empty).id;
+	GameObject* decalObj = s.FindGameObjectById(decalId, false);
+	REQUIRE(decalObj != nullptr);
+	decalObj->translation = { 0.0f, 2.0f, 4.0f };
+	decalObj->scale = { 4.0f, 4.0f, 4.0f };
+	REQUIRE(s.AddComponentByName(*decalObj, kDecalComponent));
+	DecalComponent* decal = decalObj->components.Get<DecalComponent>(kDecalComponent);
+	REQUIRE(decal != nullptr);
+	strncpy_s(decal->texture, "Resources/Model/white.png", _TRUNCATE);
+	decal->color = { 1.0f, 0.0f, 0.0f, 1.0f };
+	decal->decalLit = false;
+	decal->angleFade = 60.0f;
+	s.UpdateWorldMatrices();
+
+	const std::vector<float> fadedSig = CaptureGameViewSignature(s);
+	REQUIRE(!fadedSig.empty());
+	const float fadedRedGain = SignatureCell(fadedSig, 8, 4, 0) - SignatureCell(plainSig, 8, 4, 0);
+	CHECK_MSG(fadedRedGain < 5.0f,
+		std::format("decal projected from above onto vertical wall must fade out (redGain={:.2f})", fadedRedGain));
+
+	// Turning angleFade to 90 disables angle rejection and confirms the decal overlaps the wall
+	decal->angleFade = 90.0f;
+	const std::vector<float> unFadedSig = CaptureGameViewSignature(s);
+	REQUIRE(!unFadedSig.empty());
+	const float unFadedRedGain = SignatureCell(unFadedSig, 8, 4, 0) - SignatureCell(plainSig, 8, 4, 0);
+	CHECK_MSG(unFadedRedGain > 100.0f,
+		std::format("with angleFade=90 the decal should paint the wall (redGain={:.2f})", unFadedRedGain));
 }
 
 int EditorSuite::RunSelfTests(const std::string& filter)

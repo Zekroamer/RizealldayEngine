@@ -1,6 +1,7 @@
 ﻿#include "Object3d.hlsli"
 #include "SceneGbuffer.hlsli"
 #include "Stylized.hlsli"
+#include "LightingCommon.hlsli"
 
 struct Material
 {
@@ -41,52 +42,7 @@ struct Material
     float32_t4 stylizedContactShadow;
 };
 
-struct DirectionalLightData
-{
-    float32_t4 color;
-    float32_t3 direction;
-    float32_t intensity;
-    int32_t active;
-    float32_t3 pad;
-};
-
-struct LightData
-{
-    float32_t3 position;
-    float32_t radius;
-    float32_t3 color;
-    float32_t intensity;
-    float32_t3 direction;
-    float32_t decay;
-    float32_t cosAngle;
-    float32_t cosFalloffStart;
-    int32_t isSpot;
-    float32_t pad;
-};
-
 ConstantBuffer<Material> gMaterial : register(b3);
-
-cbuffer LightGroup : register(b1)
-{
-    float32_t3 ambientColor;
-    float32_t ambientIntensity;
-    DirectionalLightData dirLight;
-    float32_t4x4 cascadeMatrix[4];
-    float32_t4 cascadeEnd;         // view depth where each cascade ends
-    float32_t4 cascadeDepthScale;  // depth range of the first shadow map / of this cascade
-    float32_t4 cascadeNormalScale; // texel size of this cascade / of the first shadow map
-    int32_t shadowActive;
-    float32_t shadowBias;
-    float32_t shadowStrength;
-    float32_t shadowNormalBias;
-    float32_t4 viewDepthRow;       // dot(float4(world, 1), this) = view depth
-    float32_t2 screenSize;
-    float32_t clusterNear;
-    float32_t clusterFar;
-    float32_t environmentIntensity;
-    float32_t environmentMaxMip;
-    float32_t2 pad3;
-};
 
 struct CameraForGPU
 {
@@ -107,17 +63,9 @@ ConstantBuffer<CameraForGPU> gCamera : register(b2);
 Texture2D<float32_t4> gTexture : register(t0);
 SamplerState gSampler : register(s0);
 
-Texture2D<float> gShadowMap : register(t1);
-SamplerComparisonState gShadowSampler : register(s1);
-
 Texture2D<float32_t4> gNormalMap : register(t2);
 Texture2D<float32_t4> gOrmMap : register(t3);      // R occlusion, G roughness, B metallic (glTF layout)
 Texture2D<float32_t4> gEmissiveMap : register(t4);
-TextureCube<float32_t4> gEnvironment : register(t5); // mip = roughness * environmentMaxMip
-
-StructuredBuffer<LightData> gLights : register(t6);
-StructuredBuffer<uint> gClusters : register(t7);       // offset | count << 24, see render/LightClusters.h
-StructuredBuffer<uint> gClusterLights : register(t8);
 
 Texture2D<float32_t4> gStylizedRamp : register(t9);
 Texture2D<float32_t4> gStylizedPartTex : register(t10);
@@ -133,12 +81,6 @@ Texture2D<float32_t4> gViewHistoryColor : register(t5, space2);
 Texture2D<float32_t2> gViewMotionVectors : register(t6, space2);
 Texture2D<float32_t4> gViewSpare : register(t7, space2);
 SamplerState gPointClampSampler : register(s3);
-
-static const uint kClusterX = 16;
-static const uint kClusterY = 9;
-static const uint kClusterZ = 16;
-static const float32_t kPi = 3.14159265f;
-static const float32_t kShadowTileTexel = 1.0f / 2048.0f; // the atlas is 2 x 2 tiles of 2048
 
 struct PixelShaderOutput
 {
@@ -169,75 +111,6 @@ float32_t MeshLinearizeDepth(float32_t rawDepth)
         return lerp(nearZ, farZ, rawDepth);
     }
     return nearZ * farZ / max(farZ - rawDepth * (farZ - nearZ), 1e-6f);
-}
-
-float32_t CalculateShadow(float32_t3 worldPos, float32_t3 normal, float32_t3 lightDir, float32_t viewDepth)
-{
-    if (shadowActive == 0)
-    {
-        return 1.0f;
-    }
-
-    int cascade = 0;
-    while (cascade < 4 && viewDepth >= cascadeEnd[cascade])
-    {
-        ++cascade;
-    }
-    if (cascade == 4)
-    {
-        return 1.0f; // beyond the shadow distance
-    }
-
-    // Normal offset bias to prevent shadow acne on curved/sloped surfaces
-    float32_t NdotL = dot(normal, -lightDir);
-    float32_t normalBias = shadowNormalBias * cascadeNormalScale[cascade] * saturate(1.0f - saturate(NdotL));
-    float32_t3 biasedWorldPos = worldPos + normal * normalBias;
-
-    float32_t4 lightSpacePos = mul(float32_t4(biasedWorldPos, 1.0f), cascadeMatrix[cascade]);
-    if (lightSpacePos.w <= 0.0001f)
-    {
-        return 1.0f;
-    }
-
-    float32_t3 projCoords = lightSpacePos.xyz / lightSpacePos.w;
-
-    // Convert NDC [-1, 1] to UV [0, 1] (invert Y for texture coords)
-    float32_t2 shadowUV;
-    shadowUV.x = projCoords.x * 0.5f + 0.5f;
-    shadowUV.y = -projCoords.y * 0.5f + 0.5f;
-
-    // Outside the light frustum: not in shadow. The margin keeps the filter inside this tile of the atlas.
-    const float32_t margin = kShadowTileTexel * 1.5f;
-    if (shadowUV.x < margin || shadowUV.x > 1.0f - margin ||
-        shadowUV.y < margin || shadowUV.y > 1.0f - margin ||
-        projCoords.z < 0.0f || projCoords.z > 1.0f)
-    {
-        return 1.0f;
-    }
-
-    // Slope-scaled depth bias
-    float32_t cosTheta = saturate(NdotL);
-    float32_t slope = sqrt(saturate(1.0f - cosTheta * cosTheta)) / max(0.001f, cosTheta);
-    float32_t slopeBias = shadowBias * min(slope, 3.0f);
-    float32_t compareDepth = projCoords.z - (shadowBias + slopeBias) * cascadeDepthScale[cascade];
-
-    const float32_t2 tile = float32_t2(cascade % 2, cascade / 2) * 0.5f;
-    const float32_t2 atlasUV = shadowUV * 0.5f + tile;
-
-    // 3x3 PCF (Percentage Closer Filtering)
-    float32_t shadow = 0.0f;
-    const float32_t texelSize = kShadowTileTexel * 0.5f;
-    [unroll]
-    for (int x = -1; x <= 1; ++x)
-    {
-        [unroll]
-        for (int y = -1; y <= 1; ++y)
-        {
-            float32_t2 offset = float32_t2(x, y) * texelSize;
-            shadow += gShadowMap.SampleCmpLevelZero(gShadowSampler, atlasUV + offset, compareDepth);
-        }
-    }
-    return shadow / 9.0f;
 }
 
 // Diffuse term of the material's reflection model (lightingType 1-5)
@@ -391,28 +264,6 @@ float32_t3 ApplyTangentNormal(float32_t3 N, float32_t4 tangent, float32_t3 world
     return TiltNormalWithTangent(N, tangent, dp1, dp2, duv1, duv2, n.xy, n.z, 1.0f, 0.0f);
 }
 
-// Cook-Torrance GGX for one light. Lights are in the same units as the older models: a white Lambert surface
-// facing a light of intensity 1 shows albedo, so the BRDF is multiplied by pi.
-float32_t3 PbrLight(float32_t3 N, float32_t3 V, float32_t3 L, float32_t3 radiance, float32_t3 diffuseColor, float32_t3 F0, float32_t roughness)
-{
-    const float32_t NdotL = saturate(dot(N, L));
-    if (NdotL <= 0.0f)
-    {
-        return float32_t3(0.0f, 0.0f, 0.0f);
-    }
-    const float32_t3 H = normalize(L + V);
-    const float32_t NdotV = max(dot(N, V), 0.0001f);
-    const float32_t NdotH = saturate(dot(N, H));
-    const float32_t VdotH = saturate(dot(V, H));
-    const float32_t a = max(roughness * roughness, 0.002f);
-    const float32_t a2 = a * a;
-    const float32_t denom = NdotH * NdotH * (a2 - 1.0f) + 1.0f;
-    const float32_t D = a2 / (kPi * denom * denom);
-    const float32_t visibility = 0.5f / (NdotL * sqrt(NdotV * NdotV * (1.0f - a2) + a2) + NdotV * sqrt(NdotL * NdotL * (1.0f - a2) + a2) + 0.0001f);
-    const float32_t3 F = F0 + (1.0f - F0) * pow(1.0f - VdotH, 5.0f);
-    return (diffuseColor * (1.0f - F) + D * visibility * F * kPi) * NdotL * radiance;
-}
-
 // Key light query shared by Stylized Material and Mesh Material Graph's Key Light / Face SDF / Kajiya-Kay nodes.
 // Uses the object's Stylized Material key light when lightingType == 7, otherwise the scene's directional sun.
 void MeshKeyLight(float32_t3 worldPos, float32_t3 worldNormal, out float32_t3 outDir, out float32_t3 outColor, out float32_t outShadow)
@@ -475,17 +326,6 @@ void MeshFaceHeadBasis(float32_t4x4 objectWorld, out float32_t3 outRight, out fl
         return;
     }
     outRight = rOrtho * rsqrt(rLenSq);
-}
-
-// Karis' fit of the environment BRDF, so no lookup texture is needed
-float32_t3 EnvironmentBrdf(float32_t3 F0, float32_t roughness, float32_t NdotV)
-{
-    const float32_t4 c0 = float32_t4(-1.0f, -0.0275f, -0.572f, 0.022f);
-    const float32_t4 c1 = float32_t4(1.0f, 0.0425f, 1.04f, -0.04f);
-    const float32_t4 r = roughness * c0 + c1;
-    const float32_t a004 = min(r.x * r.x, exp2(-9.28f * NdotV)) * r.x + r.y;
-    const float32_t2 ab = float32_t2(-1.04f, 1.04f) * a004 + r.zw;
-    return F0 * ab.x + ab.y;
 }
 
 #ifdef RIZE_MESH_GRAPH
@@ -831,12 +671,22 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
         return output;
     }
 
-    const float32_t3 diffuseColor = albedo * (1.0f - metallic);
-    const float32_t3 F0 = lerp(float32_t3(0.04f, 0.04f, 0.04f), albedo, metallic);
+    if (isPbr)
+    {
+        float32_t3 directLit = float32_t3(0.0f, 0.0f, 0.0f);
+        float32_t3 ambientContrib = float32_t3(0.0f, 0.0f, 0.0f);
+        EvaluatePbrSceneLighting(
+            worldPos, N, toEye, input.position.xy, albedo, roughness, metallic,
+            orm.r, gMaterial.receiveShadows != 0, gSampler, directLit, ambientContrib);
+        output.color = float32_t4(directLit + ambientContrib + surfaceEmissive, surfaceColor.a);
+#ifdef RIZE_SCENE_MRT
+        output.ambient = float32_t4(max(ambientContrib, 0.0f), 1.0f);
+#endif
+        return output;
+    }
 
     float32_t3 totalDiffuse = ambientColor * ambientIntensity * orm.r; // ambient occlusion (1 without PBR or a graph)
     float32_t3 totalSpecular = float32_t3(0.0f, 0.0f, 0.0f);
-    float32_t3 pbrColor = float32_t3(0.0f, 0.0f, 0.0f);
 
     float shininess = max(1.0f, gMaterial.shininess);
     float32_t3 specColor = gMaterial.specularColor;
@@ -855,15 +705,8 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
         }
 
         const float32_t3 radiance = dirLight.color.rgb * dirLight.intensity * shadowFactor;
-        if (isPbr)
-        {
-            pbrColor += PbrLight(N, toEye, -lightDir, radiance, diffuseColor, F0, roughness);
-        }
-        else
-        {
-            totalDiffuse += radiance * DiffuseTerm(dot(N, -lightDir));
-            totalSpecular += radiance * specColor * SpecularTerm(lightDir, N, toEye, shininess);
-        }
+        totalDiffuse += radiance * DiffuseTerm(dot(N, -lightDir));
+        totalSpecular += radiance * specColor * SpecularTerm(lightDir, N, toEye, shininess);
     }
 
     // 2. Point and spot lights of this pixel's cluster
@@ -891,34 +734,8 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
         }
 
         const float32_t3 radiance = light.color * light.intensity * attenuation;
-        if (isPbr)
-        {
-            pbrColor += PbrLight(N, toEye, -lightDir, radiance, diffuseColor, F0, roughness);
-        }
-        else
-        {
-            totalDiffuse += radiance * DiffuseTerm(dot(N, -lightDir));
-            totalSpecular += radiance * specColor * SpecularTerm(lightDir, N, toEye, shininess);
-        }
-    }
-
-    if (isPbr)
-    {
-        // Image-based light from the sky: the blurriest mip stands in for irradiance
-        const float32_t NdotV = max(dot(N, toEye), 0.0001f);
-        const float32_t3 reflected = reflect(-toEye, N);
-        const float32_t3 irradiance = gEnvironment.SampleLevel(gSampler, N, environmentMaxMip).rgb;
-        const float32_t3 prefiltered = gEnvironment.SampleLevel(gSampler, reflected, roughness * environmentMaxMip).rgb;
-        const float32_t3 ambient = (irradiance + ambientColor * ambientIntensity) * diffuseColor
-            + prefiltered * EnvironmentBrdf(F0, roughness, NdotV);
-        const float32_t3 ambientContrib = ambient * environmentIntensity * orm.r;
-        pbrColor += ambientContrib;
-        pbrColor += surfaceEmissive;
-        output.color = float32_t4(pbrColor, surfaceColor.a);
-#ifdef RIZE_SCENE_MRT
-        output.ambient = float32_t4(max(ambientContrib, 0.0f), 1.0f);
-#endif
-        return output;
+        totalDiffuse += radiance * DiffuseTerm(dot(N, -lightDir));
+        totalSpecular += radiance * specColor * SpecularTerm(lightDir, N, toEye, shininess);
     }
 
     float32_t3 finalColor = albedo * totalDiffuse + totalSpecular + surfaceEmissive;

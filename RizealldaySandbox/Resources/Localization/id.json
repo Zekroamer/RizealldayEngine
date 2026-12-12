@@ -2172,5 +2172,7 @@
 	"Star Texture": "Tekstur Bintang",
 	"Optional equirectangular star texture asset blended into the night sky": "Aset tekstur bintang equirectangular opsional yang dipadukan ke langit malam",
 	"Key Time Of Day": "Kunci Waktu Hari",
-	"Keys the procedural sky time of day (0..24 h) at the cursor.": "Merekam waktu hari langit prosedural (0..24 jam) di posisi kursor."
+	"Keys the procedural sky time of day (0..24 h) at the cursor.": "Merekam waktu hari langit prosedural (0..24 jam) di posisi kursor.",
+	"Angle Fade": "Pudar Sudut",
+	"Decal Lit": "Terkena Cahaya"
 }

@@ -67,6 +67,8 @@ public:
     void Update();
     // Binds root parameter `rootParameterIndex` (constants) and 11, 12, 13 (lights, clusters, cluster light lists)
     void Draw(ID3D12GraphicsCommandList* cmdList, uint32_t rootParameterIndex);
+    // Binds constants + clustered light SRVs at arbitrary root parameter indices (used by DecalRenderer, etc.)
+    void Bind(ID3D12GraphicsCommandList* cmdList, uint32_t cbvParam, uint32_t lightsParam, uint32_t clustersParam, uint32_t indicesParam);
     void SetDefaultLighting();
 
     void SetAmbientColor(const Vector3& color) { ambientColor_ = color; }

@@ -2172,5 +2172,7 @@
 	"Star Texture": "星空テクスチャ",
 	"Optional equirectangular star texture asset blended into the night sky": "夜空に重ねる任意のエクイレクタングラー星空テクスチャ",
 	"Key Time Of Day": "時刻をキー登録",
-	"Keys the procedural sky time of day (0..24 h) at the cursor.": "カーソル位置にプロシージャル空の時刻（0..24 時間）をキー登録します。"
+	"Keys the procedural sky time of day (0..24 h) at the cursor.": "カーソル位置にプロシージャル空の時刻（0..24 時間）をキー登録します。",
+	"Angle Fade": "角度フェード",
+	"Decal Lit": "ライティングを受ける"
 }

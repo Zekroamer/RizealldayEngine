@@ -590,5 +590,11 @@ void EditorSuite::ReadDataComponentsJson(const void* objectJson, GameObject& obj
 			}
 			}
 		}
+		if (name == kDecalComponent && value.find("decalLit") == value.end()) {
+			// Legacy scenes saved before Ticket 20 keep unlit decals
+			if (auto* decal = obj.components.Get<DecalComponent>(kDecalComponent)) {
+				decal->decalLit = false;
+			}
+		}
 	}
 }

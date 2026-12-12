@@ -144,6 +144,10 @@ void LightGroup::Update() {
 }
 
 void LightGroup::Draw(ID3D12GraphicsCommandList* cmdList, uint32_t rootParameterIndex) {
+    Bind(cmdList, rootParameterIndex, 11, 12, 13);
+}
+
+void LightGroup::Bind(ID3D12GraphicsCommandList* cmdList, uint32_t cbvParam, uint32_t lightsParam, uint32_t clustersParam, uint32_t indicesParam) {
     if (!sDxCommon_ || sDxCommon_->IsDeviceLost()) {
         return;
     }
@@ -165,11 +169,11 @@ void LightGroup::Draw(ID3D12GraphicsCommandList* cmdList, uint32_t rootParameter
         uploadedVersion_ = version_;
     }
     if (uploadedAddress_ != 0) {
-        cmdList->SetGraphicsRootConstantBufferView(rootParameterIndex, uploadedAddress_);
+        cmdList->SetGraphicsRootConstantBufferView(cbvParam, uploadedAddress_);
     }
     if (uploadedLights_ && uploadedClusters_ && uploadedIndices_) {
-        cmdList->SetGraphicsRootShaderResourceView(11, uploadedLights_);
-        cmdList->SetGraphicsRootShaderResourceView(12, uploadedClusters_);
-        cmdList->SetGraphicsRootShaderResourceView(13, uploadedIndices_);
+        cmdList->SetGraphicsRootShaderResourceView(lightsParam, uploadedLights_);
+        cmdList->SetGraphicsRootShaderResourceView(clustersParam, uploadedClusters_);
+        cmdList->SetGraphicsRootShaderResourceView(indicesParam, uploadedIndices_);
     }
 }

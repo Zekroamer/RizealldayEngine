@@ -69,6 +69,7 @@ public:
 	bool IsInitialized() const { return isInitialized_; }
 	ID3D12Resource* GetColorResource() const { return colorResource_.Get(); }
 	D3D12_GPU_DESCRIPTOR_HANDLE GetSrvGPUHandle() const { return srvGpuHandle_; }
+	D3D12_GPU_DESCRIPTOR_HANDLE GetNormalSrvGPUHandle() const { return normalSrvGpuHandle_; }
 	uint32_t GetSrvIndex() const { return srvIndex_; }
 	uint32_t GetDepthSrvIndex() const { return depthSrvIndex_; }
 	uint32_t GetWidth() const { return width_; }
@@ -105,13 +106,16 @@ private:
 
 	bool gbufferEnabled_ = false;
 	bool mrtBound_ = false;
+	bool gbufferPausedForDecals_ = false;
 	uint32_t normalRtvIndex_ = 0;
 	uint32_t ambientRtvIndex_ = 0;
+	uint32_t normalSrvIndex_ = 0xFFFFFFFFu;
 	D3D12_RESOURCE_STATES gbufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	Microsoft::WRL::ComPtr<ID3D12Resource> normalResource_ = nullptr;
 	Microsoft::WRL::ComPtr<ID3D12Resource> ambientResource_ = nullptr;
 	D3D12_CPU_DESCRIPTOR_HANDLE normalRtvHandle_{};
 	D3D12_CPU_DESCRIPTOR_HANDLE ambientRtvHandle_{};
+	D3D12_GPU_DESCRIPTOR_HANDLE normalSrvGpuHandle_{};
 
 	// Lazy copies of HDR color + depth taken only when a visible translucent mesh graph reads the scene
 	Microsoft::WRL::ComPtr<ID3D12Resource> opaqueColorCopy_ = nullptr;

@@ -85,9 +85,13 @@ void EditorSuite::RegisterVfxComponents()
 
 	RegisterDataComponent<DecalComponent>(kDecalComponent, "Rendering", {
 		RIZE_FIELD(DecalComponent, texture, ComponentFieldType::Asset, 0.0f, 0.0f),
+		RIZE_FIELD(DecalComponent, normalMap, ComponentFieldType::Asset, 0.0f, 0.0f),
 		RIZE_FIELD(DecalComponent, color, ComponentFieldType::Color, 0.0f, 0.0f),
 		RIZE_FIELD(DecalComponent, intensity, ComponentFieldType::Float, 0.0f, 100.0f),
 		RIZE_FIELD(DecalComponent, edgeFade, ComponentFieldType::Float, 0.0f, 1.0f),
+		RIZE_FIELD(DecalComponent, angleFade, ComponentFieldType::Float, 0.0f, 90.0f),
+		RIZE_FIELD(DecalComponent, roughness, ComponentFieldType::Float, 0.05f, 1.0f),
+		RIZE_FIELD(DecalComponent, decalLit, ComponentFieldType::Bool, 0.0f, 0.0f),
 		RIZE_FIELD(DecalComponent, additive, ComponentFieldType::Bool, 0.0f, 0.0f) });
 
 	ComponentInfo& particles = RegisterDataComponent<GpuParticlesComponent>(kGpuParticlesComponent, "Rendering", {
@@ -560,13 +564,22 @@ void EditorSuite::DrawDecalMarks(ID3D12GraphicsCommandList* cmdList, const Camer
 		draw.world = obj.worldMatrix;
 		draw.color = { decal->color.x * decal->intensity, decal->color.y * decal->intensity, decal->color.z * decal->intensity, decal->color.w * EffectLayerOpacity(obj.id) };
 		draw.edgeFade = decal->edgeFade;
+		draw.angleFadeDegrees = decal->angleFade;
+		draw.roughness = decal->roughness;
+		draw.lit = decal->decalLit && !decal->additive;
 		draw.additive = decal->additive;
 		draw.textureHandle = decal->texture[0] != '\0' ? TextureManager::GetInstance()->LoadTexture(ResolveAssetPath(decal->texture)) : SoftCircleTexture();
+		draw.normalMapHandle = decal->normalMap[0] != '\0' ? TextureManager::GetInstance()->LoadTexture(ResolveAssetPath(decal->normalMap), true) : 0u;
 		decals.push_back(draw);
 	}
 	if (!decals.empty() && target.IsDepthReadable()) {
 		target.BeginColorOnlyWithDepthRead(cmdList);
-		DecalRenderer::GetInstance()->Draw(cmdList, camera, target.GetDepthSrvGPUHandle(), target.GetWidth(), target.GetHeight(), decals);
+		LightGroup* activeLights = (onlyEffectRoot != 0) ? previewLights_.get() : lights_;
+		const D3D12_GPU_DESCRIPTOR_HANDLE normalSrv = target.HasSceneGbuffer() ? target.GetNormalSrvGPUHandle() : D3D12_GPU_DESCRIPTOR_HANDLE{};
+		DecalRenderer::GetInstance()->Draw(
+			cmdList, camera, target.GetDepthSrvGPUHandle(), normalSrv, activeLights,
+			shadowMap_.GetSrvGPUHandle(), environmentProbe_.GetSrv(),
+			target.GetWidth(), target.GetHeight(), decals);
 		target.EndColorOnlyWithDepthRead(cmdList);
 	}
 }
