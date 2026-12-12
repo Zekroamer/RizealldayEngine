@@ -7,12 +7,19 @@ struct TransformationMatrix
     float32_t4x4 WVP;
     float32_t4x4 World;
     float32_t4x4 WorldInverseTranspose;
+    float32_t4x4 UnjitteredWVP;
+    float32_t4x4 PrevUnjitteredWVP;
 };
 ConstantBuffer<TransformationMatrix> gTransformationMatrix : register(b0);
 
 cbuffer BonePalette : register(b1)
 {
     float32_t4x4 gBones[128];
+};
+
+cbuffer PrevBonePalette : register(b5)
+{
+    float32_t4x4 gPrevBones[128];
 };
 
 struct VertexShaderInput
@@ -53,6 +60,21 @@ ObjectVertex SkinVertex(VertexShaderInput input)
         v.tangent = float32_t4(mul(input.tangent.xyz, (float32_t3x3)skinMatrix), input.tangent.w);
     }
     return v;
+}
+
+float32_t4 SkinVertexPrevPosition(VertexShaderInput input)
+{
+    float32_t totalWeight = input.boneWeights.x + input.boneWeights.y + input.boneWeights.z + input.boneWeights.w;
+    if (totalWeight > 0.0001f)
+    {
+        float32_t4x4 skinMatrix =
+            gPrevBones[input.boneIndices.x] * input.boneWeights.x +
+            gPrevBones[input.boneIndices.y] * input.boneWeights.y +
+            gPrevBones[input.boneIndices.z] * input.boneWeights.z +
+            gPrevBones[input.boneIndices.w] * input.boneWeights.w;
+        return mul(float32_t4(input.position.xyz, 1.0f), skinMatrix);
+    }
+    return input.position;
 }
 
 #ifdef RIZE_MESH_GRAPH_VERTEX

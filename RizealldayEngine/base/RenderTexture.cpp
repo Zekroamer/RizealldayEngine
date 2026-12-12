@@ -14,6 +14,7 @@ RenderTexture::~RenderTexture()
 		if (depthResource_) dxCommon_->DeferRelease(depthResource_);
 		if (normalResource_) dxCommon_->DeferRelease(normalResource_);
 		if (ambientResource_) dxCommon_->DeferRelease(ambientResource_);
+		if (motionResource_) dxCommon_->DeferRelease(motionResource_);
 		if (opaqueColorCopy_) dxCommon_->DeferRelease(opaqueColorCopy_);
 		if (opaqueDepthCopy_) dxCommon_->DeferRelease(opaqueDepthCopy_);
 		if (characterDepthResource_) dxCommon_->DeferRelease(characterDepthResource_);
@@ -26,6 +27,7 @@ RenderTexture::~RenderTexture()
 	depthResource_.Reset();
 	normalResource_.Reset();
 	ambientResource_.Reset();
+	motionResource_.Reset();
 	opaqueColorCopy_.Reset();
 	opaqueDepthCopy_.Reset();
 	characterDepthResource_.Reset();
@@ -233,13 +235,14 @@ void RenderTexture::Initialize(
 	}
 }
 
-void RenderTexture::EnableSceneGbuffer(uint32_t normalRtvIndex, uint32_t ambientRtvIndex)
+void RenderTexture::EnableSceneGbuffer(uint32_t normalRtvIndex, uint32_t ambientRtvIndex, uint32_t motionRtvIndex)
 {
-	const bool changed = !gbufferEnabled_ || normalRtvIndex_ != normalRtvIndex || ambientRtvIndex_ != ambientRtvIndex;
+	const bool changed = !gbufferEnabled_ || normalRtvIndex_ != normalRtvIndex || ambientRtvIndex_ != ambientRtvIndex || motionRtvIndex_ != motionRtvIndex;
 	gbufferEnabled_ = true;
 	normalRtvIndex_ = normalRtvIndex;
 	ambientRtvIndex_ = ambientRtvIndex;
-	if (isInitialized_ && (changed || !normalResource_ || !ambientResource_)) {
+	motionRtvIndex_ = motionRtvIndex;
+	if (isInitialized_ && (changed || !normalResource_ || !ambientResource_ || !motionResource_)) {
 		CreateGbufferResources();
 	}
 }
@@ -252,6 +255,7 @@ void RenderTexture::DisableSceneGbuffer()
 	if (dxCommon_) {
 		if (normalResource_) dxCommon_->DeferRelease(normalResource_);
 		if (ambientResource_) dxCommon_->DeferRelease(ambientResource_);
+		if (motionResource_) dxCommon_->DeferRelease(motionResource_);
 		if (normalSrvIndex_ != DirectXCommon::kInvalidSrvIndex) {
 			dxCommon_->FreeSrvIndex(normalSrvIndex_);
 			normalSrvIndex_ = DirectXCommon::kInvalidSrvIndex;
@@ -259,6 +263,7 @@ void RenderTexture::DisableSceneGbuffer()
 	}
 	normalResource_.Reset();
 	ambientResource_.Reset();
+	motionResource_.Reset();
 	normalSrvGpuHandle_ = {};
 	gbufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 }
@@ -274,9 +279,14 @@ void RenderTexture::CreateGbufferResources()
 		dxCommon_->DeferRelease(ambientResource_);
 		ambientResource_.Reset();
 	}
+	if (motionResource_) {
+		dxCommon_->DeferRelease(motionResource_);
+		motionResource_.Reset();
+	}
 	normalRtvHandle_ = dxCommon_->GetRtvCPUDescriptorHandle(normalRtvIndex_);
 	ambientRtvHandle_ = dxCommon_->GetRtvCPUDescriptorHandle(ambientRtvIndex_);
-	if (normalRtvHandle_.ptr == 0 || ambientRtvHandle_.ptr == 0) return;
+	motionRtvHandle_ = dxCommon_->GetRtvCPUDescriptorHandle(motionRtvIndex_);
+	if (normalRtvHandle_.ptr == 0 || ambientRtvHandle_.ptr == 0 || motionRtvHandle_.ptr == 0) return;
 
 	ID3D12Device* device = dxCommon_->GetDevice();
 	D3D12_HEAP_PROPERTIES heapProps{};
@@ -296,7 +306,7 @@ void RenderTexture::CreateGbufferResources()
 
 		D3D12_CLEAR_VALUE clearVal{};
 		clearVal.Format = format;
-		// Clear to (0,0,0,0): sky has flag 0 (no surface) and 0 ambient
+		// Clear to (0,0,0,0): sky has flag 0 (no surface), 0 ambient, 0 motion
 		HRESULT hr = device->CreateCommittedResource(
 			&heapProps, D3D12_HEAP_FLAG_NONE, &desc,
 			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clearVal, IID_PPV_ARGS(&outRes));
@@ -306,7 +316,8 @@ void RenderTexture::CreateGbufferResources()
 	};
 
 	if (!makeTarget(SceneGbuffer::kNormalFormat, normalResource_, normalRtvHandle_, "RenderTexture::NormalResource") ||
-		!makeTarget(SceneGbuffer::kAmbientFormat, ambientResource_, ambientRtvHandle_, "RenderTexture::AmbientResource")) {
+		!makeTarget(SceneGbuffer::kAmbientFormat, ambientResource_, ambientRtvHandle_, "RenderTexture::AmbientResource") ||
+		!makeTarget(SceneGbuffer::kMotionFormat, motionResource_, motionRtvHandle_, "RenderTexture::MotionResource")) {
 		DisableSceneGbuffer();
 		return;
 	}
@@ -331,7 +342,7 @@ void RenderTexture::BeginOpaqueMrt(ID3D12GraphicsCommandList* cmdList)
 {
 	if (!HasSceneGbuffer() || !cmdList) return;
 	if (gbufferState_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
-		D3D12_RESOURCE_BARRIER barriers[2] = {};
+		D3D12_RESOURCE_BARRIER barriers[3] = {};
 		barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 		barriers[0].Transition.pResource = normalResource_.Get();
 		barriers[0].Transition.StateBefore = gbufferState_;
@@ -340,14 +351,19 @@ void RenderTexture::BeginOpaqueMrt(ID3D12GraphicsCommandList* cmdList)
 		barriers[1].Transition.pResource = ambientResource_.Get();
 		barriers[1].Transition.StateBefore = gbufferState_;
 		barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-		cmdList->ResourceBarrier(2, barriers);
+		barriers[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[2].Transition.pResource = motionResource_.Get();
+		barriers[2].Transition.StateBefore = gbufferState_;
+		barriers[2].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+		cmdList->ResourceBarrier(3, barriers);
 		gbufferState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
 	}
 	const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 	cmdList->ClearRenderTargetView(normalRtvHandle_, zero, 0, nullptr);
 	cmdList->ClearRenderTargetView(ambientRtvHandle_, zero, 0, nullptr);
-	const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[3] = { rtvHandle_, normalRtvHandle_, ambientRtvHandle_ };
-	cmdList->OMSetRenderTargets(3, rtvs, FALSE, &dsvHandle_);
+	cmdList->ClearRenderTargetView(motionRtvHandle_, zero, 0, nullptr);
+	const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] = { rtvHandle_, normalRtvHandle_, ambientRtvHandle_, motionRtvHandle_ };
+	cmdList->OMSetRenderTargets(4, rtvs, FALSE, &dsvHandle_);
 	mrtBound_ = true;
 }
 
@@ -362,7 +378,7 @@ void RenderTexture::EndOpaqueMrt(ID3D12GraphicsCommandList* cmdList)
 		mrtBound_ = false;
 	}
 	if (gbufferState_ != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
-		D3D12_RESOURCE_BARRIER barriers[2] = {};
+		D3D12_RESOURCE_BARRIER barriers[3] = {};
 		barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 		barriers[0].Transition.pResource = normalResource_.Get();
 		barriers[0].Transition.StateBefore = gbufferState_;
@@ -371,7 +387,11 @@ void RenderTexture::EndOpaqueMrt(ID3D12GraphicsCommandList* cmdList)
 		barriers[1].Transition.pResource = ambientResource_.Get();
 		barriers[1].Transition.StateBefore = gbufferState_;
 		barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-		cmdList->ResourceBarrier(2, barriers);
+		barriers[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[2].Transition.pResource = motionResource_.Get();
+		barriers[2].Transition.StateBefore = gbufferState_;
+		barriers[2].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+		cmdList->ResourceBarrier(3, barriers);
 		gbufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	}
 }
@@ -534,7 +554,7 @@ void RenderTexture::BeginColorOnlyWithDepthRead(ID3D12GraphicsCommandList* cmdLi
 {
 	BeginDepthRead(cmdList);
 	if (HasSceneGbuffer() && gbufferState_ == D3D12_RESOURCE_STATE_RENDER_TARGET) {
-		D3D12_RESOURCE_BARRIER barriers[2] = {};
+		D3D12_RESOURCE_BARRIER barriers[3] = {};
 		barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 		barriers[0].Transition.pResource = normalResource_.Get();
 		barriers[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -543,7 +563,11 @@ void RenderTexture::BeginColorOnlyWithDepthRead(ID3D12GraphicsCommandList* cmdLi
 		barriers[1].Transition.pResource = ambientResource_.Get();
 		barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
 		barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-		cmdList->ResourceBarrier(2, barriers);
+		barriers[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[2].Transition.pResource = motionResource_.Get();
+		barriers[2].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+		barriers[2].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+		cmdList->ResourceBarrier(3, barriers);
 		gbufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 		gbufferPausedForDecals_ = true;
 	}
@@ -562,7 +586,7 @@ void RenderTexture::EndColorOnlyWithDepthRead(ID3D12GraphicsCommandList* cmdList
 		depthInReadState_ = false;
 	}
 	if (gbufferPausedForDecals_ && HasSceneGbuffer() && gbufferState_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
-		D3D12_RESOURCE_BARRIER barriers[2] = {};
+		D3D12_RESOURCE_BARRIER barriers[3] = {};
 		barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 		barriers[0].Transition.pResource = normalResource_.Get();
 		barriers[0].Transition.StateBefore = gbufferState_;
@@ -571,13 +595,17 @@ void RenderTexture::EndColorOnlyWithDepthRead(ID3D12GraphicsCommandList* cmdList
 		barriers[1].Transition.pResource = ambientResource_.Get();
 		barriers[1].Transition.StateBefore = gbufferState_;
 		barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-		cmdList->ResourceBarrier(2, barriers);
+		barriers[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[2].Transition.pResource = motionResource_.Get();
+		barriers[2].Transition.StateBefore = gbufferState_;
+		barriers[2].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+		cmdList->ResourceBarrier(3, barriers);
 		gbufferState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
 		gbufferPausedForDecals_ = false;
 	}
 	if (mrtBound_ && HasSceneGbuffer()) {
-		const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[3] = { rtvHandle_, normalRtvHandle_, ambientRtvHandle_ };
-		cmdList->OMSetRenderTargets(3, rtvs, FALSE, &dsvHandle_);
+		const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] = { rtvHandle_, normalRtvHandle_, ambientRtvHandle_, motionRtvHandle_ };
+		cmdList->OMSetRenderTargets(4, rtvs, FALSE, &dsvHandle_);
 	} else {
 		cmdList->OMSetRenderTargets(1, &rtvHandle_, false, &dsvHandle_);
 	}
@@ -684,6 +712,11 @@ bool RenderTexture::RecordNormalReadback(ID3D12GraphicsCommandList* cmdList, Mic
 bool RenderTexture::RecordAmbientReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch)
 {
 	return RecordResourceReadback(cmdList, ambientResource_.Get(), gbufferState_, outBuffer, outRowPitch);
+}
+
+bool RenderTexture::RecordMotionReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch)
+{
+	return RecordResourceReadback(cmdList, motionResource_.Get(), gbufferState_, outBuffer, outRowPitch);
 }
 
 void RenderTexture::EndRender()

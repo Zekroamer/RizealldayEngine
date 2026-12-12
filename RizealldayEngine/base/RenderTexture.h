@@ -35,16 +35,17 @@ public:
 	void BeginColorOnlyWithDepthRead(ID3D12GraphicsCommandList* cmdList);
 	void EndColorOnlyWithDepthRead(ID3D12GraphicsCommandList* cmdList);
 
-	/// Optional scene G-buffer attachments (view-space octahedral normals/roughness/flags + HDR ambient/IBL).
+	/// Optional scene G-buffer attachments (view-space octahedral normals/roughness/flags + HDR ambient/IBL + RG16F motion vectors).
 	/// Editor views always enable them; Release enables them only when a pass or screen graph reads them.
-	void EnableSceneGbuffer(uint32_t normalRtvIndex, uint32_t ambientRtvIndex);
+	void EnableSceneGbuffer(uint32_t normalRtvIndex, uint32_t ambientRtvIndex, uint32_t motionRtvIndex);
 	void DisableSceneGbuffer();
-	bool HasSceneGbuffer() const { return gbufferEnabled_ && normalResource_ != nullptr && ambientResource_ != nullptr; }
+	bool HasSceneGbuffer() const { return gbufferEnabled_ && normalResource_ != nullptr && ambientResource_ != nullptr && motionResource_ != nullptr; }
 	ID3D12Resource* GetNormalResource() const { return normalResource_.Get(); }
 	ID3D12Resource* GetAmbientResource() const { return ambientResource_.Get(); }
-	/// Binds color + normal + ambient MRT targets and clears normal/ambient to 0 (sky = no surface).
+	ID3D12Resource* GetMotionResource() const { return motionResource_.Get(); }
+	/// Binds color + normal + ambient + motion MRT targets and clears normal/ambient/motion to 0.
 	void BeginOpaqueMrt(ID3D12GraphicsCommandList* cmdList);
-	/// Unbinds normal/ambient MRT targets (back to color + depth) and transitions them to shader-read state.
+	/// Unbinds G-buffer MRT targets (back to color + depth) and transitions them to shader-read state.
 	void EndOpaqueMrt(ID3D12GraphicsCommandList* cmdList);
 	/// Copies current HDR color and depth into lazy opaque-copy textures so translucent Mesh graphs can sample them.
 	/// Call after opaque geometry + decals and before translucent draws. Only allocates on first use.
@@ -65,6 +66,7 @@ public:
 	bool RecordReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch);
 	bool RecordNormalReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch);
 	bool RecordAmbientReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch);
+	bool RecordMotionReadback(ID3D12GraphicsCommandList* cmdList, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuffer, uint32_t& outRowPitch);
 
 	bool IsInitialized() const { return isInitialized_; }
 	ID3D12Resource* GetColorResource() const { return colorResource_.Get(); }
@@ -109,12 +111,15 @@ private:
 	bool gbufferPausedForDecals_ = false;
 	uint32_t normalRtvIndex_ = 0;
 	uint32_t ambientRtvIndex_ = 0;
+	uint32_t motionRtvIndex_ = 0;
 	uint32_t normalSrvIndex_ = 0xFFFFFFFFu;
 	D3D12_RESOURCE_STATES gbufferState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	Microsoft::WRL::ComPtr<ID3D12Resource> normalResource_ = nullptr;
 	Microsoft::WRL::ComPtr<ID3D12Resource> ambientResource_ = nullptr;
+	Microsoft::WRL::ComPtr<ID3D12Resource> motionResource_ = nullptr;
 	D3D12_CPU_DESCRIPTOR_HANDLE normalRtvHandle_{};
 	D3D12_CPU_DESCRIPTOR_HANDLE ambientRtvHandle_{};
+	D3D12_CPU_DESCRIPTOR_HANDLE motionRtvHandle_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE normalSrvGpuHandle_{};
 
 	// Lazy copies of HDR color + depth taken only when a visible translucent mesh graph reads the scene

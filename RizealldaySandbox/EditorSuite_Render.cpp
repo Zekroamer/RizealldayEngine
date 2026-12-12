@@ -461,6 +461,7 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 			const D3D12_GPU_VIRTUAL_ADDRESS boneAddr = paletteSource ? paletteSource->UploadBonePalette() : 0;
 			if (boneAddr == 0) continue;
 			cmdList->SetGraphicsRootConstantBufferView(4, boneAddr);
+			cmdList->SetGraphicsRootConstantBufferView(20, boneAddr);
 			if (!caster.holes) {
 				caster.model->DrawGeometry(cmdList);
 				continue;
@@ -657,11 +658,18 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 			obj3d->worldTransform.rotationQuat = wRot;
 		}
 		obj3d->SetCamera(&camera);
+#ifdef USE_IMGUI
+		const uint32_t motionViewIdx = isEditView ? 0u : 1u;
+#else
+		const uint32_t motionViewIdx = 1u;
+#endif
+		obj3d->SetMotionViewIndex(motionViewIdx);
 
 		// Animation time is advanced by UpdateAnimations (game time); rendering only evaluates the pose, once a frame:
 		// in the Scene view, or in the Game view when the Scene view did not draw it
 		if (isEditView || freshObject || !sceneViewRenderedThisFrame_) obj3d->Update(0.0f);
-		else obj3d->worldTransform.UpdateMatrix(camera.GetViewProjectionMatrix());
+		else obj3d->worldTransform.UpdateMatrix(camera.GetViewProjectionMatrix(), camera.GetUnjitteredViewProjectionMatrix(),
+			obj3d->GetPrevWorldMatrix(motionViewIdx), camera.GetPrevUnjitteredViewProjectionMatrix());
 
 		if (enableFrustumCulling_ && model) {
 			AABB worldBox = CullingBounds(obj, *model, obj3d->worldTransform.matWorld, model->GetAnimationCount() > 0);
@@ -838,6 +846,14 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	}
 	const PostProcessSettings look = EffectivePostSettings();
 
+	const auto commitViewMotion = [&](uint32_t viewIdx) {
+		for (auto& obj : gameObjects_) {
+			if (obj.isActive && obj.editObject3d) {
+				obj.editObject3d->CommitMotionForView(viewIdx);
+			}
+		}
+	};
+
 	sceneViewRenderedThisFrame_ = false;
 	GraphicPipeline* pipeline = RizeEngine::GetGraphicPipeline();
 	const D3D12_GPU_DESCRIPTOR_HANDLE neutralViewTable = viewTextures_.GetNeutralTable();
@@ -862,6 +878,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	if (pipeline) pipeline->SetMrtActive(editSceneRT_.HasSceneGbuffer());
 	RenderScene3D(cmdList, editorCamera_, true);
 	DrawDecals(cmdList, editorCamera_, editSceneRT_, 0);
+	commitViewMotion(0);
 	if (showGrid_) {
 		// Depth-tested ground grid: hidden behind scene geometry, unlike an ImGui overlay.
 		// Lifted slightly above y = 0 so it does not z-fight with a ground plane at the origin.
@@ -919,6 +936,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		postProcess_.Resolve(cmdList, editSceneRT_, activeViewMode);
 	}
 	editViewRT_.EndRender();
+	editorCamera_.CommitPreviousViewProjection();
 	}
 	Profiler::GetInstance()->EndGpu(cmdList, sceneViewScope);
 
@@ -947,6 +965,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		if (pipeline) pipeline->SetMrtActive(gameSceneRT_.HasSceneGbuffer());
 		RenderScene3D(cmdList, *gameCamera_, false);
 		DrawDecals(cmdList, *gameCamera_, gameSceneRT_, 1);
+		commitViewMotion(1);
 		DrawEffects(cmdList, *gameCamera_, gameSceneRT_);
 	} else {
 		lastViewTables_[1] = neutralViewTable;
@@ -998,6 +1017,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	}
 	UIRenderer::GetInstance()->Render(cmdList, sceneState_ != EditorSceneState::Edit || IsStandaloneMode());
 	gameViewRT_.EndRender();
+	if (gameCamera_) gameCamera_->CommitPreviousViewProjection();
 	}
 	Profiler::GetInstance()->EndGpu(cmdList, gameViewScope);
 
@@ -1065,7 +1085,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	// Release creates scene G-buffer targets only when an active feature or screen graph reads them
 	const bool wantGbuffer = NeedsReleaseSceneGbuffer();
 	if (wantGbuffer && !gameSceneRT_.HasSceneGbuffer()) {
-		gameSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex + 2, DirectXCommon::kSceneGbufferRtvBaseIndex + 3);
+		gameSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex + 3, DirectXCommon::kSceneGbufferRtvBaseIndex + 4, DirectXCommon::kSceneGbufferRtvBaseIndex + 5);
 	} else if (!wantGbuffer && gameSceneRT_.HasSceneGbuffer()) {
 		gameSceneRT_.DisableSceneGbuffer();
 	}
@@ -1090,6 +1110,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		if (pipeline) pipeline->SetMrtActive(gameSceneRT_.HasSceneGbuffer());
 		RenderScene3D(cmdList, *gameCamera_, true);
 		DrawDecals(cmdList, *gameCamera_, gameSceneRT_, 1);
+		commitViewMotion(1);
 		DrawEffects(cmdList, *gameCamera_, gameSceneRT_);
 	} else {
 		lastViewTables_[1] = neutralViewTable;
@@ -1133,6 +1154,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	}
 	DrawGameUI(static_cast<float>(dxCommon_->GetClientWidth()), static_cast<float>(dxCommon_->GetClientHeight()));
 	UIRenderer::GetInstance()->Render(cmdList);
+	if (gameCamera_) gameCamera_->CommitPreviousViewProjection();
 #endif
 }
 
@@ -1164,6 +1186,11 @@ void EditorSuite::ResetExposure()
 	scenePostProcess_.ResetExposure();
 #endif
 	ResetVolumetricFogHistory();
+	editorCamera_.ResetPreviousViewProjection();
+	if (gameCamera_) gameCamera_->ResetPreviousViewProjection();
+	for (auto& obj : gameObjects_) {
+		if (obj.editObject3d) obj.editObject3d->ResetMotionHistory();
+	}
 }
 
 void EditorSuite::ResetVolumetricFogHistory()
@@ -1370,6 +1397,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::RenderCharacterDepthPrepass(
 			}
 			if (boneAddr == 0) continue;
 			cmdList->SetGraphicsRootConstantBufferView(4, boneAddr);
+			cmdList->SetGraphicsRootConstantBufferView(20, boneAddr);
 			caster.model->DrawGeometry(cmdList);
 		}
 
@@ -1401,6 +1429,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::BindViewTextures(uint32_t viewIndex, co
 	if (target.HasSceneGbuffer()) {
 		bindings.Set(SceneGbuffer::ViewTextureSlot::SceneNormals, target.GetNormalResource(), SceneGbuffer::kNormalFormat);
 		bindings.Set(SceneGbuffer::ViewTextureSlot::SceneAmbient, target.GetAmbientResource(), SceneGbuffer::kAmbientFormat);
+		bindings.Set(SceneGbuffer::ViewTextureSlot::MotionVectors, target.GetMotionResource(), SceneGbuffer::kMotionFormat);
 	}
 	if (includeOpaqueCopy) {
 		if (ID3D12Resource* opaqueColor = target.GetOpaqueColorCopyResource()) {
@@ -1433,10 +1462,10 @@ void EditorSuite::InitializeGameSceneTarget(uint32_t width, uint32_t height)
 	gameSceneRT_.Initialize(dxCommon_, width, height, DirectXCommon::kSceneRtvBaseIndex + 1, DirectXCommon::kSceneDsvBaseIndex + 1,
 		gameSceneSrvIndex_, clearColor, true, gameDepthSrvIndex_);
 #ifdef USE_IMGUI
-	gameSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex + 2, DirectXCommon::kSceneGbufferRtvBaseIndex + 3);
+	gameSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex + 3, DirectXCommon::kSceneGbufferRtvBaseIndex + 4, DirectXCommon::kSceneGbufferRtvBaseIndex + 5);
 #else
 	if (NeedsReleaseSceneGbuffer()) {
-		gameSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex + 2, DirectXCommon::kSceneGbufferRtvBaseIndex + 3);
+		gameSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex + 3, DirectXCommon::kSceneGbufferRtvBaseIndex + 4, DirectXCommon::kSceneGbufferRtvBaseIndex + 5);
 	}
 #endif
 }

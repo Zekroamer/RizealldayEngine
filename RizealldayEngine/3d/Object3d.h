@@ -57,8 +57,33 @@ public:
 	/// Uploads this frame's bone palette (b1 VS, 128 matrices) and returns its GPU address.
 	/// Meshes without bones share one identity palette per frame instead of uploading 8 KB each.
 	D3D12_GPU_VIRTUAL_ADDRESS UploadBonePalette() const;
+	/// Uploads previous frame's bone palette for `activeViewIndex_` (b5 VS, Ticket 25 skeletal motion vectors).
+	D3D12_GPU_VIRTUAL_ADDRESS UploadPrevBonePalette() const;
 	/// Shared per-frame identity bone palette for static meshes drawn without an Object3d instance.
 	static D3D12_GPU_VIRTUAL_ADDRESS UploadIdentityBonePalette();
+
+	/// Per-view previous world transform & bone palette tracking for motion vectors (viewIndex: 0 = Scene, 1 = Game).
+	void SetMotionViewIndex(uint32_t viewIndex) { activeViewIndex_ = (viewIndex < 2u) ? viewIndex : 1u; }
+	Matrix4x4 GetPrevWorldMatrix(uint32_t viewIndex) const
+	{
+		const uint32_t v = (viewIndex < 2u) ? viewIndex : 1u;
+		return hasPrevWorld_[v] ? prevWorld_[v] : worldTransform.matWorld;
+	}
+	void CommitMotionForView(uint32_t viewIndex)
+	{
+		const uint32_t v = (viewIndex < 2u) ? viewIndex : 1u;
+		prevWorld_[v] = worldTransform.matWorld;
+		hasPrevWorld_[v] = true;
+		if (bonePalette_.size() == kMaxBones) {
+			prevBonePalette_[v] = bonePalette_;
+			hasPrevBones_[v] = true;
+		}
+	}
+	void ResetMotionHistory()
+	{
+		hasPrevWorld_[0] = hasPrevWorld_[1] = false;
+		hasPrevBones_[0] = hasPrevBones_[1] = false;
+	}
 
 	/// Blend mode for rendering (default: Opaque)
 	BlendMode blendMode = BlendMode::Opaque;
@@ -116,6 +141,11 @@ private:
 	static constexpr size_t kMaxBones = 128;
 	std::vector<Matrix4x4> bonePalette_;
 	std::vector<Matrix4x4> boneTransforms_;
+	std::vector<Matrix4x4> prevBonePalette_[2];
+	Matrix4x4 prevWorld_[2]{};
+	bool hasPrevWorld_[2] = { false, false };
+	bool hasPrevBones_[2] = { false, false };
+	uint32_t activeViewIndex_ = 0;
 	void ResetBonePalette();
 
 	AnimationPlayer player_;

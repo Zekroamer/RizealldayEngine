@@ -20,6 +20,8 @@ public:
 
 	void Initialize();
 	void UpdateMatrix(const Matrix4x4& viewProjectionMatrix);
+	void UpdateMatrix(const Matrix4x4& viewProjectionMatrix, const Matrix4x4& unjitteredViewProjection,
+		const Matrix4x4& prevWorldMatrix, const Matrix4x4& prevUnjitteredViewProjection);
 
 	/// Uploads the current matrices for this frame and returns the GPU address to bind (0 on failure)
 	D3D12_GPU_VIRTUAL_ADDRESS Upload() const;

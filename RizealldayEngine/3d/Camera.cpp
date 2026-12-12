@@ -51,8 +51,14 @@ Matrix4x4 Camera::MakeProjection() const {
 
 void Camera::Initialize() {
     matView_ = Mathematics::MakeIdentity4x4();
-    matProjection_ = MakeProjection();
+    matProjectionUnjittered_ = MakeProjection();
+    matProjection_ = matProjectionUnjittered_;
+    matProjection_.m[2][0] += jitterNdc.x;
+    matProjection_.m[2][1] += jitterNdc.y;
+    matViewProjectionUnjittered_ = Mathematics::Multiply(matView_, matProjectionUnjittered_);
     matViewProjection_ = Mathematics::Multiply(matView_, matProjection_);
+    prevViewProjectionUnjittered_ = matViewProjectionUnjittered_;
+    hasPrevViewProj_ = false;
     data_.worldPosition = translation;
     data_.time = shaderTime;
     data_.view = matView_;
@@ -68,7 +74,11 @@ void Camera::Initialize() {
 void Camera::Update() {
     Matrix4x4 cameraWorldMatrix = Mathematics::MakeAffineMatrix({1.0f, 1.0f, 1.0f}, rotation, translation);
     matView_ = Mathematics::Inverse(cameraWorldMatrix);
-    matProjection_ = MakeProjection();
+    matProjectionUnjittered_ = MakeProjection();
+    matProjection_ = matProjectionUnjittered_;
+    matProjection_.m[2][0] += jitterNdc.x;
+    matProjection_.m[2][1] += jitterNdc.y;
+    matViewProjectionUnjittered_ = Mathematics::Multiply(matView_, matProjectionUnjittered_);
     matViewProjection_ = Mathematics::Multiply(matView_, matProjection_);
     data_.worldPosition = translation;
     data_.time = shaderTime;

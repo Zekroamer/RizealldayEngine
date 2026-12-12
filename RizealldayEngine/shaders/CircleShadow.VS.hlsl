@@ -25,5 +25,7 @@ VertexShaderOutput main(VertexInput input)
     output.worldPosition = mul(input.position, gTransformationMatrix.World).xyz;
     output.tangent       = float32_t4(0.0f, 0.0f, 0.0f, 0.0f);
     output.shellData     = float32_t2(0.0f, 0.0f);
+    output.currClip      = output.position;
+    output.prevClip      = output.position;
     return output;
 }

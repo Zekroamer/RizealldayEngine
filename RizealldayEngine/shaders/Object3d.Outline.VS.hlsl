@@ -27,8 +27,9 @@ VertexShaderOutput main(VertexShaderInput input)
 {
     VertexShaderOutput output;
 
+    const ObjectVertex skinned = SkinVertex(input);
     const ObjectVertex v = ApplyMeshGraphOffset(
-        input, SkinVertex(input), gTransformationMatrix.World,
+        input, skinned, gTransformationMatrix.World,
         (float32_t3x3)gTransformationMatrix.WorldInverseTranspose, 0u, output.shellData);
     float32_t4 skinnedPos = v.position;
     float32_t3 skinnedNormal = v.normal;
@@ -39,11 +40,14 @@ VertexShaderOutput main(VertexShaderInput input)
     float32_t3 worldNormal = normalize(mul(skinnedNormal, wit));
     float32_t3 objectOffset = mul(wit, worldNormal * gMaterial.outlineWidth);
     float32_t4 pushed = float32_t4(skinnedPos.xyz + objectOffset, 1.0f);
+    float32_t4 prevPushed = float32_t4(SkinVertexPrevPosition(input).xyz + (skinnedPos.xyz - skinned.position.xyz) + objectOffset, 1.0f);
 
     output.position = mul(pushed, gTransformationMatrix.WVP);
     output.texcoord = input.texcoord;
     output.normal = worldNormal;
     output.worldPosition = mul(pushed, gTransformationMatrix.World).xyz;
     output.tangent = TransformWorldTangent(v.tangent, gTransformationMatrix.World);
+    output.currClip = mul(pushed, gTransformationMatrix.UnjitteredWVP);
+    output.prevClip = mul(prevPushed, gTransformationMatrix.PrevUnjitteredWVP);
     return output;
 }

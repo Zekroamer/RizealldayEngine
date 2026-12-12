@@ -88,6 +88,7 @@ struct PixelShaderOutput
 #ifdef RIZE_SCENE_MRT
     float32_t4 normal : SV_TARGET1;
     float32_t4 ambient : SV_TARGET2;
+    float32_t2 motion : SV_TARGET3;
 #endif
 };
 
@@ -424,6 +425,7 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
 #endif
     output.normal = PackSceneNormal(N, roughness, materialFlags);
     output.ambient = float32_t4(0.0f, 0.0f, 0.0f, 1.0f);
+    output.motion = ComputeScreenMotion(input.currClip, input.prevClip);
 #endif
 
     // Scene view debug modes that bypass lighting (Edit only)

@@ -147,7 +147,7 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCod
 	if (pass == MeshGraphPass::Shadow) source += "void main(VertexShaderOutput input) { MeshGraphSurface(input); }\n";
 	if (pass == MeshGraphPass::Outline) {
 		source += mrt
-			? "PixelShaderOutput main(VertexShaderOutput input) { MeshGraphSurface(input); PixelShaderOutput o; o.color = gMaterial.outlineColor; o.normal = 0; o.ambient = 0; return o; }\n"
+			? "PixelShaderOutput main(VertexShaderOutput input) { MeshGraphSurface(input); PixelShaderOutput o; o.color = gMaterial.outlineColor; o.normal = 0; o.ambient = 0; o.motion = ComputeScreenMotion(input.currClip, input.prevClip); return o; }\n"
 			: "PixelShaderOutput main(VertexShaderOutput input) { MeshGraphSurface(input); PixelShaderOutput o; o.color = gMaterial.outlineColor; return o; }\n";
 	}
 	return source;
@@ -434,7 +434,8 @@ void GraphicPipeline::CreateRootSignature()
 	// [17] -> DESCRIPTOR_TABLE -> register(t9) -> PIXEL (Stylized Material ramp texture)
 	// [18] -> DESCRIPTOR_TABLE -> register(t10) -> PIXEL (Stylized Material part texture: Face SDF / Hair shift / Eye MatCap)
 	// [19] -> DESCRIPTOR_TABLE -> register(t11..t12) -> PIXEL (Local shadows: t11 spot 2x2 atlas, t12 point shadow cube)
-	// Root signature cost: 6 CBVs (12) + 4 SRVs (8) + 10 Descriptor Tables (10) = 30 DWORDs (budget: 64 DWORDs)
+	// [20] -> CBV              -> register(b5) -> VERTEX (PrevBonePalette: previous frame skinning for motion vectors)
+	// Root signature cost: 7 CBVs (14) + 4 SRVs (8) + 10 Descriptor Tables (10) = 32 DWORDs (budget: 64 DWORDs)
 	D3D12_DESCRIPTOR_RANGE mapRanges[4] = {};
 	D3D12_DESCRIPTOR_RANGE viewTexturesRange[1] = {};
 	viewTexturesRange[0].BaseShaderRegister = 0;
@@ -457,7 +458,10 @@ void GraphicPipeline::CreateRootSignature()
 	localShadowsRange[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 	localShadowsRange[0].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 
-	D3D12_ROOT_PARAMETER rootParamaters[20] = {};
+	D3D12_ROOT_PARAMETER rootParamaters[21] = {};
+	rootParamaters[20].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+	rootParamaters[20].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+	rootParamaters[20].Descriptor.ShaderRegister = 5;
 	rootParamaters[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	rootParamaters[15].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 	rootParamaters[15].Descriptor.ShaderRegister = 4;
@@ -653,17 +657,20 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 	graphicsPipelineStateDesc.DepthStencilState = depthStencilDesc;
 	graphicsPipelineStateDesc.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 
-	const auto makeMrtDesc = [](D3D12_GRAPHICS_PIPELINE_STATE_DESC desc, IDxcBlob* psMrtBlob, bool writeGbuffer) {
+	const auto makeMrtDesc = [](D3D12_GRAPHICS_PIPELINE_STATE_DESC desc, IDxcBlob* psMrtBlob, bool writeGbuffer, bool writeMotion) {
 		desc.PS = { psMrtBlob->GetBufferPointer(), psMrtBlob->GetBufferSize() };
-		desc.NumRenderTargets = 3;
+		desc.NumRenderTargets = 4;
 		desc.RTVFormats[0] = DirectXCommon::kSceneColorFormat;
 		desc.RTVFormats[1] = SceneGbuffer::kNormalFormat;
 		desc.RTVFormats[2] = SceneGbuffer::kAmbientFormat;
+		desc.RTVFormats[3] = SceneGbuffer::kMotionFormat;
 		desc.BlendState.IndependentBlendEnable = TRUE;
 		desc.BlendState.RenderTarget[1].BlendEnable = FALSE;
 		desc.BlendState.RenderTarget[1].RenderTargetWriteMask = writeGbuffer ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
 		desc.BlendState.RenderTarget[2].BlendEnable = FALSE;
 		desc.BlendState.RenderTarget[2].RenderTargetWriteMask = writeGbuffer ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
+		desc.BlendState.RenderTarget[3].BlendEnable = FALSE;
+		desc.BlendState.RenderTarget[3].RenderTargetWriteMask = writeMotion ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
 		return desc;
 	};
 	const bool writeGbuffer = (mode == BlendMode::Opaque);
@@ -672,7 +679,7 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 	hr = device->CreateGraphicsPipelineState(&graphicsPipelineStateDesc, IID_PPV_ARGS(&out.standard[static_cast<int>(mode)]));
 	if (FAILED(hr)) return false;
 	if (psMrtBlob) {
-		D3D12_GRAPHICS_PIPELINE_STATE_DESC standardMrtDesc = makeMrtDesc(graphicsPipelineStateDesc, psMrtBlob, writeGbuffer);
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC standardMrtDesc = makeMrtDesc(graphicsPipelineStateDesc, psMrtBlob, writeGbuffer, writeGbuffer);
 		hr = device->CreateGraphicsPipelineState(&standardMrtDesc, IID_PPV_ARGS(&out.standardMrt[static_cast<int>(mode)]));
 		if (FAILED(hr)) return false;
 	}
@@ -690,7 +697,7 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 		hr = device->CreateGraphicsPipelineState(&gsDesc, IID_PPV_ARGS(&out.gs[static_cast<int>(mode)]));
 		if (FAILED(hr)) return false;
 		if (psMrtBlob) {
-			D3D12_GRAPHICS_PIPELINE_STATE_DESC gsMrtDesc = makeMrtDesc(gsDesc, psMrtBlob, writeGbuffer);
+			D3D12_GRAPHICS_PIPELINE_STATE_DESC gsMrtDesc = makeMrtDesc(gsDesc, psMrtBlob, writeGbuffer, writeGbuffer);
 			hr = device->CreateGraphicsPipelineState(&gsMrtDesc, IID_PPV_ARGS(&out.gsMrt[static_cast<int>(mode)]));
 			if (FAILED(hr)) return false;
 		}
@@ -705,13 +712,13 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 		hr = device->CreateGraphicsPipelineState(&gsExplodeDesc, IID_PPV_ARGS(&out.explode[static_cast<int>(mode)]));
 		if (FAILED(hr)) return false;
 		if (psMrtBlob) {
-			D3D12_GRAPHICS_PIPELINE_STATE_DESC gsExplodeMrtDesc = makeMrtDesc(gsExplodeDesc, psMrtBlob, writeGbuffer);
+			D3D12_GRAPHICS_PIPELINE_STATE_DESC gsExplodeMrtDesc = makeMrtDesc(gsExplodeDesc, psMrtBlob, writeGbuffer, writeGbuffer);
 			hr = device->CreateGraphicsPipelineState(&gsExplodeMrtDesc, IID_PPV_ARGS(&out.explodeMrt[static_cast<int>(mode)]));
 			if (FAILED(hr)) return false;
 		}
 	}
 
-	// Outline (inverted hull): opaque, back faces only, depth tested and written like the mesh; never writes normal/ambient
+	// Outline (inverted hull): opaque, back faces only, depth tested and written like the mesh; writes motion vectors for TAA, never normal/ambient
 	if (mode == BlendMode::Opaque && blobs.outlineVs && blobs.outlinePs) {
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC outlineDesc = graphicsPipelineStateDesc;
 		outlineDesc.VS = { blobs.outlineVs->GetBufferPointer(), blobs.outlineVs->GetBufferSize() };
@@ -720,7 +727,7 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 		hr = device->CreateGraphicsPipelineState(&outlineDesc, IID_PPV_ARGS(&out.outline));
 		if (FAILED(hr)) return false;
 		if (blobs.outlinePsMrt) {
-			D3D12_GRAPHICS_PIPELINE_STATE_DESC outlineMrtDesc = makeMrtDesc(outlineDesc, blobs.outlinePsMrt.Get(), false);
+			D3D12_GRAPHICS_PIPELINE_STATE_DESC outlineMrtDesc = makeMrtDesc(outlineDesc, blobs.outlinePsMrt.Get(), false, true);
 			hr = device->CreateGraphicsPipelineState(&outlineMrtDesc, IID_PPV_ARGS(&out.outlineMrt));
 			if (FAILED(hr)) return false;
 		}
@@ -732,7 +739,7 @@ bool GraphicPipeline::CreatePso(BlendMode mode, const ShaderBlobs& blobs, PsoSet
 		hr = device->CreateGraphicsPipelineState(&instancedDesc, IID_PPV_ARGS(&out.instanced));
 		if (FAILED(hr)) return false;
 		if (psMrtBlob) {
-			D3D12_GRAPHICS_PIPELINE_STATE_DESC instancedMrtDesc = makeMrtDesc(instancedDesc, psMrtBlob, true);
+			D3D12_GRAPHICS_PIPELINE_STATE_DESC instancedMrtDesc = makeMrtDesc(instancedDesc, psMrtBlob, true, true);
 			hr = device->CreateGraphicsPipelineState(&instancedMrtDesc, IID_PPV_ARGS(&out.instancedMrt));
 			if (FAILED(hr)) return false;
 		}

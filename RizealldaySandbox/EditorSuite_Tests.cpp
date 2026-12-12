@@ -24309,6 +24309,137 @@ TEST_CASE(Render, FogVolumeBoxMakesPixelsBehindItHazier)
 			behindBox, outsideBox));
 }
 
+TEST_CASE(Render, MotionVectorsMatchCameraReprojectionForStaticObject)
+{
+	using A = EditorSuiteTestAccess;
+
+	// IEEE-754 binary16 -> float32 decoder for RG16F motion buffer readback
+	const auto halfToFloat = [](uint16_t h) -> float {
+		const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
+		const uint32_t exp = (static_cast<uint32_t>(h) >> 10) & 0x1Fu;
+		const uint32_t frac = static_cast<uint32_t>(h) & 0x03FFu;
+		uint32_t bits = 0;
+		if (exp == 0) {
+			if (frac == 0) {
+				bits = sign;
+			} else {
+				uint32_t e = 127 - 14;
+				uint32_t f = frac;
+				while ((f & 0x0400u) == 0) { f <<= 1; --e; }
+				f &= 0x03FFu;
+				bits = sign | (e << 23) | (f << 13);
+			}
+		} else if (exp == 31) {
+			bits = sign | 0x7F800000u | (frac << 13);
+		} else {
+			bits = sign | ((exp + (127 - 15)) << 23) | (frac << 13);
+		}
+		float out = 0.0f;
+		std::memcpy(&out, &bits, sizeof(float));
+		return out;
+	};
+
+	const auto projectToUv = [](const Vector3& worldPos, const Matrix4x4& vp) -> Vector2 {
+		const float cx = worldPos.x * vp.m[0][0] + worldPos.y * vp.m[1][0] + worldPos.z * vp.m[2][0] + vp.m[3][0];
+		const float cy = worldPos.x * vp.m[0][1] + worldPos.y * vp.m[1][1] + worldPos.z * vp.m[2][1] + vp.m[3][1];
+		const float cw = worldPos.x * vp.m[0][3] + worldPos.y * vp.m[1][3] + worldPos.z * vp.m[2][3] + vp.m[3][3];
+		const float invW = (std::abs(cw) > 1e-6f) ? (1.0f / cw) : 0.0f;
+		return { (cx * invW) * 0.5f + 0.5f, 0.5f - (cy * invW) * 0.5f };
+	};
+
+	GameObject& cube = s.CreateCube("MotionCube", { 0.0f, 0.0f, 0.0f });
+	cube.scale = { 2.0f, 2.0f, 2.0f };
+	cube.isLit = false;
+	cube.lightingType = 0;
+	cube.materialColor = { 0.9f, 0.9f, 0.9f, 1.0f };
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -6.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	A::GameCamera(s).orthographic = false;
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	RenderTexture& sceneRT = A::GameSceneRT(s);
+	REQUIRE(sceneRT.HasSceneGbuffer());
+	const uint32_t w = sceneRT.GetWidth();
+	const uint32_t h = sceneRT.GetHeight();
+
+	const auto renderAndReadMotion = [&](Vector2& outUvMotionAt, uint32_t sampleX, uint32_t sampleY) -> bool {
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool recorded = sceneRT.RecordMotionReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		if (!recorded) return false;
+		const uint8_t* bytes = nullptr;
+		if (FAILED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&bytes))))) return false;
+		const uint16_t* px = reinterpret_cast<const uint16_t*>(bytes + sampleY * rowPitch + sampleX * 4);
+		outUvMotionAt = { halfToFloat(px[0]), halfToFloat(px[1]) };
+		readback->Unmap(0, nullptr);
+		return true;
+	};
+
+	// Frame 1: seed previous transforms & camera VP
+	Vector2 dummy{};
+	REQUIRE(renderAndReadMotion(dummy, w / 2, h / 2));
+
+	// Frame 2: static cube + static camera -> exact zero motion at center
+	Vector2 staticMotion{};
+	REQUIRE(renderAndReadMotion(staticMotion, w / 2, h / 2));
+	CHECK_NEAR(staticMotion.x * static_cast<float>(w), 0.0f, 0.05f);
+	CHECK_NEAR(staticMotion.y * static_cast<float>(h), 0.0f, 0.05f);
+
+	// Frame 3: static cube + moving camera -> motion matches analytical camera reprojection within +-0.5 px
+	const Matrix4x4 prevVP = A::GameCamera(s).GetUnjitteredViewProjectionMatrix();
+	const float frontZ = Model::CreateCube()->GetLocalAABB().min.z * cube.scale.z;
+	const Vector3 faceCenter{ 0.0f, 0.0f, frontZ };
+
+	cam->translation = { 0.6f, 0.25f, -6.0f };
+	s.Update(0.0f, RizeEngine::GetInput());
+	A::GameCamera(s).aspectRatio = 16.0f / 9.0f;
+	A::GameCamera(s).Update();
+	const Matrix4x4 currVP = A::GameCamera(s).GetUnjitteredViewProjectionMatrix();
+	const Vector2 prevUv = projectToUv(faceCenter, prevVP);
+	const Vector2 currUv = projectToUv(faceCenter, currVP);
+	const uint32_t sampleX = static_cast<uint32_t>(std::clamp(currUv.x * static_cast<float>(w), 1.0f, static_cast<float>(w - 2)));
+	const uint32_t sampleY = static_cast<uint32_t>(std::clamp(currUv.y * static_cast<float>(h), 1.0f, static_cast<float>(h - 2)));
+
+	Vector2 camMoveMotion{};
+	REQUIRE(renderAndReadMotion(camMoveMotion, sampleX, sampleY));
+	const float expectedDx = (currUv.x - prevUv.x) * static_cast<float>(w);
+	const float expectedDy = (currUv.y - prevUv.y) * static_cast<float>(h);
+	const float actualDx = camMoveMotion.x * static_cast<float>(w);
+	const float actualDy = camMoveMotion.y * static_cast<float>(h);
+	CHECK_MSG(std::abs(expectedDx) > 20.0f, std::format("expected non-trivial camera motion, got {:.2f} px", expectedDx));
+	CHECK_MSG(std::abs(actualDx - expectedDx) <= 0.5f && std::abs(actualDy - expectedDy) <= 0.5f,
+		std::format("motion ({:.2f}, {:.2f}) px must match camera reprojection ({:.2f}, {:.2f}) px within +-0.5 px",
+			actualDx, actualDy, expectedDx, expectedDy));
+
+	// Frame 4: moving cube + static camera -> motion matches object translation within +-0.5 px
+	const Vector3 movedFaceCenter{ 0.45f, 0.0f, frontZ };
+	cube.translation = { 0.45f, 0.0f, 0.0f };
+	s.Update(0.0f, RizeEngine::GetInput());
+	const Vector2 objPrevUv = projectToUv(faceCenter, currVP);
+	const Vector2 objCurrUv = projectToUv(movedFaceCenter, currVP);
+	const uint32_t objX = static_cast<uint32_t>(std::clamp(objCurrUv.x * static_cast<float>(w), 1.0f, static_cast<float>(w - 2)));
+	const uint32_t objY = static_cast<uint32_t>(std::clamp(objCurrUv.y * static_cast<float>(h), 1.0f, static_cast<float>(h - 2)));
+	Vector2 objMoveMotion{};
+	REQUIRE(renderAndReadMotion(objMoveMotion, objX, objY));
+	const float objExpectedDx = (objCurrUv.x - objPrevUv.x) * static_cast<float>(w);
+	const float objActualDx = objMoveMotion.x * static_cast<float>(w);
+	CHECK_MSG(std::abs(objExpectedDx) > 20.0f, std::format("expected non-trivial object motion, got {:.2f} px", objExpectedDx));
+	CHECK_MSG(std::abs(objActualDx - objExpectedDx) <= 0.5f,
+		std::format("moving object motion {:.2f} px must match analytical {:.2f} px within +-0.5 px",
+			objActualDx, objExpectedDx));
+}
+
 int EditorSuite::RunSelfTests(const std::string& filter)
 {
 	namespace fs = std::filesystem;

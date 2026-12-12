@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "math/Vector2.h"
 #include "math/Vector3.h"
 #include "math/Matrix4x4.h"
 #include "math/MathUtil.h"
@@ -35,6 +36,11 @@ public:
 	const Matrix4x4& GetViewMatrix() const { return matView_; }
 	const Matrix4x4& GetProjectionMatrix() const { return matProjection_; }
 	const Matrix4x4& GetViewProjectionMatrix() const { return matViewProjection_; }
+	const Matrix4x4& GetUnjitteredProjectionMatrix() const { return matProjectionUnjittered_; }
+	const Matrix4x4& GetUnjitteredViewProjectionMatrix() const { return matViewProjectionUnjittered_; }
+	const Matrix4x4& GetPrevUnjitteredViewProjectionMatrix() const { return hasPrevViewProj_ ? prevViewProjectionUnjittered_ : matViewProjectionUnjittered_; }
+	void CommitPreviousViewProjection() { prevViewProjectionUnjittered_ = matViewProjectionUnjittered_; hasPrevViewProj_ = true; }
+	void ResetPreviousViewProjection() { hasPrevViewProj_ = false; }
 
 	D3D12_GPU_VIRTUAL_ADDRESS GetGPUVirtualAddress() const;
 
@@ -49,6 +55,7 @@ public:
 	float shaderTime = 0.0f; // what Mesh-domain Material Graphs read as time (CameraForGPU::time), set before Update()
 	float orthoSize = 10.0f; // half the visible height in world units (orthographic only)
 	uint32_t debugViewMode = 0; // SceneGbuffer::ViewMode (Scene view Edit debug mode, 0 = Lit)
+	Vector2 jitterNdc = { 0.0f, 0.0f }; // Ticket 25: sub-pixel NDC projection jitter for TAA (0 = unjittered)
 
 private:
 	Matrix4x4 MakeProjection() const;
@@ -68,4 +75,8 @@ private:
 	Matrix4x4 matView_ = {};
 	Matrix4x4 matProjection_ = {};
 	Matrix4x4 matViewProjection_ = {};
+	Matrix4x4 matProjectionUnjittered_ = {};
+	Matrix4x4 matViewProjectionUnjittered_ = {};
+	Matrix4x4 prevViewProjectionUnjittered_ = {};
+	bool hasPrevViewProj_ = false;
 };

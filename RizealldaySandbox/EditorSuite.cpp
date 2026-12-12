@@ -384,7 +384,7 @@ void EditorSuite::Initialize(
 #endif
 #ifdef USE_IMGUI
 	editSceneRT_.Initialize(dxCommon_, 1920, 1080, DirectXCommon::kSceneRtvBaseIndex, DirectXCommon::kSceneDsvBaseIndex, dxCommon_->AllocateSrvIndex(), editClearColor, true, dxCommon_->AllocateSrvIndex());
-	editSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex, DirectXCommon::kSceneGbufferRtvBaseIndex + 1);
+	editSceneRT_.EnableSceneGbuffer(DirectXCommon::kSceneGbufferRtvBaseIndex, DirectXCommon::kSceneGbufferRtvBaseIndex + 1, DirectXCommon::kSceneGbufferRtvBaseIndex + 2);
 	// Readable depth: decals of an effect show in the Effect Studio Viewer too
 	previewSceneRT_.Initialize(dxCommon_, 512, 512, DirectXCommon::kSceneRtvBaseIndex + 2, DirectXCommon::kSceneDsvBaseIndex + 2, dxCommon_->AllocateSrvIndex(), previewClearColor, true, dxCommon_->AllocateSrvIndex());
 	InitializeGameSceneTarget(1920, 1080);

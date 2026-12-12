@@ -141,7 +141,14 @@ void Object3d::AdvanceAnimation(float deltaTime) {
 
 void Object3d::Update(float deltaTime) {
     if (camera_) {
-        worldTransform.UpdateMatrix(camera_->GetViewProjectionMatrix());
+        Matrix4x4 scaleM = Mathematics::MakeScaleMatrix(worldTransform.scale);
+        Matrix4x4 rotM = worldTransform.rotationQuat.ToRotationMatrix4x4();
+        Matrix4x4 transM = Mathematics::MakeTranslateMatrix(worldTransform.translation);
+        const Matrix4x4 curWorld = Mathematics::Multiply(scaleM, Mathematics::Multiply(rotM, transM));
+        const uint32_t v = (activeViewIndex_ < 2u) ? activeViewIndex_ : 1u;
+        const Matrix4x4 prevWorld = hasPrevWorld_[v] ? prevWorld_[v] : curWorld;
+        worldTransform.UpdateMatrix(camera_->GetViewProjectionMatrix(), camera_->GetUnjitteredViewProjectionMatrix(),
+            prevWorld, camera_->GetPrevUnjitteredViewProjectionMatrix());
     } else {
         worldTransform.UpdateMatrix(Mathematics::MakeIdentity4x4());
     }
@@ -194,6 +201,23 @@ D3D12_GPU_VIRTUAL_ADDRESS Object3d::UploadBonePalette() const {
     return UploadIdentityBonePalette();
 }
 
+D3D12_GPU_VIRTUAL_ADDRESS Object3d::UploadPrevBonePalette() const {
+    if (!sDxCommon_ || sDxCommon_->IsDeviceLost()) {
+        return 0;
+    }
+    const size_t paletteBytes = sizeof(Matrix4x4) * kMaxBones;
+    const uint32_t v = (activeViewIndex_ < 2u) ? activeViewIndex_ : 1u;
+    if (model_ && model_->HasBones()) {
+        if (hasPrevBones_[v] && prevBonePalette_[v].size() == kMaxBones) {
+            return sDxCommon_->UploadData(prevBonePalette_[v].data(), paletteBytes);
+        }
+        if (bonePalette_.size() == kMaxBones) {
+            return sDxCommon_->UploadData(bonePalette_.data(), paletteBytes);
+        }
+    }
+    return UploadIdentityBonePalette();
+}
+
 void Object3d::Draw(ID3D12GraphicsCommandList* cmdList) {
     if (!cmdList || !sDxCommon_ || sDxCommon_->IsDeviceLost()) {
         return;
@@ -202,7 +226,8 @@ void Object3d::Draw(ID3D12GraphicsCommandList* cmdList) {
     const D3D12_GPU_VIRTUAL_ADDRESS materialAddr = sDxCommon_->UploadConstants(material_);
     const D3D12_GPU_VIRTUAL_ADDRESS transformAddr = worldTransform.Upload();
     const D3D12_GPU_VIRTUAL_ADDRESS boneAddr = UploadBonePalette();
-    if (materialAddr == 0 || transformAddr == 0 || boneAddr == 0) {
+    const D3D12_GPU_VIRTUAL_ADDRESS prevBoneAddr = UploadPrevBonePalette();
+    if (materialAddr == 0 || transformAddr == 0 || boneAddr == 0 || prevBoneAddr == 0) {
         return;
     }
 
@@ -220,6 +245,7 @@ void Object3d::Draw(ID3D12GraphicsCommandList* cmdList) {
     cmdList->SetGraphicsRootConstantBufferView(1, transformAddr);
 
     cmdList->SetGraphicsRootConstantBufferView(4, boneAddr);
+    cmdList->SetGraphicsRootConstantBufferView(20, prevBoneAddr);
     if (graphBound) {
         const D3D12_GPU_VIRTUAL_ADDRESS graphAddr = UploadGraphConstants();
         if (graphAddr == 0) return;

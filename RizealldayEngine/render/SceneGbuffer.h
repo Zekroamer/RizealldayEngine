@@ -17,6 +17,7 @@ namespace SceneGbuffer {
 // and B stores 8-bit roughness matching ORM maps.
 inline constexpr DXGI_FORMAT kNormalFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 inline constexpr DXGI_FORMAT kAmbientFormat = DXGI_FORMAT_R11G11B10_FLOAT;
+inline constexpr DXGI_FORMAT kMotionFormat = DXGI_FORMAT_R16G16_FLOAT;
 
 // Material flag bits stored in the normal target alpha byte (A = flags / 255.0).
 // Sky pixels clear to (0, 0, 0, 0), so kFlagSurfaceValid == 0 unambiguously marks "no surface".
