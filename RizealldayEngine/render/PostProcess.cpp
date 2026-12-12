@@ -46,6 +46,11 @@ PostProcess::~PostProcess()
 	for (auto& rb : exposureReadback_) {
 		if (rb) dxCommon_->DeferRelease(rb);
 	}
+	if (neutral3dTex_) dxCommon_->DeferRelease(neutral3dTex_);
+	if (neutral3dSrvIndex_ != DirectXCommon::kInvalidSrvIndex) {
+		dxCommon_->FreeSrvIndex(neutral3dSrvIndex_);
+		neutral3dSrvIndex_ = DirectXCommon::kInvalidSrvIndex;
+	}
 	if (rootSignature_) dxCommon_->DeferRelease(rootSignature_);
 }
 
@@ -85,6 +90,34 @@ void PostProcess::Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t 
 	ssrPass_ = CreatePso(compile(L"shaders/Post.Ssr.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	ssrComposite_ = CreatePso(compile(L"shaders/Post.SsrComposite.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	CreateAutoExposureResources(dxc);
+
+	// 1x1x1 neutral Texture3D fallback so Post.Composite's Texture3D t5 always has a dimension-matched SRV bound
+	if (ID3D12Device* device = dxCommon_->GetDevice()) {
+		D3D12_RESOURCE_DESC d3{};
+		d3.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+		d3.Width = 1;
+		d3.Height = 1;
+		d3.DepthOrArraySize = 1;
+		d3.MipLevels = 1;
+		d3.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		d3.SampleDesc.Count = 1;
+		D3D12_HEAP_PROPERTIES hp{};
+		hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+		HRESULT hr3 = device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d3,
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&neutral3dTex_));
+		assert(SUCCEEDED(hr3));
+		(void)hr3;
+		if (neutral3dTex_) {
+			neutral3dSrvIndex_ = dxCommon_->AllocateSrvIndex();
+			D3D12_SHADER_RESOURCE_VIEW_DESC sd3{};
+			sd3.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			sd3.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+			sd3.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			sd3.Texture3D.MipLevels = 1;
+			device->CreateShaderResourceView(neutral3dTex_.Get(), &sd3, dxCommon_->GetSrvCPUDescriptorHandle(neutral3dSrvIndex_));
+			neutral3dSrv_ = dxCommon_->GetSrvGPUDescriptorHandle(neutral3dSrvIndex_);
+		}
+	}
 }
 
 void PostProcess::CreateAutoExposureResources(DXCManager* dxc)
@@ -901,7 +934,12 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 
 	composite_ = constants;
 	if (!bloom) composite_.flags &= ~4u;
-	if (settings.enabled && settings.fogEnabled && settings.fogDensity > 0.0f && cameraPerspective_) {
+	const bool aerialActive = aerialEnabled_ && cameraPerspective_ && aerialLutSrv_.ptr != 0;
+	if (aerialActive) {
+		composite_.flags |= 2048u;
+		std::memcpy(composite_.params + 12, cameraInfo_, sizeof(cameraInfo_));
+		composite_.params[18] = (std::max)(aerialMaxDistance_, 1.0f);
+	} else if (settings.enabled && settings.fogEnabled && settings.fogDensity > 0.0f && cameraPerspective_) {
 		composite_.flags |= 16u;
 		const float fog[kScreenEffectParams] = {
 			settings.fogColor.x, settings.fogColor.y, settings.fogColor.z, settings.fogDensity,
@@ -922,6 +960,7 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeExtra[kScreenEffectTextures + 1] = {};
 	compositeExtra[0] = compositeDiffusion_;
+	compositeExtra[1] = aerialActive ? aerialLutSrv_ : neutral3dSrv_;
 
 	useFxaa_ = settings.enabled && settings.fxaa;
 	compositeCopy_ = std::any_of(std::begin(effects_), std::end(effects_), [](const ScreenEffect& e) { return e.pso && e.options.afterToneMapping; });
@@ -967,13 +1006,15 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 
 void PostProcess::Composite(ID3D12GraphicsCommandList* cmdList)
 {
-	if (compositeCopy_ && !useFxaa_) {
-		Constants copy{}; // flags 0 = pass-through: the picture is finished already
-		DrawFullscreen(cmdList, compositeFinal_.Get(), copy, compositeSource_, compositeSource_, compositeDepth_);
-		return;
-	}
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeExtra[kScreenEffectTextures + 1] = {};
 	compositeExtra[0] = compositeDiffusion_;
+	compositeExtra[1] = ((composite_.flags & 2048u) != 0 && aerialLutSrv_.ptr != 0) ? aerialLutSrv_ : neutral3dSrv_;
+	if (compositeCopy_ && !useFxaa_) {
+		Constants copy{}; // flags 0 = pass-through: the picture is finished already
+		compositeExtra[1] = neutral3dSrv_;
+		DrawFullscreen(cmdList, compositeFinal_.Get(), copy, compositeSource_, compositeSource_, compositeDepth_, compositeExtra);
+		return;
+	}
 	DrawFullscreen(cmdList, useFxaa_ ? fxaaFinal_.Get() : compositeFinal_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_, compositeExtra);
 }
 
@@ -1025,7 +1066,9 @@ void PostProcess::Resolve(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 		constants.flags = (static_cast<uint32_t>(debugMode) & 7u) << 5;
 		std::memcpy(constants.params + 12, cameraInfo_, sizeof(cameraInfo_));
 	}
-	DrawFullscreen(cmdList, compositeFinal_.Get(), constants, source, source, depth);
+	D3D12_GPU_DESCRIPTOR_HANDLE resolveExtra[kScreenEffectTextures + 1] = {};
+	resolveExtra[1] = neutral3dSrv_;
+	DrawFullscreen(cmdList, compositeFinal_.Get(), constants, source, source, depth, resolveExtra);
 }
 
 bool PostProcess::SetScreenEffect(int slot, const std::wstring& shaderFile, const float params[kScreenEffectParams], std::string* error)

@@ -279,20 +279,22 @@ void EditorSuite::DrawSkyboxSettingsUI()
 	ImGui::TextColored(ImVec4(0.3f, 0.7f, 1.0f, 1.0f), Tr("Skybox / Environment Settings"));
 	ImGui::Separator();
 
-	const char* modeNames[] = { "Gradient", "Solid Color", "Cubemap" };
+	const char* modeNames[] = { Tr("Gradient"), Tr("Solid Color"), Tr("Cubemap"), Tr("Procedural") };
 	int currentMode = static_cast<int>(skybox_.GetMode());
-	if (ImGui::Combo(TrId("Background Mode"), &currentMode, modeNames, 3)) {
+	if (ImGui::Combo(TrId("Background Mode"), &currentMode, modeNames, 4)) {
 		skybox_.SetMode(static_cast<SkyboxMode>(currentMode));
 		if (skybox_.GetMode() == SkyboxMode::Cubemap) {
 			if (!skybox_.LoadCubemap(skybox_.GetCubemapPath())) {
 				LogMessage("[Skybox] Failed to load cubemap: " + skybox_.GetCubemapPath() + ". Falling back to Gradient mode.", 1);
 				skybox_.SetMode(SkyboxMode::Gradient);
 			}
+		} else if (skybox_.GetMode() == SkyboxMode::Procedural) {
+			SyncSunToTimeOfDay();
 		}
 		isSceneDirty_ = true;
 		PushUndoSnapshot();
 	}
-	ImGui::SetItemTooltip(Tr("Select sky background rendering mode: Gradient, Solid Color, or Cubemap"));
+	ImGui::SetItemTooltip("%s", Tr("Select sky background rendering mode: Gradient, Solid Color, Cubemap, or Procedural"));
 
 	ImGui::Spacing();
 
@@ -409,6 +411,71 @@ void EditorSuite::DrawSkyboxSettingsUI()
 		} else {
 			ImGui::TextColored(ImVec4(0.9f, 0.5f, 0.1f, 1.0f), Tr("Status: Fallback Gradient Active"));
 		}
+	} else if (skybox_.GetMode() == SkyboxMode::Procedural) {
+		ProceduralSkySettings& p = skybox_.GetProcedural();
+		bool pChanged = false;
+		bool pCommit = false;
+		if (ImGui::SliderFloat(TrId("Time of Day"), &p.timeOfDay, 0.0f, 24.0f, "%.2f h")) {
+			p.timeOfDay = ProceduralSkyMath::WrapTimeOfDay(p.timeOfDay);
+			SyncSunToTimeOfDay();
+			pChanged = true;
+		}
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+		if (ImGui::Checkbox(TrId("Sun Follows Time"), &p.sunFollowsTime)) {
+			SyncSunToTimeOfDay();
+			pChanged = true;
+			pCommit = true;
+		}
+		ImGui::SetItemTooltip("%s", Tr("Rotates the scene's first directional light to match Time of Day"));
+		if (ImGui::SliderFloat(TrId("Latitude"), &p.latitude, -89.0f, 89.0f, "%.1f deg")) {
+			SyncSunToTimeOfDay();
+			pChanged = true;
+		}
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+
+		if (ImGui::DragFloat(TrId("Rayleigh Strength"), &p.rayleighStrength, 0.02f, 0.0f, 4.0f, "%.2f")) pChanged = true;
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+		if (ImGui::DragFloat(TrId("Mie Strength"), &p.mieStrength, 0.02f, 0.0f, 4.0f, "%.2f")) pChanged = true;
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+		if (ImGui::ColorEdit3(TrId("Ground Albedo"), &p.groundAlbedo.x)) pChanged = true;
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+
+		if (ImGui::DragFloat(TrId("Height Fog Density"), &p.heightFogDensity, 0.0005f, 0.0f, 0.5f, "%.4f")) pChanged = true;
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+		if (ImGui::DragFloat(TrId("Height Fog Falloff"), &p.heightFogFalloff, 0.01f, 0.0f, 5.0f, "%.3f")) pChanged = true;
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+		if (ImGui::DragFloat(TrId("Height Fog Start"), &p.heightFogStart, 0.5f, 0.0f, 200.0f, "%.1f m")) pChanged = true;
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+
+		if (ImGui::DragFloat(TrId("Stars Intensity"), &p.starsIntensity, 0.05f, 0.0f, 5.0f, "%.2f")) pChanged = true;
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+		if (ImGui::DragFloat(TrId("Moon Size"), &p.moonSize, 0.05f, 0.2f, 4.0f, "%.2f")) pChanged = true;
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+		if (ImGui::SliderFloat(TrId("Moon Phase"), &p.moonPhase, 0.0f, 1.0f, "%.2f")) pChanged = true;
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+		ImGui::SetItemTooltip("%s", Tr("0 = new moon, 0.5 = full moon, 1 = new moon"));
+
+		char starBuf[260] = {};
+		strncpy_s(starBuf, p.starTexturePath.c_str(), sizeof(starBuf) - 1);
+		if (ImGui::InputText(TrId("Star Texture"), starBuf, sizeof(starBuf))) {
+			p.starTexturePath = starBuf;
+			pChanged = true;
+		}
+		if (ImGui::IsItemDeactivatedAfterEdit()) {
+			skybox_.LoadStarTexture(starBuf);
+			pCommit = true;
+		}
+		ImGui::SetItemTooltip("%s", Tr("Optional equirectangular star texture asset blended into the night sky"));
+
+		float exp = skybox_.GetExposure();
+		if (ImGui::SliderFloat(TrId("Exposure"), &exp, 0.1f, 5.0f, "%.2f")) {
+			skybox_.SetExposure(exp);
+			pChanged = true;
+		}
+		if (ImGui::IsItemDeactivatedAfterEdit()) pCommit = true;
+
+		if (pChanged) isSceneDirty_ = true;
+		if (pCommit) PushUndoSnapshot();
 	}
 #endif
 }

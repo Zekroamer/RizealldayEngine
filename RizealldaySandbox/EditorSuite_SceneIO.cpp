@@ -179,6 +179,21 @@ void EditorSuite::WriteSceneSettingsJson(void* outJson) const
 	WriteAssetGuid(AssetDb(), sky, "cubemapGuid", skybox_.GetCubemapPath());
 	sky["rotation"] = Num(skybox_.GetRotation());
 	sky["exposure"] = Num(skybox_.GetExposure());
+	const ProceduralSkySettings& psky = skybox_.GetProcedural();
+	sky["timeOfDay"] = Num(psky.timeOfDay);
+	sky["sunFollowsTime"] = psky.sunFollowsTime;
+	sky["latitude"] = Num(psky.latitude);
+	sky["rayleighStrength"] = Num(psky.rayleighStrength);
+	sky["mieStrength"] = Num(psky.mieStrength);
+	sky["groundAlbedo"] = Arr(psky.groundAlbedo);
+	sky["heightFogDensity"] = Num(psky.heightFogDensity);
+	sky["heightFogFalloff"] = Num(psky.heightFogFalloff);
+	sky["heightFogStart"] = Num(psky.heightFogStart);
+	sky["starsIntensity"] = Num(psky.starsIntensity);
+	sky["moonSize"] = Num(psky.moonSize);
+	sky["moonPhase"] = Num(psky.moonPhase);
+	sky["starTexturePath"] = psky.starTexturePath;
+	WriteAssetGuid(AssetDb(), sky, "starTextureGuid", psky.starTexturePath);
 	root["skybox"] = std::move(sky);
 
 	Json post = Json::object();
@@ -713,6 +728,25 @@ void EditorSuite::ReadSceneSettingsJson(const void* json)
 		float exp = skybox_.GetExposure();
 		SceneJson::Read(*sky, "exposure", exp);
 		skybox_.SetExposure(exp);
+
+		ProceduralSkySettings psky{};
+		SceneJson::Read(*sky, "timeOfDay", psky.timeOfDay);
+		SceneJson::Read(*sky, "sunFollowsTime", psky.sunFollowsTime);
+		SceneJson::Read(*sky, "latitude", psky.latitude);
+		SceneJson::Read(*sky, "rayleighStrength", psky.rayleighStrength);
+		SceneJson::Read(*sky, "mieStrength", psky.mieStrength);
+		SceneJson::Read(*sky, "groundAlbedo", psky.groundAlbedo);
+		SceneJson::Read(*sky, "heightFogDensity", psky.heightFogDensity);
+		SceneJson::Read(*sky, "heightFogFalloff", psky.heightFogFalloff);
+		SceneJson::Read(*sky, "heightFogStart", psky.heightFogStart);
+		SceneJson::Read(*sky, "starsIntensity", psky.starsIntensity);
+		SceneJson::Read(*sky, "moonSize", psky.moonSize);
+		SceneJson::Read(*sky, "moonPhase", psky.moonPhase);
+		ReadAssetReference(AssetDb(), *sky, "starTexturePath", "starTextureGuid", psky.starTexturePath);
+		skybox_.SetProcedural(psky);
+		if (skybox_.GetMode() == SkyboxMode::Procedural && !psky.starTexturePath.empty()) {
+			skybox_.LoadStarTexture(psky.starTexturePath);
+		}
 	}
 
 	// Mapchip section
@@ -1239,6 +1273,7 @@ void EditorSuite::NewScene()
 	skybox_.SetCubemapPath("Resources/skybox.dds");
 	skybox_.SetRotation(0.0f);
 	skybox_.SetExposure(1.0f);
+	skybox_.SetProcedural(ProceduralSkySettings{});
 
 	postSettings_ = PostProcessSettings{};
 	ResetExposure();

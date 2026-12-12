@@ -106,6 +106,13 @@ public:
 	void SetViewTextures(D3D12_GPU_DESCRIPTOR_HANDLE table) { viewTextures_ = table; }
 	/// Debug view mode for the final composite (Lit = normal rendering; non-Lit shows the chosen buffer directly)
 	void SetDebugViewMode(SceneGbuffer::ViewMode mode) { debugViewMode_ = mode; }
+	/// Procedural sky aerial perspective + height fog 3D froxel LUT (Ticket 19, bound at t5 in Post.Composite)
+	void SetAerialPerspective(D3D12_GPU_DESCRIPTOR_HANDLE lut3dSrv, float maxDistance, bool enabled)
+	{
+		aerialLutSrv_ = lut3dSrv;
+		aerialMaxDistance_ = maxDistance;
+		aerialEnabled_ = enabled;
+	}
 
 	/// Previous-frame & CaptureScreen history (copied before UI so UI never smears into feedback/transitions).
 	void SetHistoryEnabled(bool enabled) { recordHistory_ = enabled; }
@@ -290,6 +297,12 @@ private:
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeBloom_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeDepth_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeDiffusion_{};
+	Microsoft::WRL::ComPtr<ID3D12Resource> neutral3dTex_;
+	uint32_t neutral3dSrvIndex_ = 0xFFFFFFFFu;
+	D3D12_GPU_DESCRIPTOR_HANDLE neutral3dSrv_{};
+	D3D12_GPU_DESCRIPTOR_HANDLE aerialLutSrv_{};
+	float aerialMaxDistance_ = 300.0f;
+	bool aerialEnabled_ = false;
 	bool useFxaa_ = false;
 	bool compositeCopy_ = false; // effects after tone mapping already composited: Composite copies (or runs FXAA)
 };

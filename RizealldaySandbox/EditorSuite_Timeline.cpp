@@ -98,6 +98,11 @@ void EditorSuite::ApplyTimeline(const Timeline& timeline, float time)
 			postSettings_.focusObject = 0;
 			continue;
 		}
+		if (track.property == TimelineProperty::TimeOfDay) {
+			const Vector3 value = track.Sample(time);
+			SetTimeOfDay(value.x);
+			continue;
+		}
 		GameObject* obj = (track.targetId != 0) ? FindGameObjectById(track.targetId, false) : nullptr;
 		if (!obj) obj = FindGameObjectByName(track.target, false);
 		if (!obj) continue;
@@ -128,6 +133,7 @@ void EditorSuite::ApplyTimeline(const Timeline& timeline, float time)
 			if (obj->components.Has(kScreenEffectComponent)) screenEffectIntensityOverrides_[obj->id] = std::clamp(value.x, 0.0f, 1.0f);
 			break;
 		case TimelineProperty::FocusDistance:
+		case TimelineProperty::TimeOfDay:
 			break;
 		}
 		// Scripts read the view; without this they would write the old transform back
@@ -284,6 +290,9 @@ void EditorSuite::DrawTimelineWindow()
 		ImGui::SameLine();
 		if (ImGui::Button(TrId("Key Focus Distance"))) addKey(TimelineProperty::FocusDistance, { postSettings_.focusDistance, 0.0f, 0.0f });
 		ImGui::SetItemTooltip("%s", Tr("Keys the Depth of Field focus distance (world units) at the cursor."));
+		ImGui::SameLine();
+		if (ImGui::Button(TrId("Key Time Of Day"))) addKey(TimelineProperty::TimeOfDay, { skybox_.GetProcedural().timeOfDay, 0.0f, 0.0f });
+		ImGui::SetItemTooltip("%s", Tr("Keys the procedural sky time of day (0..24 h) at the cursor."));
 		// Graph parameters of the target's Mesh Material: key the value it draws with now
 		if (auto* m = target.components.Get<MeshMaterialComponent>(kMeshMaterialComponent); m && m->graph[0] != '\0') {
 			const EffectMaterialEntry* graph = GetMeshMaterial(m->graph);
@@ -332,7 +341,7 @@ void EditorSuite::DrawTimelineWindow()
 
 	// One row per track: a key is a diamond. Click to select, drag to move.
 	ImGui::Separator();
-	static const char* const kPropertyNames[] = { "Position", "Rotation", "Scale", "Graph Parameter", "VAT Time", "Screen Intensity", "Focus Distance" };
+	static const char* const kPropertyNames[] = { "Position", "Rotation", "Scale", "Graph Parameter", "VAT Time", "Screen Intensity", "Focus Distance", "Time Of Day" };
 	const float labelWidth = 200.0f;
 	for (int t = 0; t < static_cast<int>(timeline->tracks.size()); ++t) {
 		TimelineTrack& track = timeline->tracks[t];

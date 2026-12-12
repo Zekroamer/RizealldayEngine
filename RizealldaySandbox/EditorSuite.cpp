@@ -818,6 +818,7 @@ void EditorSuite::Update(float deltaTime, Input* input)
 	}
 	UpdateAudio(unscaledDeltaTime_);
 	UpdateTrails();
+	SyncSunToTimeOfDay();
 
 	// 4. Authoritative Punctual Lights Sync to lights_ (LightGroup)
 	if (lights_) {

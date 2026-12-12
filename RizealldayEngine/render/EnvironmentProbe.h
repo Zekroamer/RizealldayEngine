@@ -47,7 +47,7 @@ private:
 	uint32_t cubeSrvIndex_ = 0xFFFFFFFFu;
 	D3D12_GPU_DESCRIPTOR_HANDLE captureSrv_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE srv_{};
-	unsigned char lastSky_[128] = {};
+	uint64_t lastProbeKey_ = 0;
 	bool baked_ = false;
 	uint64_t bakeCount_ = 0;
 };

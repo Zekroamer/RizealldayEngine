@@ -12,7 +12,8 @@
 /// VatTime: the VAT playback time (seconds, x) of the object's Mesh Material; the Timeline holds it while it plays
 /// ScreenIntensity: the Intensity (0..1, x) of the object's Screen Effect, in place of its own while the Timeline plays
 /// FocusDistance: Depth of Field focus distance (world units, x); overrides postSettings_.focusDistance while playing
-enum class TimelineProperty : int { Position, Rotation, Scale, GraphParameter, VatTime, ScreenIntensity, FocusDistance };
+/// TimeOfDay: Procedural sky time of day (hours 0..24, x); updates skybox timeOfDay while playing
+enum class TimelineProperty : int { Position, Rotation, Scale, GraphParameter, VatTime, ScreenIntensity, FocusDistance, TimeOfDay };
 
 struct TimelineKey {
 	float time = 0.0f;

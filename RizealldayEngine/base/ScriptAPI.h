@@ -450,12 +450,16 @@ struct EngineAPI {
 	// Depth of field focus helpers (API v23)
 	void (*setFocusDistance)(void* ctx, float distance) = nullptr;
 	void (*setFocusObject)(void* ctx, uint32_t objectId) = nullptr;
+
+	// Procedural sky time of day in hours [0, 24) (API v24)
+	void (*setTimeOfDay)(void* ctx, float hours) = nullptr;
+	float (*getTimeOfDay)(void* ctx) = nullptr;
 };
 
 /// Engine <-> GameScripts.dll compatibility check. Bump kScriptApiVersion when the meaning of the API changes;
 /// layout changes of EngineAPI / ScriptGameObjectView / ScriptBase are caught automatically by the sizes.
 /// The fingerprint is defined at the end of this header (it needs the complete ScriptBase).
-constexpr uint32_t kScriptApiVersion = 23; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity, 20: CaptureScreen / ReleaseCapturedScreen / IsScreenCaptured, 21: auto exposure fields + ResetExposure / GetCurrentExposure, 22: diffusion fields in ScriptPostProcess + Anime look preset, 23: depth of field fields + SetFocus / SetFocusObject
+constexpr uint32_t kScriptApiVersion = 24; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity, 20: CaptureScreen / ReleaseCapturedScreen / IsScreenCaptured, 21: auto exposure fields + ResetExposure / GetCurrentExposure, 22: diffusion fields in ScriptPostProcess + Anime look preset, 23: depth of field fields + SetFocus / SetFocusObject, 24: SetTimeOfDay / GetTimeOfDay
 
 /// Size of the UI canvas used by the UI* helpers (stretched over the game view)
 constexpr float kUICanvasWidth = 1280.0f;
@@ -975,6 +979,14 @@ public:
 	/// Sets the Depth of Field auto-focus target object id (0 = manual focusDistance, API v23)
 	void SetFocusObject(uint32_t objectId) const {
 		if (engineApi_ && engineApi_->setFocusObject) engineApi_->setFocusObject(engineApi_->hostContext, objectId);
+	}
+	/// Sets the procedural sky time of day in hours [0, 24) (API v24)
+	void SetTimeOfDay(float hours) const {
+		if (engineApi_ && engineApi_->setTimeOfDay) engineApi_->setTimeOfDay(engineApi_->hostContext, hours);
+	}
+	/// Returns the procedural sky time of day in hours [0, 24) (API v24)
+	float GetTimeOfDay() const {
+		return (engineApi_ && engineApi_->getTimeOfDay) ? engineApi_->getTimeOfDay(engineApi_->hostContext) : 12.0f;
 	}
 
 	// ---- Gamepad ------------------------------------------------------------

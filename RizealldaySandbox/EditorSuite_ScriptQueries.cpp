@@ -681,6 +681,15 @@ void EditorSuite::SetupEngineAPIExtensions()
 			self->postSettings_.focusObject = objectId;
 		}
 	};
+	engineApi_.setTimeOfDay = [](void* ctx, float hours) {
+		if (auto* self = static_cast<EditorSuite*>(ctx)) {
+			self->SetTimeOfDay(hours);
+		}
+	};
+	engineApi_.getTimeOfDay = [](void* ctx) -> float {
+		const auto* self = static_cast<const EditorSuite*>(ctx);
+		return self ? self->GetTimeOfDay() : 12.0f;
+	};
 
 	// ---- Audio ----
 	engineApi_.playSound = [](void* ctx, const char* path, float volume, bool loop) -> uint32_t {

@@ -2,6 +2,7 @@
 #include "SceneGbuffer.hlsli"
 
 Texture2D<float4> gDiffusion : register(t4);
+Texture3D<float4> gAerialPerspective : register(t5);
 StructuredBuffer<float> gAdaptedExposure : register(t9);
 
 // ACES filmic curve (Narkowicz fit)
@@ -31,6 +32,21 @@ float3 ApplyFog(float3 color, float2 uv)
         optical *= abs(exponent) > 0.001f ? (1.0f - exp(-exponent)) / exponent : 1.0f;
     }
     return lerp(gParams[0].rgb, color, exp(-optical));
+}
+
+float3 ApplyAerialPerspective(float3 color, float2 uv)
+{
+    const float d = gDepth.SampleLevel(gPointSampler, uv, 0.0f);
+    if (d >= 0.99999f) return color; // skybox already renders full atmospheric scattering
+    const float nearZ = max(gParams[3].z, 0.001f);
+    const float farZ = max(gParams[3].w, nearZ + 0.001f);
+    const float z = nearZ * farZ / max(farZ - d * (farZ - nearZ), 1e-6f);
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    const float dist = z * length(float3(ndc * gParams[3].xy, 1.0f));
+    const float maxDist = max(gParams[4].z, 1.0f);
+    const float slice = sqrt(saturate(dist / maxDist));
+    const float4 ap = gAerialPerspective.SampleLevel(gLinearSampler, float3(uv, slice), 0.0f);
+    return color * ap.a + ap.rgb;
 }
 
 float4 main(PostVSOutput input) : SV_TARGET
@@ -73,6 +89,9 @@ float4 main(PostVSOutput input) : SV_TARGET
 
     float3 color = gScene.Sample(gLinearSampler, input.uv).rgb;
     if ((gFlags & 1) == 0) {
+        if (gFlags & 2048u) {
+            color = ApplyAerialPerspective(color, input.uv);
+        }
         return float4(saturate(color), 1.0f); // the sRGB render target encodes it, like rendering directly into it
     }
 
@@ -85,7 +104,9 @@ float4 main(PostVSOutput input) : SV_TARGET
             color *= ao;
         }
     }
-    if (gFlags & 16) {
+    if (gFlags & 2048u) {
+        color = ApplyAerialPerspective(color, input.uv);
+    } else if (gFlags & 16) {
         color = ApplyFog(color, input.uv);
     }
     if (gFlags & 4) {

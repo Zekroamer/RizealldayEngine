@@ -1,4 +1,4 @@
-struct SkyboxVSOutput
+﻿struct SkyboxVSOutput
 {
     float4 position : SV_POSITION;
     float3 viewDir : TEXCOORD0;
@@ -13,8 +13,12 @@ struct SkyboxConstants
     float4 solidColor;
     float rotation;
     float exposure;
-    int mode; // 0: Gradient, 1: SolidColor, 2: Cubemap
-    float pad;
+    int mode; // 0: Gradient, 1: SolidColor, 2: Cubemap, 3: Procedural
+    float time;
+    float4 sunDirection;      // xyz = unit dir toward sun, w = starsIntensity
+    float4 moonDirection;     // xyz = unit dir toward moon, w = moonSize
+    float4 proceduralParams;  // x = moonPhase, y = rayleighStrength, z = mieStrength, w = hasStarTexture
+    float4 groundAlbedoAndPad;// xyz = groundAlbedo, w = pad
 };
 
 ConstantBuffer<SkyboxConstants> gSkybox : register(b0);

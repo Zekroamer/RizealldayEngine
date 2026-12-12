@@ -57,7 +57,9 @@ void EditorSuite::EnsureShaderOwnersRegistered()
 
 	shaderRegistry_.Register({
 		"Skybox",
-		{ "Skybox.VS.hlsl", "Skybox.PS.hlsl" },
+		{ "Skybox.VS.hlsl", "Skybox.PS.hlsl",
+		  "Sky.Transmittance.CS.hlsl", "Sky.MultiScatter.CS.hlsl",
+		  "Sky.View.CS.hlsl", "Sky.AerialPerspective.CS.hlsl" },
 		[this, deferAll](const fs::path& dir, std::string* error) {
 			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
 			if (!skybox_.Reload(&dxc_, dir.wstring(), retired, error)) return false;

@@ -597,6 +597,11 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 
 	UpdateWorldMatrices();
 	UpdateGpuParticles(cmdList);
+	SyncSunToTimeOfDay();
+	{
+		const Vector3 skyCamPos = gameCamera_ ? gameCamera_->translation : editorCamera_.translation;
+		skybox_.UpdateAtmosphere(cmdList, skybox_.GetSunDirection(), static_cast<float>(gameTime_), skyCamPos);
+	}
 
 	environmentProbe_.Update(cmdList, skybox_);
 	if (lights_) lights_->SetEnvironment(postSettings_.environmentIntensity, environmentProbe_.GetMaxMip());
@@ -731,6 +736,9 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		scenePostProcess_.SetViewTextures(lastViewTables_[0]);
 		scenePostProcess_.SetDebugViewMode(activeViewMode);
 		setPostCamera(scenePostProcess_, editorCamera_);
+		const bool sceneProceduralSky = (skybox_.GetMode() == SkyboxMode::Procedural);
+		if (sceneProceduralSky) skybox_.UpdateAerialPerspective(cmdList, editorCamera_);
+		scenePostProcess_.SetAerialPerspective(skybox_.GetAerialPerspectiveSrv(), skybox_.GetAerialMaxDistance(), sceneProceduralSky);
 		scenePostProcess_.Prepare(cmdList, editSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
 		editViewRT_.BeginRender(false);
 		scenePostProcess_.Composite(cmdList);
@@ -783,6 +791,9 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		}
 		postProcess_.SetViewTextures(lastViewTables_[1]);
 		postProcess_.SetDebugViewMode(SceneGbuffer::ViewMode::Lit);
+		const bool gameProceduralSky = (skybox_.GetMode() == SkyboxMode::Procedural) && (gameCamera_ != nullptr);
+		if (gameProceduralSky) skybox_.UpdateAerialPerspective(cmdList, *gameCamera_);
+		postProcess_.SetAerialPerspective(skybox_.GetAerialPerspectiveSrv(), skybox_.GetAerialMaxDistance(), gameProceduralSky);
 		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
 		gameViewRT_.BeginRender(false);
 		postProcess_.Composite(cmdList);
@@ -901,6 +912,9 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		}
 		postProcess_.SetViewTextures(lastViewTables_[1]);
 		postProcess_.SetDebugViewMode(SceneGbuffer::ViewMode::Lit);
+		const bool gameProceduralSky = (skybox_.GetMode() == SkyboxMode::Procedural) && (gameCamera_ != nullptr);
+		if (gameProceduralSky) skybox_.UpdateAerialPerspective(cmdList, *gameCamera_);
+		postProcess_.SetAerialPerspective(skybox_.GetAerialPerspectiveSrv(), skybox_.GetAerialMaxDistance(), gameProceduralSky);
 		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
 		dxCommon_->BindMainRenderTarget();
 		postProcess_.Composite(cmdList);
@@ -937,6 +951,49 @@ void EditorSuite::ResetExposure()
 #ifdef USE_IMGUI
 	scenePostProcess_.ResetExposure();
 #endif
+}
+
+void EditorSuite::SetTimeOfDay(float hours)
+{
+	skybox_.GetProcedural().timeOfDay = ProceduralSkyMath::WrapTimeOfDay(hours);
+	SyncSunToTimeOfDay();
+}
+
+void EditorSuite::SyncSunToTimeOfDay()
+{
+	if (skybox_.GetMode() != SkyboxMode::Procedural) return;
+	const ProceduralSkySettings& p = skybox_.GetProcedural();
+	if (p.sunFollowsTime) {
+		const Vector3 sunDir = ProceduralSkyMath::ComputeSunDirection(p.timeOfDay, p.latitude);
+		const Vector3 lightDir = { -sunDir.x, -sunDir.y, -sunDir.z };
+		const Vector3 euler = ProceduralSkyMath::DirectionToEuler(lightDir);
+		const Quaternion rotQ = Quaternion::FromEuler(euler);
+		for (GameObject& obj : gameObjects_) {
+			if (!obj.isActive || !obj.hasLight || !obj.lightEnabled || obj.lightType != GameObject::LightType::Directional) continue;
+			obj.rotation = euler;
+			obj.rotationQuat = rotQ;
+			obj.lightDirection = lightDir;
+			break;
+		}
+		if (lights_ && lights_->GetDirectionalLight().active != 0) {
+			lights_->GetDirectionalLight().direction = lightDir;
+			lights_->Update();
+		}
+		skybox_.SetSunDirection(sunDir);
+	} else {
+		Vector3 lightDir = { 0.5f, -1.0f, 0.5f };
+		if (lights_ && lights_->GetDirectionalLight().active != 0) {
+			lightDir = lights_->GetDirectionalLight().direction;
+		} else {
+			for (const GameObject& obj : gameObjects_) {
+				if (obj.isActive && obj.hasLight && obj.lightEnabled && obj.lightType == GameObject::LightType::Directional) {
+					lightDir = obj.lightDirection;
+					break;
+				}
+			}
+		}
+		skybox_.SetSunDirection({ -lightDir.x, -lightDir.y, -lightDir.z });
+	}
 }
 
 float EditorSuite::GetCurrentExposure() const

@@ -6121,6 +6121,8 @@ const char* const kRenderBaselineFile = "Tests/Baselines/render_scene.json";
 
 /// Average brightness of every pixel row of the last capture: shows thin horizontal lines that the grid averages away
 std::vector<float> gCapturedRowMeans;
+/// Maximum RGB channel value across the upper half of the last capture (e.g. night star pixels)
+uint8_t gCapturedTopMaxChannel = 0;
 
 /// Renders one real frame and returns the Game view as average RGB (0..255) per grid cell.
 /// A coarse grid survives the small rasterization differences between a GPU and WARP.
@@ -6143,10 +6145,17 @@ std::vector<float> CaptureViewSignature(EditorSuite& s, RenderTexture& rt)
 	const uint8_t* pixels = nullptr;
 	if (FAILED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&pixels))))) return {};
 	gCapturedRowMeans.assign(rt.GetHeight(), 0.0f);
+	gCapturedTopMaxChannel = 0;
 	for (uint32_t y = 0; y < rt.GetHeight(); ++y) {
 		const uint8_t* row = pixels + y * rowPitch;
 		double rowSum = 0.0;
-		for (uint32_t x = 0; x < rt.GetWidth(); ++x) rowSum += row[x * 4 + 1];
+		for (uint32_t x = 0; x < rt.GetWidth(); ++x) {
+			rowSum += row[x * 4 + 1];
+			if (y < rt.GetHeight() / 2) {
+				const uint8_t peak = (std::max)({ row[x * 4 + 0], row[x * 4 + 1], row[x * 4 + 2] });
+				if (peak > gCapturedTopMaxChannel) gCapturedTopMaxChannel = peak;
+			}
+		}
 		gCapturedRowMeans[y] = static_cast<float>(rowSum / rt.GetWidth());
 	}
 	std::vector<double> sum(kSignatureColumns * kSignatureRows * 3, 0.0);
@@ -22993,6 +23002,197 @@ TEST_CASE(Render, SsrMirrorFloorReflectsColoredBoxAndRoughFloorUnchanged)
 	CHECK_NEAR(A::PostSettings(s).ssrThickness, 0.35f, 1e-4f);
 	CHECK_NEAR(A::PostSettings(s).ssrRoughnessCutoff, 0.55f, 1e-4f);
 	CHECK_NEAR(A::PostSettings(s).ssrIntensity, 0.85f, 1e-4f);
+}
+
+TEST_CASE(Math, ProceduralSkySunAndTimeOfDay)
+{
+	CHECK_NEAR(ProceduralSkyMath::WrapTimeOfDay(-2.0f), 22.0f, 1e-4f);
+	CHECK_NEAR(ProceduralSkyMath::WrapTimeOfDay(26.5f), 2.5f, 1e-4f);
+
+	const Vector3 noon = ProceduralSkyMath::ComputeSunDirection(12.0f, 35.0f);
+	const Vector3 sunrise = ProceduralSkyMath::ComputeSunDirection(6.0f, 35.0f);
+	const Vector3 sunset = ProceduralSkyMath::ComputeSunDirection(18.0f, 35.0f);
+	const Vector3 midnight = ProceduralSkyMath::ComputeSunDirection(0.0f, 35.0f);
+
+	CHECK(noon.y > 0.75f);
+	CHECK_NEAR(sunrise.y, 0.0f, 1e-3f);
+	CHECK(sunrise.x > 0.99f);
+	CHECK_NEAR(sunset.y, 0.0f, 1e-3f);
+	CHECK(sunset.x < -0.99f);
+	CHECK(midnight.y < -0.75f);
+
+	const Vector3 lightDir = { -sunset.x, -0.35f, -0.25f };
+	const float len = std::sqrt(lightDir.x * lightDir.x + lightDir.y * lightDir.y + lightDir.z * lightDir.z);
+	const Vector3 normLight = { lightDir.x / len, lightDir.y / len, lightDir.z / len };
+	const Vector3 euler = ProceduralSkyMath::DirectionToEuler(normLight);
+	const Matrix4x4 rotM = Mathematics::MakeAffineMatrix({ 1.0f, 1.0f, 1.0f }, euler, { 0.0f, 0.0f, 0.0f });
+	const Vector3 rebuilt = TransformUtil::TransformDirection({ 0.0f, 0.0f, 1.0f }, rotM);
+	CHECK_NEAR(rebuilt.x, normLight.x, 1e-3f);
+	CHECK_NEAR(rebuilt.y, normLight.y, 1e-3f);
+	CHECK_NEAR(rebuilt.z, normLight.z, 1e-3f);
+
+	CHECK(ProceduralSkyMath::QuantizeTimeBucket(12.00f) == ProceduralSkyMath::QuantizeTimeBucket(12.01f));
+	CHECK(ProceduralSkyMath::QuantizeTimeBucket(12.00f) != ProceduralSkyMath::QuantizeTimeBucket(12.08f));
+}
+
+TEST_CASE(Render, ProceduralSkyDaySunsetNightAndEnvironmentProbe)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Objects(s).clear();
+
+	Skybox& sky = A::Sky(s);
+	sky.SetMode(SkyboxMode::Procedural);
+	sky.SetExposure(1.0f);
+	ProceduralSkySettings& p = sky.GetProcedural();
+	p.sunFollowsTime = true;
+	p.latitude = 35.0f;
+	p.starsIntensity = 1.6f;
+
+	PostProcessSettings& post = A::PostSettings(s);
+	post.enabled = true;
+	post.toneMapping = true;
+	post.bloom = false;
+	post.ssao = false;
+	post.fxaa = false;
+	post.exposure = 1.0f;
+
+	// 1. Noon sky top is blue (b > r)
+	p.timeOfDay = 12.0f;
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 2.0f, 0.0f }, { -0.65f, 0.0f, 0.0f });
+	const std::vector<float> noonSig = CaptureGameViewSignature(s);
+	REQUIRE(!noonSig.empty());
+	const float noonR = SignatureCell(noonSig, 8, 1, 0);
+	const float noonB = SignatureCell(noonSig, 8, 1, 2);
+	CHECK_MSG(noonB > noonR + 25.0f, std::format("noon zenith should be blue (R={:.1f}, B={:.1f})", noonR, noonB));
+
+	// Environment probe rebake is throttled below 0.05 h step
+	const uint64_t bakesAfterNoon = A::EnvironmentBakes(s);
+	p.timeOfDay = 12.01f;
+	CaptureGameViewSignature(s);
+	CHECK(A::EnvironmentBakes(s) == bakesAfterNoon);
+
+	// 2. Sunset horizon toward the sun (-X at 17.85 h) is orange (r > b) and rebakes probe
+	p.timeOfDay = 17.85f;
+	A::AimGameCamera(s, { 0.0f, 2.0f, 0.0f }, { -0.06f, -1.5708f, 0.0f });
+	const std::vector<float> sunsetSig = CaptureGameViewSignature(s);
+	REQUIRE(!sunsetSig.empty());
+	const float sunsetR = SignatureCell(sunsetSig, 8, 4, 0);
+	const float sunsetB = SignatureCell(sunsetSig, 8, 4, 2);
+	CHECK_MSG(sunsetR > sunsetB + 25.0f, std::format("sunset horizon toward sun should be orange (R={:.1f}, B={:.1f})", sunsetR, sunsetB));
+	CHECK(A::EnvironmentBakes(s) > bakesAfterNoon);
+
+	// 3. Midnight sky is dark with at least one star pixel above threshold
+	p.timeOfDay = 0.0f;
+	A::AimGameCamera(s, { 0.0f, 2.0f, 0.0f }, { -0.65f, 0.0f, 0.0f });
+	const std::vector<float> nightSig = CaptureGameViewSignature(s);
+	REQUIRE(!nightSig.empty());
+	const float nightAvg = (SignatureCell(nightSig, 8, 1, 0) + SignatureCell(nightSig, 8, 1, 1) + SignatureCell(nightSig, 8, 1, 2)) / 3.0f;
+	CHECK_MSG(nightAvg < 35.0f, std::format("midnight sky should be dark (avg={:.1f})", nightAvg));
+	CHECK_MSG(gCapturedTopMaxChannel >= 55, std::format("midnight sky should contain visible stars (maxChannel={})", static_cast<int>(gCapturedTopMaxChannel)));
+
+	// 4. Script API SetTimeOfDay / GetTimeOfDay, Timeline TimeOfDay, and Scene JSON round-trip
+	const EngineAPI& api = A::Api(s);
+	REQUIRE(api.setTimeOfDay != nullptr && api.getTimeOfDay != nullptr);
+	api.setTimeOfDay(api.hostContext, 7.25f);
+	CHECK_NEAR(api.getTimeOfDay(api.hostContext), 7.25f, 1e-4f);
+	CHECK_NEAR(sky.GetProcedural().timeOfDay, 7.25f, 1e-4f);
+
+	Timeline tl;
+	TimelineTrack& todTrack = tl.FindOrAddTrack("Sky", TimelineProperty::TimeOfDay);
+	todTrack.SetKey({ 0.0f, { 6.0f, 0.0f, 0.0f }, false });
+	todTrack.SetKey({ 2.0f, { 18.0f, 0.0f, 0.0f }, false });
+	Timeline reloaded;
+	CHECK(Timeline::FromJson(tl.ToJson(), reloaded));
+	REQUIRE(reloaded.tracks.size() == 1);
+	CHECK(reloaded.tracks[0].property == TimelineProperty::TimeOfDay);
+	s.ApplyTimeline(reloaded, 1.0f);
+	CHECK_NEAR(sky.GetProcedural().timeOfDay, 12.0f, 1e-3f);
+
+	p.timeOfDay = 16.5f;
+	p.latitude = 42.0f;
+	p.rayleighStrength = 1.3f;
+	p.mieStrength = 1.4f;
+	p.heightFogDensity = 0.008f;
+	p.heightFogFalloff = 0.2f;
+	p.heightFogStart = 12.0f;
+	p.starsIntensity = 2.0f;
+	p.moonSize = 1.5f;
+	p.moonPhase = 0.25f;
+	const std::string saved = s.SerializeSceneToString();
+	s.NewScene();
+	CHECK(sky.GetMode() == SkyboxMode::Gradient);
+	CHECK(s.DeserializeSceneFromString(saved));
+	CHECK(sky.GetMode() == SkyboxMode::Procedural);
+	CHECK_NEAR(sky.GetProcedural().timeOfDay, 16.5f, 1e-3f);
+	CHECK_NEAR(sky.GetProcedural().latitude, 42.0f, 1e-3f);
+	CHECK_NEAR(sky.GetProcedural().rayleighStrength, 1.3f, 1e-3f);
+	CHECK_NEAR(sky.GetProcedural().mieStrength, 1.4f, 1e-3f);
+	CHECK_NEAR(sky.GetProcedural().heightFogDensity, 0.008f, 1e-4f);
+	CHECK_NEAR(sky.GetProcedural().heightFogFalloff, 0.2f, 1e-3f);
+	CHECK_NEAR(sky.GetProcedural().heightFogStart, 12.0f, 1e-3f);
+	CHECK_NEAR(sky.GetProcedural().starsIntensity, 2.0f, 1e-3f);
+	CHECK_NEAR(sky.GetProcedural().moonSize, 1.5f, 1e-3f);
+	CHECK_NEAR(sky.GetProcedural().moonPhase, 0.25f, 1e-3f);
+}
+
+TEST_CASE(Render, ProceduralSkyAerialPerspectiveFadesFarObjectTowardSky)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Objects(s).clear();
+
+	Skybox& sky = A::Sky(s);
+	sky.SetMode(SkyboxMode::Procedural);
+	sky.SetExposure(1.0f);
+	ProceduralSkySettings& p = sky.GetProcedural();
+	p.timeOfDay = 12.0f;
+	p.sunFollowsTime = true;
+	p.latitude = 35.0f;
+	p.heightFogDensity = 0.004f;
+	p.heightFogFalloff = 0.04f;
+	p.heightFogStart = 0.0f;
+
+	PostProcessSettings& post = A::PostSettings(s);
+	post.enabled = true;
+	post.toneMapping = true;
+	post.bloom = false;
+	post.ssao = false;
+	post.fxaa = false;
+	post.exposure = 1.0f;
+
+	// Two unlit identical dark-red cubes covering the same screen angle: near (left) vs far (right)
+	const uint32_t nearId = s.CreateCube("NearBox", { -2.2f, 2.0f, 8.0f }).id;
+	const uint32_t farId = s.CreateCube("FarBox", { 38.5f, 2.0f, 140.0f }).id;
+	GameObject* nearObj = s.FindGameObjectById(nearId, false);
+	GameObject* farObj = s.FindGameObjectById(farId, false);
+	REQUIRE(nearObj != nullptr && farObj != nullptr);
+	nearObj->scale = { 2.6f, 2.6f, 2.6f };
+	farObj->scale = { 45.5f, 45.5f, 45.5f };
+	for (GameObject* o : { nearObj, farObj }) {
+		o->materialColor = { 0.45f, 0.08f, 0.08f, 1.0f };
+		o->lightingType = 0; // Unlit: identical base surface colour regardless of lighting
+	}
+
+	A::GameCamera(s).orthographic = false;
+	A::GameCamera(s).farClip = 500.0f;
+	A::AimGameCamera(s, { 0.0f, 2.0f, 0.0f }, { 0.0f, 0.0f, 0.0f });
+	const std::vector<float> sig = CaptureGameViewSignature(s);
+	REQUIRE(!sig.empty());
+
+	auto rgbDist = [&](int x1, int y1, int x2, int y2) {
+		const float dr = SignatureCell(sig, x1, y1, 0) - SignatureCell(sig, x2, y2, 0);
+		const float dg = SignatureCell(sig, x1, y1, 1) - SignatureCell(sig, x2, y2, 1);
+		const float db = SignatureCell(sig, x1, y1, 2) - SignatureCell(sig, x2, y2, 2);
+		return std::sqrt(dr * dr + dg * dg + db * db);
+	};
+
+	// Sky at (8, 1), near box on left around (4, 4), far box on right around (11, 4)
+	const float nearToSky = rgbDist(4, 4, 8, 1);
+	const float farToSky = rgbDist(11, 4, 8, 1);
+	CHECK_MSG(farToSky + 15.0f < nearToSky,
+		std::format("far object should fade closer to sky colour than near object (nearToSky={:.1f}, farToSky={:.1f})", nearToSky, farToSky));
 }
 
 int EditorSuite::RunSelfTests(const std::string& filter)

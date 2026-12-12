@@ -190,14 +190,9 @@ bool EnvironmentProbe::Reload(DXCManager* dxc, const std::wstring& shaderDir, st
 void EnvironmentProbe::Update(ID3D12GraphicsCommandList* cmdList, Skybox& skybox)
 {
 	if (!dxCommon_ || !prefilter_) return;
-	const SkyboxConstants sky = skybox.BuildConstants(Matrix4x4{});
-	// Everything but the matrix decides what the sky looks like; the cube itself is in the handle
-	struct Key { unsigned char constants[sizeof(SkyboxConstants) - sizeof(Matrix4x4)]; uint32_t cubemap; } key{};
-	static_assert(sizeof(Key) <= sizeof(lastSky_));
-	std::memcpy(key.constants, reinterpret_cast<const unsigned char*>(&sky) + sizeof(Matrix4x4), sizeof(key.constants));
-	key.cubemap = skybox.GetCubemapTextureHandle();
-	if (baked_ && std::memcmp(lastSky_, &key, sizeof(key)) == 0) return;
-	std::memcpy(lastSky_, &key, sizeof(key));
+	const uint64_t probeKey = skybox.GetProbeKey();
+	if (baked_ && lastProbeKey_ == probeKey) return;
+	lastProbeKey_ = probeKey;
 	baked_ = true;
 	++bakeCount_;
 
