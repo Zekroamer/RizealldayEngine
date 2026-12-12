@@ -215,3 +215,33 @@ void LightGroup::Bind(ID3D12GraphicsCommandList* cmdList, uint32_t cbvParam, uin
         cmdList->SetGraphicsRootShaderResourceView(indicesParam, uploadedIndices_);
     }
 }
+
+void LightGroup::BindCompute(ID3D12GraphicsCommandList* cmdList, uint32_t cbvParam, uint32_t lightsParam, uint32_t clustersParam, uint32_t indicesParam) {
+    if (!sDxCommon_ || sDxCommon_->IsDeviceLost()) {
+        return;
+    }
+    const uint64_t frame = sDxCommon_->GetFrameIndex();
+    if (uploadFrame_ != frame || uploadedVersion_ != version_ || uploadedAddress_ == 0) {
+        uploadedAddress_ = sDxCommon_->UploadConstants(data_);
+        static const uint32_t kEmptyClusters[LightClusters::kCount] = {};
+        static const LightGPU kNoLight{};
+        static const uint32_t kNoIndex = 0;
+        const bool hasClusters = clusters_.size() == LightClusters::kCount;
+        uploadedClusters_ = hasClusters ? sDxCommon_->UploadData(clusters_.data(), clusters_.size() * sizeof(uint32_t))
+                                        : sDxCommon_->UploadData(kEmptyClusters, sizeof(kEmptyClusters));
+        uploadedLights_ = lights_.empty() ? sDxCommon_->UploadData(&kNoLight, sizeof(kNoLight))
+                                          : sDxCommon_->UploadData(lights_.data(), lights_.size() * sizeof(LightGPU));
+        uploadedIndices_ = clusterIndices_.empty() ? sDxCommon_->UploadData(&kNoIndex, sizeof(kNoIndex))
+                                                   : sDxCommon_->UploadData(clusterIndices_.data(), clusterIndices_.size() * sizeof(uint32_t));
+        uploadFrame_ = frame;
+        uploadedVersion_ = version_;
+    }
+    if (uploadedAddress_ != 0) {
+        cmdList->SetComputeRootConstantBufferView(cbvParam, uploadedAddress_);
+    }
+    if (uploadedLights_ && uploadedClusters_ && uploadedIndices_) {
+        cmdList->SetComputeRootShaderResourceView(lightsParam, uploadedLights_);
+        cmdList->SetComputeRootShaderResourceView(clustersParam, uploadedClusters_);
+        cmdList->SetComputeRootShaderResourceView(indicesParam, uploadedIndices_);
+    }
+}

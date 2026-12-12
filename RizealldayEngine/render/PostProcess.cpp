@@ -972,11 +972,12 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 	composite_ = constants;
 	if (!bloom) composite_.flags &= ~4u;
 	const bool aerialActive = aerialEnabled_ && cameraPerspective_ && aerialLutSrv_.ptr != 0;
+	const bool volumetricActive = settings.enabled && volumetricEnabled_ && cameraPerspective_ && volumetricSrv_.ptr != 0;
 	if (aerialActive) {
 		composite_.flags |= 2048u;
 		std::memcpy(composite_.params + 12, cameraInfo_, sizeof(cameraInfo_));
 		composite_.params[18] = (std::max)(aerialMaxDistance_, 1.0f);
-	} else if (settings.enabled && settings.fogEnabled && settings.fogDensity > 0.0f && cameraPerspective_) {
+	} else if (!volumetricActive && settings.enabled && settings.fogEnabled && settings.fogDensity > 0.0f && cameraPerspective_) {
 		composite_.flags |= 16u;
 		const float fog[kScreenEffectParams] = {
 			settings.fogColor.x, settings.fogColor.y, settings.fogColor.z, settings.fogDensity,
@@ -984,6 +985,12 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 			cameraHeight_[1] * cameraInfo_[0], cameraHeight_[2] * cameraInfo_[1], cameraHeight_[3], 0.0f,
 			cameraInfo_[0], cameraInfo_[1], cameraInfo_[2], cameraInfo_[3] };
 		std::memcpy(composite_.params, fog, sizeof(fog));
+	}
+	if (volumetricActive) {
+		composite_.flags |= 4096u;
+		std::memcpy(composite_.params + 12, cameraInfo_, sizeof(cameraInfo_));
+		composite_.params[19] = (std::max)(volumetricMaxDistance_, 1.0f);
+		composite_.params[20] = (std::max)(volumetricNear_, 0.1f);
 	}
 	if (diffusion) {
 		composite_.flags |= 512u;
@@ -998,6 +1005,7 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeExtra[kScreenEffectTextures + 1] = {};
 	compositeExtra[0] = compositeDiffusion_;
 	compositeExtra[1] = aerialActive ? aerialLutSrv_ : neutral3dSrv_;
+	compositeExtra[2] = volumetricActive ? volumetricSrv_ : neutral3dSrv_;
 
 	useFxaa_ = settings.enabled && settings.fxaa;
 	compositeCopy_ = std::any_of(std::begin(effects_), std::end(effects_), [](const ScreenEffect& e) { return e.pso && e.options.afterToneMapping; });
@@ -1046,9 +1054,11 @@ void PostProcess::Composite(ID3D12GraphicsCommandList* cmdList)
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeExtra[kScreenEffectTextures + 1] = {};
 	compositeExtra[0] = compositeDiffusion_;
 	compositeExtra[1] = ((composite_.flags & 2048u) != 0 && aerialLutSrv_.ptr != 0) ? aerialLutSrv_ : neutral3dSrv_;
+	compositeExtra[2] = ((composite_.flags & 4096u) != 0 && volumetricSrv_.ptr != 0) ? volumetricSrv_ : neutral3dSrv_;
 	if (compositeCopy_ && !useFxaa_) {
 		Constants copy{}; // flags 0 = pass-through: the picture is finished already
 		compositeExtra[1] = neutral3dSrv_;
+		compositeExtra[2] = neutral3dSrv_;
 		DrawFullscreen(cmdList, compositeFinal_.Get(), copy, compositeSource_, compositeSource_, compositeDepth_, compositeExtra);
 		return;
 	}
@@ -1105,6 +1115,7 @@ void PostProcess::Resolve(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 	}
 	D3D12_GPU_DESCRIPTOR_HANDLE resolveExtra[kScreenEffectTextures + 1] = {};
 	resolveExtra[1] = neutral3dSrv_;
+	resolveExtra[2] = neutral3dSrv_;
 	DrawFullscreen(cmdList, compositeFinal_.Get(), constants, source, source, depth, resolveExtra);
 }
 

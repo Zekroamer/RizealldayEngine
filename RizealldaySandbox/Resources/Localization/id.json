@@ -2193,5 +2193,17 @@
 	"Shell Shadows": "Bayangan Shell",
 	"Off: only the base mesh casts shadows (fast). On: every shell layer casts shadows.": "Off: hanya mesh dasar yang mencetak bayangan (cepat). On: semua lapisan shell mencetak bayangan.",
 	"Fur": "Bulu (Fur)",
-	"Grass Carpet": "Karpet Rumput"
+	"Grass Carpet": "Karpet Rumput",
+	"Fog Volume": "Volume Kabut",
+	"Volumetric Fog": "Kabut Volumetrik",
+	"Froxel-grid volumetric fog lit by the sun (with shadow light shafts), local lights, and Fog Volume boxes": "Kabut volumetrik berbasis froxel yang diterangi matahari (sinar cahaya/god-rays), lampu lokal, dan kotak Fog Volume",
+	"Volumetric Density": "Kepadatan Volumetrik",
+	"Anisotropy": "Anisotropi (g)",
+	"Henyey-Greenstein phase g (positive = bright forward light shafts toward the light)": "Fase Henyey-Greenstein g (positif = sinar cahaya depan yang terang mengarah ke sumber cahaya)",
+	"Volumetric Distance": "Jarak Volumetrik",
+	"Sun Scattering": "Sebaran Matahari",
+	"Local Scattering": "Sebaran Lampu Lokal",
+	"Scattering colour of fog inside this volume box.": "Warna sebaran kabut di dalam kotak volume ini.",
+	"Extra fog extinction density injected inside this box when Volumetric Fog is enabled.": "Kepadatan kabut tambahan yang disuntikkan ke dalam kotak saat Kabut Volumetrik aktif.",
+	"Soft falloff width near the box walls (0 = hard box edge, 0.5 = fades from centre).": "Lebar pemudaran lembut di tepi kotak (0 = tepi tajam, 0.5 = memudar dari pusat)."
 }

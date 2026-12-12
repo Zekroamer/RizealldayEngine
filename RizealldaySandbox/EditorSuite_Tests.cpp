@@ -24086,6 +24086,229 @@ TEST_CASE(Render, ShellLayersWidenSilhouetteHavePartialCoverageAndZeroMatchesPla
 	}
 }
 
+// ===========================================================================
+// Ticket 24: Volumetric fog + light shafts
+// ===========================================================================
+
+TEST_CASE(Render, VolumetricFogLightShaftThroughWallHoleAndOffIsBitIdentical)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Objects(s).clear();
+	A::State(s) = EditorSceneState::Play;
+	PostProcessSettings& post = A::PostSettings(s);
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.fxaa = false;
+	post.ssao = false;
+	post.shadowCascades = 3;
+	post.shadowDistance = 50.0f;
+	post.environmentIntensity = 0.0f;
+	post.fogColor = { 0.85f, 0.90f, 1.0f };
+	post.fogHeight = 0.0f;
+	post.fogHeightFalloff = 0.0f;
+	post.volumetricFog = false;
+	post.volumetricDensity = 0.04f;
+	post.volumetricAnisotropy = 0.25f;
+	post.volumetricDistance = 30.0f;
+	post.volumetricSunScattering = 1.2f;
+	post.volumetricLocalScattering = 1.0f;
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.0f, 0.0f, 0.0f, 1.0f });
+
+	// Sun shining straight down onto a roof at y = +3.5 with a central window opening (x in [-1.5, +1.5])
+	GameObject& sun = s.CreateGameObject("Sun", GameObjectType::Empty);
+	sun.hasLight = true;
+	sun.lightEnabled = true;
+	sun.lightType = GameObject::LightType::Directional;
+	sun.lightDirection = { 0.0f, -1.0f, 0.0f };
+	sun.lightColor = { 1.0f, 0.95f, 0.85f };
+	sun.lightIntensity = 1.6f;
+	sun.lightCastShadow = true;
+	sun.lightShadowStrength = 1.0f;
+	sun.lightShadowBias = 0.002f;
+
+	if (A::Lights(s)) {
+		A::Lights(s)->ClearLights();
+		A::Lights(s)->SetAmbientColor({ 0.0f, 0.0f, 0.0f });
+		A::Lights(s)->SetAmbientIntensity(0.0f);
+		DirectionalLightData& dl = A::Lights(s)->GetDirectionalLight();
+		dl.active = 1;
+		dl.direction = { 0.0f, -1.0f, 0.0f };
+		dl.color = { 1.0f, 0.95f, 0.85f, 1.0f };
+		dl.intensity = 1.6f;
+		A::Lights(s)->SetShadowActive(1);
+		A::Lights(s)->SetShadowStrength(1.0f);
+		A::Lights(s)->Update();
+	}
+
+	// Two roof slabs spanning from behind the camera to the back wall, casting shadow on left (x < -1.5)
+	// and right (x > +1.5) while leaving an open light shaft down the middle
+	GameObject& roofL = s.CreateCube("RoofLeft", { -6.5f, 3.8f, 0.0f });
+	roofL.scale = { 10.0f, 0.6f, 30.0f };
+	roofL.castShadow = true;
+	roofL.materialColor = { 0.05f, 0.05f, 0.05f, 1.0f };
+
+	GameObject& roofR = s.CreateCube("RoofRight", { 6.5f, 3.8f, 0.0f });
+	roofR.scale = { 10.0f, 0.6f, 30.0f };
+	roofR.castShadow = true;
+	roofR.materialColor = { 0.05f, 0.05f, 0.05f, 1.0f };
+
+	// Dark back wall so only the fog volume in front of it contributes brightness
+	GameObject& backWall = s.CreateCube("BackWall", { 0.0f, 0.0f, 14.0f });
+	backWall.scale = { 28.0f, 14.0f, 0.5f };
+	backWall.isLit = false;
+	backWall.lightingType = 0;
+	backWall.castShadow = false;
+	backWall.materialColor = { 0.01f, 0.01f, 0.01f, 1.0f };
+
+	s.UpdateWorldMatrices();
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 0.0f, -7.0f }, { 0.0f, 0.0f, 0.0f });
+
+	// 1. Off baseline
+	const std::vector<float> offBefore = CaptureGameViewSignature(s);
+	REQUIRE(!offBefore.empty());
+
+	// 2. Volumetric fog ON: render 3 frames (exercises temporal reprojection too)
+	post.volumetricFog = true;
+	CaptureGameViewSignature(s);
+	CaptureGameViewSignature(s);
+	const std::vector<float> onSig = CaptureGameViewSignature(s);
+	REQUIRE(onSig.size() == offBefore.size());
+
+	float vfGpuMs = -1.0f;
+	for (const ProfilerScopeResult& sc : Profiler::GetInstance()->GetLastFrame().gpu) {
+		if (std::string_view(sc.name) == "Volumetric Fog") { vfGpuMs = sc.ms; break; }
+	}
+	Log::GetInstance()->logOutput(std::format("[VolumetricFogBench] 160x90x64 GPU pass: {:.3f} ms (frame={:.3f} ms)\n",
+		vfGpuMs, Profiler::GetInstance()->GetLastFrame().gpuFrameMs));
+
+	// Center beam (cols 7..8, rows 3..5) vs shadowed sides (cols 2..4 & 11..13, rows 3..5)
+	auto meanRect = [&](const std::vector<float>& sig, int c0, int c1, int r0, int r1) {
+		double sum = 0.0;
+		int count = 0;
+		for (int r = r0; r <= r1; ++r) {
+			for (int c = c0; c <= c1; ++c) {
+				sum += (SignatureCell(sig, c, r, 0) + SignatureCell(sig, c, r, 1) + SignatureCell(sig, c, r, 2)) / 3.0;
+				++count;
+			}
+		}
+		return count > 0 ? static_cast<float>(sum / count) : 0.0f;
+	};
+	const float beamLuma = meanRect(onSig, 7, 8, 3, 5);
+	const float leftShadowLuma = meanRect(onSig, 2, 4, 3, 5);
+	const float rightShadowLuma = meanRect(onSig, 11, 13, 3, 5);
+	const float shadowLuma = 0.5f * (leftShadowLuma + rightShadowLuma);
+	CHECK_MSG(beamLuma > shadowLuma + 20.0f,
+		std::format("lit shaft through hole (luma={:.1f}) must be brighter than wall shadow (L={:.1f}, R={:.1f})",
+			beamLuma, leftShadowLuma, rightShadowLuma));
+
+	// 3. Turning volumetric fog back off is bit-identical
+	post.volumetricFog = false;
+	const std::vector<float> offAfter = CaptureGameViewSignature(s);
+	CHECK_NEAR(LargestSignatureDifference(offBefore, offAfter), 0.0f, 0.01f);
+
+	// 4. JSON save/load round-trip
+	post.volumetricFog = true;
+	post.volumetricDensity = 0.045f;
+	post.volumetricAnisotropy = 0.65f;
+	post.volumetricDistance = 85.0f;
+	post.volumetricSunScattering = 1.8f;
+	post.volumetricLocalScattering = 1.4f;
+	const std::string saved = s.SerializeSceneToString();
+	s.NewScene();
+	CHECK(!A::PostSettings(s).volumetricFog);
+	CHECK(s.DeserializeSceneFromString(saved));
+	CHECK(A::PostSettings(s).volumetricFog);
+	CHECK_NEAR(A::PostSettings(s).volumetricDensity, 0.045f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).volumetricAnisotropy, 0.65f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).volumetricDistance, 85.0f, 1e-3f);
+	CHECK_NEAR(A::PostSettings(s).volumetricSunScattering, 1.8f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).volumetricLocalScattering, 1.4f, 1e-4f);
+}
+
+TEST_CASE(Render, FogVolumeBoxMakesPixelsBehindItHazier)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Objects(s).clear();
+	A::State(s) = EditorSceneState::Play;
+	PostProcessSettings& post = A::PostSettings(s);
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.fxaa = false;
+	post.ssao = false;
+	post.environmentIntensity = 0.0f;
+	post.volumetricFog = true;
+	post.volumetricDensity = 0.0f; // zero global fog: ONLY the Fog Volume box contributes
+	post.volumetricAnisotropy = 0.0f;
+	post.volumetricDistance = 30.0f;
+	post.volumetricSunScattering = 1.5f;
+	post.volumetricLocalScattering = 1.0f;
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.0f, 0.0f, 0.0f, 1.0f });
+
+	if (A::Lights(s)) {
+		A::Lights(s)->ClearLights();
+		A::Lights(s)->SetAmbientColor({ 1.0f, 1.0f, 1.0f });
+		A::Lights(s)->SetAmbientIntensity(0.8f);
+		DirectionalLightData& dl = A::Lights(s)->GetDirectionalLight();
+		dl.active = 1;
+		dl.direction = { 0.0f, -1.0f, 0.0f };
+		dl.color = { 1.0f, 1.0f, 1.0f, 1.0f };
+		dl.intensity = 1.8f;
+		A::Lights(s)->SetShadowActive(0);
+		A::Lights(s)->Update();
+	}
+
+	// Uniform dark wall behind both halves of the viewport
+	GameObject& back = s.CreateCube("BackWall", { 0.0f, 0.0f, 12.0f });
+	back.scale = { 24.0f, 12.0f, 0.5f };
+	back.isLit = false;
+	back.lightingType = 0;
+	back.materialColor = { 0.04f, 0.04f, 0.04f, 1.0f };
+
+	// Fog Volume box covering ONLY the left half of the view (in front of the back wall)
+	GameObject& volObj = s.CreateGameObject("MistBox", GameObjectType::Empty);
+	volObj.translation = { -3.0f, 0.0f, 5.0f };
+	volObj.scale = { 4.5f, 5.0f, 4.0f };
+	REQUIRE(s.AddComponentByName(volObj, kFogVolumeComponent));
+	auto* fv = volObj.components.Get<FogVolumeComponent>(kFogVolumeComponent);
+	REQUIRE(fv != nullptr);
+	fv->color = { 0.85f, 0.92f, 1.0f };
+	fv->density = 0.45f;
+	fv->edgeFade = 0.05f;
+
+	s.UpdateWorldMatrices();
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 0.0f, -5.0f }, { 0.0f, 0.0f, 0.0f });
+
+	const std::vector<float> sig = CaptureGameViewSignature(s);
+	REQUIRE(!sig.empty());
+
+	auto meanRect = [&](int c0, int c1, int r0, int r1) {
+		double sum = 0.0;
+		int count = 0;
+		for (int r = r0; r <= r1; ++r) {
+			for (int c = c0; c <= c1; ++c) {
+				sum += (SignatureCell(sig, c, r, 0) + SignatureCell(sig, c, r, 1) + SignatureCell(sig, c, r, 2)) / 3.0;
+				++count;
+			}
+		}
+		return count > 0 ? static_cast<float>(sum / count) : 0.0f;
+	};
+	const float behindBox = meanRect(2, 5, 3, 5);
+	const float outsideBox = meanRect(10, 13, 3, 5);
+	CHECK_MSG(behindBox > outsideBox + 25.0f,
+		std::format("pixels behind Fog Volume box ({:.1f}) must be hazier/brighter than outside ({:.1f})",
+			behindBox, outsideBox));
+}
+
 int EditorSuite::RunSelfTests(const std::string& filter)
 {
 	namespace fs = std::filesystem;

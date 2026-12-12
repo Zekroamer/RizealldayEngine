@@ -2193,5 +2193,17 @@
 	"Shell Shadows": "シェル影",
 	"Off: only the base mesh casts shadows (fast). On: every shell layer casts shadows.": "Off: ベースメッシュのみ影を落とす（高速）。On: 全シェル層が影を落とす。",
 	"Fur": "ファー (毛並み)",
-	"Grass Carpet": "芝生カーペット"
+	"Grass Carpet": "芝生カーペット",
+	"Fog Volume": "フォグボリューム",
+	"Volumetric Fog": "ボリューメトリックフォグ",
+	"Froxel-grid volumetric fog lit by the sun (with shadow light shafts), local lights, and Fog Volume boxes": "太陽光（影によるライトシャフト）・ローカルライト・フォグボリュームで照らされるフロクセル方式の体積霧",
+	"Volumetric Density": "体積霧の密度",
+	"Anisotropy": "異方性 (g)",
+	"Henyey-Greenstein phase g (positive = bright forward light shafts toward the light)": "Henyey-Greenstein 位相係数 g（正の値ほど光源方向へ強いライトシャフトが出ます）",
+	"Volumetric Distance": "体積霧の最大距離",
+	"Sun Scattering": "太陽光散乱の強さ",
+	"Local Scattering": "ローカルライト散乱の強さ",
+	"Scattering colour of fog inside this volume box.": "このボリュームボックス内の霧の散乱色。",
+	"Extra fog extinction density injected inside this box when Volumetric Fog is enabled.": "ボリューメトリックフォグ有効時にこのボックス内へ追加する霧の密度。",
+	"Soft falloff width near the box walls (0 = hard box edge, 0.5 = fades from centre).": "ボックス境界のフェード幅（0 = くっきり境界、0.5 = 中心から減衰）。"
 }

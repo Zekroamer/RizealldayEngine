@@ -366,6 +366,7 @@ void EditorSuite::Initialize(
 
 	postProcess_.Initialize(dxCommon_, &dxc_, DirectXCommon::kPostRtvBaseIndex);
 	postProcess_.SetViewTextures(neutralViewTable);
+	volumetricFog_[1].Initialize(dxCommon_, &dxc_);
 #ifdef USE_IMGUI
 	const float editClearColor[4] = { 0.157f, 0.157f, 0.157f, 1.0f }; // Unity 6 background
 	const float gameClearColor[4] = { 0.08f, 0.18f, 0.35f, 1.0f };
@@ -376,6 +377,7 @@ void EditorSuite::Initialize(
 	modelPreviewRT_.Initialize(dxCommon_, 512, 512, 4, 4, 132, previewClearColor);
 	scenePostProcess_.Initialize(dxCommon_, &dxc_, DirectXCommon::kScenePostRtvBaseIndex);
 	scenePostProcess_.SetViewTextures(neutralViewTable);
+	volumetricFog_[0].Initialize(dxCommon_, &dxc_);
 	scenePostPreview_ = Localization::EditorSettingBool("scenePostPreview", false);
 	assetGridView_ = Localization::EditorSettingBool("assetGridView", true);
 	assetTileSize_ = std::clamp(std::strtof(Localization::EditorSettingString("assetTileSize", "72").c_str(), nullptr), 48.0f, 112.0f);

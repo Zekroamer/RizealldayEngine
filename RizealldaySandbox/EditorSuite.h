@@ -4,6 +4,7 @@
 #include "base/DirectXCommon.h"
 #include "math/VertexData.h"
 #include "render/PostProcess.h"
+#include "render/VolumetricFog.h"
 #include "render/SceneGbuffer.h"
 #include "render/ViewTextures.h"
 #include "physics/PhysicsWorld.h"
@@ -1602,6 +1603,8 @@ private:
 	void ReleaseCapturedScreen();
 	bool IsScreenCaptured() const;
 	void ResetExposure();
+	void ResetVolumetricFogHistory();
+	void CollectFogVolumes(std::vector<FogVolumeGPU>& out) const;
 	float GetCurrentExposure() const;
 	void SetTimeOfDay(float hours);
 	float GetTimeOfDay() const { return skybox_.GetProcedural().timeOfDay; }
@@ -1621,6 +1624,7 @@ private:
 	SceneGbuffer::ViewMode sceneViewMode_ = SceneGbuffer::ViewMode::Lit; // Edit only, not saved
 	PostProcess postProcess_{};
 	PostProcess scenePostProcess_{}; // Scene view preview of the game look (editor only)
+	VolumetricFog volumetricFog_[2]{}; // 0 = Scene view, 1 = Game view (Ticket 24)
 	bool scenePostPreview_ = false;   // off by default: it costs a second post-process pass
 	ImpactPulse impactPulseTest_{}; // Environment > Impact Pulse test values
 	EnvironmentProbe environmentProbe_{};

@@ -3,6 +3,7 @@
 
 Texture2D<float4> gDiffusion : register(t4);
 Texture3D<float4> gAerialPerspective : register(t5);
+Texture3D<float4> gVolumetricFog : register(t6);
 StructuredBuffer<float> gAdaptedExposure : register(t9);
 
 // ACES filmic curve (Narkowicz fit)
@@ -47,6 +48,21 @@ float3 ApplyAerialPerspective(float3 color, float2 uv)
     const float slice = sqrt(saturate(dist / maxDist));
     const float4 ap = gAerialPerspective.SampleLevel(gLinearSampler, float3(uv, slice), 0.0f);
     return color * ap.a + ap.rgb;
+}
+
+float3 ApplyVolumetricFog(float3 color, float2 uv)
+{
+    const float d = gDepth.SampleLevel(gPointSampler, uv, 0.0f);
+    const float nearZ = max(gParams[3].z, 0.001f);
+    const float farZ = max(gParams[3].w, nearZ + 0.001f);
+    const float volNear = max(gParams[5].x, 0.1f);
+    const float volFar = max(gParams[4].w, volNear + 1.0f);
+    const float z = (d >= 0.99999f)
+        ? volFar
+        : (nearZ * farZ / max(farZ - d * (farZ - nearZ), 1e-6f));
+    const float sliceT = saturate(log(max(z, volNear) / volNear) / log(volFar / volNear));
+    const float4 vf = gVolumetricFog.SampleLevel(gLinearSampler, float3(uv, sliceT), 0.0f);
+    return color * vf.a + vf.rgb;
 }
 
 float4 main(PostVSOutput input) : SV_TARGET
@@ -108,6 +124,9 @@ float4 main(PostVSOutput input) : SV_TARGET
         color = ApplyAerialPerspective(color, input.uv);
     } else if (gFlags & 16) {
         color = ApplyFog(color, input.uv);
+    }
+    if (gFlags & 4096u) {
+        color = ApplyVolumetricFog(color, input.uv);
     }
     if (gFlags & 4) {
         color += gBloom.Sample(gLinearSampler, input.uv).rgb * gBloomIntensity;

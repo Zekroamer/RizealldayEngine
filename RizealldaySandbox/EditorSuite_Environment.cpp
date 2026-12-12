@@ -121,6 +121,18 @@ void EditorSuite::DrawPostProcessSettingsUI()
 		changed |= ImGui::DragFloat(TrId("Reflection Intensity"), &post.ssrIntensity, 0.02f, 0.0f, 2.0f, "%.2f");
 		ImGui::Unindent();
 	}
+	changed |= ImGui::Checkbox(TrId("Volumetric Fog"), &post.volumetricFog);
+	ImGui::SetItemTooltip("%s", Tr("Froxel-grid volumetric fog lit by the sun (with shadow light shafts), local lights, and Fog Volume boxes"));
+	if (post.volumetricFog) {
+		ImGui::Indent();
+		changed |= ImGui::DragFloat(TrId("Volumetric Density"), &post.volumetricDensity, 0.002f, 0.0f, 1.0f, "%.3f");
+		changed |= ImGui::SliderFloat(TrId("Anisotropy"), &post.volumetricAnisotropy, -0.85f, 0.85f, "%.2f");
+		ImGui::SetItemTooltip("%s", Tr("Henyey-Greenstein phase g (positive = bright forward light shafts toward the light)"));
+		changed |= ImGui::DragFloat(TrId("Volumetric Distance"), &post.volumetricDistance, 1.0f, 5.0f, 300.0f, "%.1f");
+		changed |= ImGui::DragFloat(TrId("Sun Scattering"), &post.volumetricSunScattering, 0.05f, 0.0f, 10.0f, "%.2f");
+		changed |= ImGui::DragFloat(TrId("Local Scattering"), &post.volumetricLocalScattering, 0.05f, 0.0f, 10.0f, "%.2f");
+		ImGui::Unindent();
+	}
 	ImGui::EndDisabled();
 
 	ImGui::Spacing();

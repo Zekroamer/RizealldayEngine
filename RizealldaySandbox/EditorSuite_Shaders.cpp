@@ -92,6 +92,21 @@ void EditorSuite::EnsureShaderOwnersRegistered()
 	});
 
 	shaderRegistry_.Register({
+		"VolumetricFog",
+		{ "VolumetricFog.Inject.CS.hlsl", "VolumetricFog.Integrate.CS.hlsl" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!volumetricFog_[0].Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			if (!volumetricFog_[1].Reload(&dxc_, dir.wstring(), retired, error)) {
+				deferAll(retired);
+				return false;
+			}
+			deferAll(retired);
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
 		"GpuParticles",
 		{ "GpuParticle.CS.hlsl", "GpuParticleAlive.CS.hlsl", "GpuParticle.VS.hlsl", "GpuParticle.PS.hlsl",
 		  "GpuParticleGraph.VS.hlsl", "GpuParticleMesh.VS.hlsl", "GpuParticleGraphMesh.VS.hlsl",

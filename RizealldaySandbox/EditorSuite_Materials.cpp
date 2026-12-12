@@ -233,6 +233,12 @@ void EditorSuite::RegisterMaterialComponent()
 		}
 		return true;
 	};
+
+	RegisterDataComponent<FogVolumeComponent>(kFogVolumeComponent, "Rendering", {
+		tipField(RIZE_FIELD(FogVolumeComponent, color, ComponentFieldType::Color, 0.0f, 0.0f), "Scattering colour of fog inside this volume box."),
+		tipField(RIZE_FIELD(FogVolumeComponent, density, ComponentFieldType::Float, 0.0f, 5.0f), "Extra fog extinction density injected inside this box when Volumetric Fog is enabled."),
+		tipField(RIZE_FIELD(FogVolumeComponent, edgeFade, ComponentFieldType::Float, 0.0f, 0.5f), "Soft falloff width near the box walls (0 = hard box edge, 0.5 = fades from centre).")
+	});
 }
 
 void EditorSuite::SyncMaterialAsset(const PbrMaterialComponent& material, bool writeNow)

@@ -151,6 +151,7 @@
     <ClCompile Include="3d\PrimitiveDrawer.cpp" />
     <ClCompile Include="2d\UIRenderer.cpp" />
     <ClCompile Include="render\PostProcess.cpp" />
+    <ClCompile Include="render\VolumetricFog.cpp" />
     <ClCompile Include="render\ViewTextures.cpp" />
     <ClCompile Include="3d\Skybox.cpp" />
     <!-- 2d/ -->
@@ -223,6 +224,7 @@
     <ClInclude Include="3d\PrimitiveDrawer.h" />
     <ClInclude Include="2d\UIRenderer.h" />
     <ClInclude Include="render\PostProcess.h" />
+    <ClInclude Include="render\VolumetricFog.h" />
     <ClInclude Include="render\SceneGbuffer.h" />
     <ClInclude Include="render\ViewTextures.h" />
     <ClInclude Include="3d\Skybox.h" />

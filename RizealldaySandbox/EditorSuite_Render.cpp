@@ -888,6 +888,25 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		const bool sceneProceduralSky = (skybox_.GetMode() == SkyboxMode::Procedural);
 		if (sceneProceduralSky) skybox_.UpdateAerialPerspective(cmdList, editorCamera_);
 		scenePostProcess_.SetAerialPerspective(skybox_.GetAerialPerspectiveSrv(), skybox_.GetAerialMaxDistance(), sceneProceduralSky);
+		if (look.enabled && look.volumetricFog && lights_) {
+			RIZE_PROFILE_GPU(cmdList, "Volumetric Fog");
+			VolumetricFogSettings vf{};
+			vf.density = look.volumetricDensity;
+			vf.anisotropy = look.volumetricAnisotropy;
+			vf.distance = look.volumetricDistance;
+			vf.sunScattering = look.volumetricSunScattering;
+			vf.localScattering = look.volumetricLocalScattering;
+			vf.fogColor = look.fogColor;
+			vf.fogHeight = look.fogHeight;
+			vf.fogHeightFalloff = look.fogHeightFalloff;
+			std::vector<FogVolumeGPU> volumes;
+			CollectFogVolumes(volumes);
+			const bool ok = volumetricFog_[0].Render(cmdList, editorCamera_, *lights_, shadowMap_, vf, volumes);
+			scenePostProcess_.SetVolumetricFog(volumetricFog_[0].GetIntegratedSrv(), volumetricFog_[0].GetNearZ(), volumetricFog_[0].GetMaxDistance(), ok);
+		} else {
+			volumetricFog_[0].ResetHistory();
+			scenePostProcess_.SetVolumetricFog({}, 0.1f, 60.0f, false);
+		}
 		const SceneSubsurfaceInfo sssInfo = ScanSceneSubsurface();
 		scenePostProcess_.SetSubsurface(sssInfo.active, sssInfo.strength, sssInfo.color);
 		scenePostProcess_.Prepare(cmdList, editSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
@@ -945,6 +964,25 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		const bool gameProceduralSky = (skybox_.GetMode() == SkyboxMode::Procedural) && (gameCamera_ != nullptr);
 		if (gameProceduralSky) skybox_.UpdateAerialPerspective(cmdList, *gameCamera_);
 		postProcess_.SetAerialPerspective(skybox_.GetAerialPerspectiveSrv(), skybox_.GetAerialMaxDistance(), gameProceduralSky);
+		if (look.enabled && look.volumetricFog && gameCamera_ && lights_) {
+			RIZE_PROFILE_GPU(cmdList, "Volumetric Fog");
+			VolumetricFogSettings vf{};
+			vf.density = look.volumetricDensity;
+			vf.anisotropy = look.volumetricAnisotropy;
+			vf.distance = look.volumetricDistance;
+			vf.sunScattering = look.volumetricSunScattering;
+			vf.localScattering = look.volumetricLocalScattering;
+			vf.fogColor = look.fogColor;
+			vf.fogHeight = look.fogHeight;
+			vf.fogHeightFalloff = look.fogHeightFalloff;
+			std::vector<FogVolumeGPU> volumes;
+			CollectFogVolumes(volumes);
+			const bool ok = volumetricFog_[1].Render(cmdList, *gameCamera_, *lights_, shadowMap_, vf, volumes);
+			postProcess_.SetVolumetricFog(volumetricFog_[1].GetIntegratedSrv(), volumetricFog_[1].GetNearZ(), volumetricFog_[1].GetMaxDistance(), ok);
+		} else {
+			volumetricFog_[1].ResetHistory();
+			postProcess_.SetVolumetricFog({}, 0.1f, 60.0f, false);
+		}
 		const SceneSubsurfaceInfo sssInfo = ScanSceneSubsurface();
 		postProcess_.SetSubsurface(sssInfo.active, sssInfo.strength, sssInfo.color);
 		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
@@ -1068,6 +1106,25 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		const bool gameProceduralSky = (skybox_.GetMode() == SkyboxMode::Procedural) && (gameCamera_ != nullptr);
 		if (gameProceduralSky) skybox_.UpdateAerialPerspective(cmdList, *gameCamera_);
 		postProcess_.SetAerialPerspective(skybox_.GetAerialPerspectiveSrv(), skybox_.GetAerialMaxDistance(), gameProceduralSky);
+		if (look.enabled && look.volumetricFog && gameCamera_ && lights_) {
+			RIZE_PROFILE_GPU(cmdList, "Volumetric Fog");
+			VolumetricFogSettings vf{};
+			vf.density = look.volumetricDensity;
+			vf.anisotropy = look.volumetricAnisotropy;
+			vf.distance = look.volumetricDistance;
+			vf.sunScattering = look.volumetricSunScattering;
+			vf.localScattering = look.volumetricLocalScattering;
+			vf.fogColor = look.fogColor;
+			vf.fogHeight = look.fogHeight;
+			vf.fogHeightFalloff = look.fogHeightFalloff;
+			std::vector<FogVolumeGPU> volumes;
+			CollectFogVolumes(volumes);
+			const bool ok = volumetricFog_[1].Render(cmdList, *gameCamera_, *lights_, shadowMap_, vf, volumes);
+			postProcess_.SetVolumetricFog(volumetricFog_[1].GetIntegratedSrv(), volumetricFog_[1].GetNearZ(), volumetricFog_[1].GetMaxDistance(), ok);
+		} else {
+			volumetricFog_[1].ResetHistory();
+			postProcess_.SetVolumetricFog({}, 0.1f, 60.0f, false);
+		}
 		const SceneSubsurfaceInfo sssInfo = ScanSceneSubsurface();
 		postProcess_.SetSubsurface(sssInfo.active, sssInfo.strength, sssInfo.color);
 		postProcess_.Prepare(cmdList, gameSceneRT_, look, static_cast<float>(gameTime_), currentDeltaTime_);
@@ -1106,6 +1163,30 @@ void EditorSuite::ResetExposure()
 #ifdef USE_IMGUI
 	scenePostProcess_.ResetExposure();
 #endif
+	ResetVolumetricFogHistory();
+}
+
+void EditorSuite::ResetVolumetricFogHistory()
+{
+	volumetricFog_[0].ResetHistory();
+	volumetricFog_[1].ResetHistory();
+}
+
+void EditorSuite::CollectFogVolumes(std::vector<FogVolumeGPU>& out) const
+{
+	out.clear();
+	for (const GameObject& obj : gameObjects_) {
+		if (!obj.isActive || obj.components.Empty()) continue;
+		const auto* fv = obj.components.Get<FogVolumeComponent>(kFogVolumeComponent);
+		if (!fv || fv->density <= 1e-5f) continue;
+		if (out.size() >= VolumetricFog::kMaxVolumes) break;
+		FogVolumeGPU gpu{};
+		gpu.invWorld = Mathematics::Inverse(obj.worldMatrix);
+		gpu.color = fv->color;
+		gpu.density = (std::max)(fv->density, 0.0f);
+		gpu.edgeFade = std::clamp(fv->edgeFade, 0.0f, 0.5f);
+		out.push_back(gpu);
+	}
 }
 
 void EditorSuite::SetTimeOfDay(float hours)

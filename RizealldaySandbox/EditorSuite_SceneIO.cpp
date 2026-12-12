@@ -246,6 +246,12 @@ void EditorSuite::WriteSceneSettingsJson(void* outJson) const
 	post["ssrThickness"] = Num(postSettings_.ssrThickness);
 	post["ssrRoughnessCutoff"] = Num(postSettings_.ssrRoughnessCutoff);
 	post["ssrIntensity"] = Num(postSettings_.ssrIntensity);
+	post["volumetricFog"] = postSettings_.volumetricFog;
+	post["volumetricDensity"] = Num(postSettings_.volumetricDensity);
+	post["volumetricAnisotropy"] = Num(postSettings_.volumetricAnisotropy);
+	post["volumetricDistance"] = Num(postSettings_.volumetricDistance);
+	post["volumetricSunScattering"] = Num(postSettings_.volumetricSunScattering);
+	post["volumetricLocalScattering"] = Num(postSettings_.volumetricLocalScattering);
 	// The scene's own screen effects, in drawing order (a graph also by GUID, so a moved file is still found)
 	if (!sceneScreenEffects_.empty()) {
 		Json list = Json::array();
@@ -676,6 +682,12 @@ void EditorSuite::ReadSceneSettingsJson(const void* json)
 		SceneJson::Read(*post, "ssrThickness", postSettings_.ssrThickness);
 		SceneJson::Read(*post, "ssrRoughnessCutoff", postSettings_.ssrRoughnessCutoff);
 		SceneJson::Read(*post, "ssrIntensity", postSettings_.ssrIntensity);
+		SceneJson::Read(*post, "volumetricFog", postSettings_.volumetricFog);
+		SceneJson::Read(*post, "volumetricDensity", postSettings_.volumetricDensity);
+		SceneJson::Read(*post, "volumetricAnisotropy", postSettings_.volumetricAnisotropy);
+		SceneJson::Read(*post, "volumetricDistance", postSettings_.volumetricDistance);
+		SceneJson::Read(*post, "volumetricSunScattering", postSettings_.volumetricSunScattering);
+		SceneJson::Read(*post, "volumetricLocalScattering", postSettings_.volumetricLocalScattering);
 		if (const Json* list = SceneJson::Find(*post, "screenEffects"); list && list->is_array()) {
 			for (const Json& item : *list) {
 				if (!item.is_object() || sceneScreenEffects_.size() >= PostProcess::kMaxStackEffects) continue;

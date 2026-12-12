@@ -24,3 +24,13 @@ struct PbrMaterialComponent {
 	char ormMap[260] = "";
 	char emissiveMap[260] = "";
 };
+
+/// Data component "Fog Volume" (Ticket 24): a local box (unit cube [-0.5, 0.5]^3 transformed by the object's
+/// world matrix) that injects extra fog density and colour into the Volumetric Fog froxel grid.
+inline constexpr const char* kFogVolumeComponent = "Fog Volume";
+
+struct FogVolumeComponent {
+	Vector3 color = { 0.85f, 0.88f, 0.92f };
+	float density = 0.25f;
+	float edgeFade = 0.15f; // soft border fade inside the box (0..0.5)
+};

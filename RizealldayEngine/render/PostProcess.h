@@ -71,6 +71,13 @@ struct PostProcessSettings {
 	float ssrThickness = 0.25f;
 	float ssrRoughnessCutoff = 0.6f;
 	float ssrIntensity = 1.0f;
+	// Volumetric Fog + Light Shafts (Ticket 24, default off)
+	bool volumetricFog = false;
+	float volumetricDensity = 0.02f;
+	float volumetricAnisotropy = 0.5f;
+	float volumetricDistance = 60.0f;
+	float volumetricSunScattering = 1.0f;
+	float volumetricLocalScattering = 1.0f;
 };
 
 /// HDR scene -> 8-bit output. Knows nothing about the editor: it takes textures and settings.
@@ -119,6 +126,14 @@ public:
 		sssActive_ = active && strength > 0.001f;
 		sssStrength_ = strength;
 		sssColor_ = scatterColor;
+	}
+	/// Volumetric fog + light shafts integrated 3D froxel volume (Ticket 24, bound at t6 in Post.Composite)
+	void SetVolumetricFog(D3D12_GPU_DESCRIPTOR_HANDLE volumeSrv, float nearZ, float maxDistance, bool enabled)
+	{
+		volumetricSrv_ = volumeSrv;
+		volumetricNear_ = nearZ;
+		volumetricMaxDistance_ = maxDistance;
+		volumetricEnabled_ = enabled && volumeSrv.ptr != 0;
 	}
 
 	/// Previous-frame & CaptureScreen history (copied before UI so UI never smears into feedback/transitions).
@@ -313,6 +328,10 @@ private:
 	bool sssActive_ = false;
 	float sssStrength_ = 0.0f;
 	Vector3 sssColor_{ 1.0f, 0.35f, 0.2f };
+	D3D12_GPU_DESCRIPTOR_HANDLE volumetricSrv_{};
+	float volumetricNear_ = 0.1f;
+	float volumetricMaxDistance_ = 60.0f;
+	bool volumetricEnabled_ = false;
 	bool useFxaa_ = false;
 	bool compositeCopy_ = false; // effects after tone mapping already composited: Composite copies (or runs FXAA)
 };
