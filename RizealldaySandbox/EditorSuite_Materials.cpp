@@ -200,7 +200,9 @@ void EditorSuite::RegisterMaterialComponent()
 		tipField(RIZE_FIELD(StylizedMaterialComponent, contactShadow, ComponentFieldType::Bool, 0.0f, 0.0f), "Marches 8 steps toward the key light against the character depth prepass for fine close-range shadows."),
 		tipField(RIZE_FIELD(StylizedMaterialComponent, contactShadowCaster, ComponentFieldType::Bool, 0.0f, 0.0f), "Renders this stylized object into the character depth prepass so it casts contact shadows."),
 		tipField(RIZE_FIELD(StylizedMaterialComponent, contactLength, ComponentFieldType::Float, 0.01f, 2.0f), "World-space distance the contact shadow ray marches toward the key light."),
-		tipField(RIZE_FIELD(StylizedMaterialComponent, contactThickness, ComponentFieldType::Float, 0.005f, 1.0f), "Maximum depth difference (world units) for a character depth sample to count as an occluder.")
+		tipField(RIZE_FIELD(StylizedMaterialComponent, contactThickness, ComponentFieldType::Float, 0.005f, 1.0f), "Maximum depth difference (world units) for a character depth sample to count as an occluder."),
+		// Ambient occlusion strength (Ticket 16)
+		tipField(RIZE_FIELD(StylizedMaterialComponent, aoStrength, ComponentFieldType::Float, 0.0f, 1.0f), "How much screen-space ambient occlusion darkens this stylized surface (0 = none).")
 	});
 	stylized.fieldShown = [](const void* data, const ComponentField& field) {
 		const auto* st = static_cast<const StylizedMaterialComponent*>(data);
@@ -560,7 +562,7 @@ bool EditorSuite::ApplyStylizedMaterial(GameObject& obj, Material& material, Mat
 		st->contactShadow ? 1.0f : 0.0f,
 		(std::max)(st->contactLength, 0.0f),
 		(std::max)(st->contactThickness, 0.001f),
-		0.0f
+		std::clamp(st->aoStrength, 0.0f, 1.0f)
 	};
 	return true;
 }

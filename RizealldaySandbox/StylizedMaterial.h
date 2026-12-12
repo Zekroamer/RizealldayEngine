@@ -87,4 +87,7 @@ struct StylizedMaterialComponent {
 	bool contactShadowCaster = true;
 	float contactLength = 0.25f;
 	float contactThickness = 0.05f;
+
+	// Screen-space ambient occlusion strength on stylized surfaces (Ticket 16; 0 = none)
+	float aoStrength = 0.0f;
 };

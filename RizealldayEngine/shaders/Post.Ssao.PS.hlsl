@@ -1,6 +1,7 @@
-#include "Post.hlsli"
+﻿#include "Post.hlsli"
+#include "SceneGbuffer.hlsli"
 
-// Screen-space ambient occlusion from the depth buffer alone (half resolution; blurred by Post.SsaoBlur.PS.hlsl).
+// Screen-space ambient occlusion using decoded scene normals (Ticket 16) with depth-derivative fallback.
 // gParams[0] = tanHalfFovX, tanHalfFovY, near, far   gParams[1].x = radius (world units), .y = intensity
 
 float ViewDepth(float2 uv)
@@ -35,15 +36,26 @@ float4 main(PostVSOutput input) : SV_TARGET
     }
 
     const float3 P = ViewPosition(input.uv);
-    // The smaller step of each axis: a step across a silhouette would tilt the normal
-    const float2 texel = gTexelSize * 2.0f; // a wider step: one step of a quantized depth tilts the normal less
-    const float3 left = P - ViewPosition(input.uv - float2(texel.x, 0.0f));
-    const float3 right = ViewPosition(input.uv + float2(texel.x, 0.0f)) - P;
-    const float3 up = ViewPosition(input.uv + float2(0.0f, -texel.y)) - P;
-    const float3 down = P - ViewPosition(input.uv + float2(0.0f, texel.y));
-    const float3 dx = SmallerStep(left, right);
-    const float3 dy = SmallerStep(up, down);
-    const float3 N = normalize(cross(dy, dx));
+    float3 N;
+    const float4 nTex = gViewNormals.SampleLevel(gPointSampler, input.uv, 0.0f);
+    if (SceneNormalHasSurface(nTex))
+    {
+        // SceneGbuffer view-space normal has +Z toward camera; ViewPosition has +Z forward away from camera -> negate Z
+        const float3 vn = DecodeOctahedral(nTex.rg);
+        N = normalize(float3(vn.x, vn.y, -vn.z));
+    }
+    else
+    {
+        // Fallback when Scene G-buffer is disabled: smaller step of each axis to avoid silhouette tilting
+        const float2 texel = gTexelSize * 2.0f;
+        const float3 left = P - ViewPosition(input.uv - float2(texel.x, 0.0f));
+        const float3 right = ViewPosition(input.uv + float2(texel.x, 0.0f)) - P;
+        const float3 up = ViewPosition(input.uv + float2(0.0f, -texel.y)) - P;
+        const float3 down = P - ViewPosition(input.uv + float2(0.0f, texel.y));
+        const float3 dx = SmallerStep(left, right);
+        const float3 dy = SmallerStep(up, down);
+        N = normalize(cross(dy, dx));
+    }
 
     const float radius = gParams[1].x;
     const float noise = frac(52.9829189f * frac(dot(input.position.xy, float2(0.06711056f, 0.00583715f))));

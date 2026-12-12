@@ -2130,5 +2130,9 @@
 	"Wide, low-threshold anime glow that lifts dark halos without blowing out white surfaces": "Kilau anime lebar berambang rendah yang menerangi halo gelap tanpa membuat permukaan putih silau berlebih",
 	"Diffusion Threshold": "Ambang Difusi",
 	"Diffusion Radius": "Radius Difusi",
-	"Diffusion Intensity": "Intensitas Difusi"
+	"Diffusion Intensity": "Intensitas Difusi",
+	"Ambient Only AO": "AO Khusus Ambien",
+	"Darkens only ambient and sky light, preserving direct sunlight and emissive surfaces": "Hanya menggelapkan cahaya ambien dan langit sambil menjaga sinar langsung serta permukaan bercahaya",
+	"Ao Strength": "Kekuatan AO",
+	"How much screen-space ambient occlusion darkens this stylized surface (0 = none).": "Seberapa besar SSAO menggelapkan permukaan bergaya anime ini (0 = tidak ada)."
 }

@@ -22485,6 +22485,210 @@ TEST_CASE(Render, DiffusionSoftGlowLiftsDarkHaloAndPreservesWhiteWall)
 	CHECK(A::PostSettings(s).diffusion);
 }
 
+TEST_CASE(Render, SsaoAmbientOnlyPreservesDirectSunAndDarkensAmbient)
+{
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 2.2f, -4.5f }, { 0.30f, 0.0f, 0.0f });
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.0f, 0.0f, 0.0f, 1.0f });
+	if (GameObject* ground = s.FindGameObjectByName("Ground Plane", false)) ground->isActive = false;
+
+	// Concave corner: horizontal floor + vertical back wall meeting along y = 0, z = 1.5
+	uint32_t floorId = 0;
+	{
+		GameObject& floor = s.CreateCube("CornerFloor", { 0.0f, -0.5f, 0.0f });
+		floor.scale = { 10.0f, 0.5f, 6.0f };
+		floor.isLit = true;
+		floor.lightingType = 1; // Lambert
+		floor.materialColor = { 0.7f, 0.7f, 0.7f, 1.0f };
+		floorId = floor.id;
+	}
+	uint32_t wallId = 0;
+	{
+		GameObject& wall = s.CreateCube("CornerWall", { 0.0f, 2.5f, 2.0f });
+		wall.scale = { 10.0f, 3.0f, 0.5f };
+		wall.isLit = true;
+		wall.lightingType = 1;
+		wall.materialColor = { 0.7f, 0.7f, 0.7f, 1.0f };
+		wallId = wall.id;
+	}
+
+	// Configure directional sun shining directly into the corner (no cast shadow so direct sun hits the crease)
+	GameObject* sun = s.FindGameObjectByName("Directional Light", false);
+	REQUIRE(sun != nullptr);
+	sun->lightEnabled = true;
+	sun->lightColor = { 1.0f, 1.0f, 1.0f };
+	sun->lightIntensity = 1.0f;
+	sun->rotation = { 0.75f, 0.0f, 0.0f };
+	sun->rotationQuat = Quaternion::FromEuler(sun->rotation);
+
+	PostProcessSettings& post = A::PostSettings(s);
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.fxaa = false;
+	post.ssao = false;
+	post.ssaoRadius = 2.0f;
+	post.ssaoIntensity = 2.5f;
+	post.aoOnlyAmbient = true;
+	post.environmentIntensity = 0.0f;
+
+	// 1. Direct sun only (zero ambient): AO off vs ambient-only AO -> corner pixel changes < 2 %,
+	//    while legacy multiply AO (aoOnlyAmbient = false) strongly darkens the same crease.
+	A::Lights(s)->SetAmbientIntensity(0.0f);
+	const std::vector<float> sunOff = CaptureGameViewSignature(s);
+
+	post.ssao = true;
+	post.aoOnlyAmbient = true;
+	const std::vector<float> sunAmbientOnly = CaptureGameViewSignature(s);
+
+	post.aoOnlyAmbient = false;
+	const std::vector<float> sunLegacy = CaptureGameViewSignature(s);
+
+	float maxLegacyDrop = 0.0f;
+	int creaseCell = -1;
+	for (int row = 2; row <= 7; ++row) {
+		const float offVal = SignatureCell(sunOff, 8, row, 1);
+		const float legVal = SignatureCell(sunLegacy, 8, row, 1);
+		if (offVal > 40.0f && (offVal - legVal) > maxLegacyDrop) {
+			maxLegacyDrop = offVal - legVal;
+			creaseCell = row;
+		}
+	}
+	CHECK_MSG(creaseCell >= 0 && maxLegacyDrop > 8.0f,
+		std::format("expected strong legacy SSAO drop in the corner crease, got {:.2f} at row {}", maxLegacyDrop, creaseCell));
+	if (creaseCell >= 0) {
+		const float offVal = SignatureCell(sunOff, 8, creaseCell, 1);
+		const float aoAmbVal = SignatureCell(sunAmbientOnly, 8, creaseCell, 1);
+		const float relChange = std::abs(offVal - aoAmbVal) / (std::max)(offVal, 1.0f);
+		CHECK_MSG(relChange < 0.02f,
+			std::format("sun-lit corner with ambient-only AO changed by {:.2f}% (off={}, on={})", relChange * 100.0f, offVal, aoAmbVal));
+	}
+
+	// 2. Ambient-lit corner (sun off, ambient on): ambient-only AO DOES darken the corner crease
+	sun->lightEnabled = false;
+	const DirectionalLightData savedDirLight = A::Lights(s)->GetDirectionalLight();
+	A::Lights(s)->GetDirectionalLight().active = 0;
+	GameObject* floorObj = s.FindGameObjectById(floorId, false);
+	GameObject* wallObj = s.FindGameObjectById(wallId, false);
+	REQUIRE(floorObj != nullptr && wallObj != nullptr);
+	floorObj->materialColor = { 0.75f, 0.75f, 0.75f, 1.0f };
+	wallObj->materialColor = { 0.75f, 0.75f, 0.75f, 1.0f };
+	A::Lights(s)->SetAmbientColor({ 1.0f, 1.0f, 1.0f });
+	A::Lights(s)->SetAmbientIntensity(0.8f);
+	A::Lights(s)->Update();
+	post.ssao = false;
+	const std::vector<float> ambOff = CaptureGameViewSignature(s);
+	post.ssao = true;
+	post.aoOnlyAmbient = true;
+	const std::vector<float> ambOn = CaptureGameViewSignature(s);
+	float maxAmbDrop = 0.0f;
+	for (int row = 2; row <= 7; ++row) {
+		maxAmbDrop = (std::max)(maxAmbDrop, SignatureCell(ambOff, 8, row, 1) - SignatureCell(ambOn, 8, row, 1));
+	}
+	CHECK_MSG(maxAmbDrop > 5.0f, std::format("ambient-only AO should darken ambient corner, max drop {:.2f}", maxAmbDrop));
+
+	// 3. Stylized Material defaults to aoStrength = 0 -> immune to ambient-only SSAO until raised
+	REQUIRE(s.AddComponentByName(*wallObj, kStylizedMaterialComponent));
+	REQUIRE(s.AddComponentByName(*floorObj, kStylizedMaterialComponent));
+	auto* stWall = wallObj->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+	auto* stFloor = floorObj->components.Get<StylizedMaterialComponent>(kStylizedMaterialComponent);
+	REQUIRE(stWall != nullptr && stFloor != nullptr);
+	stWall->ambientStrength = 0.8f;
+	stWall->aoStrength = 0.0f;
+	stFloor->ambientStrength = 0.8f;
+	stFloor->aoStrength = 0.0f;
+	post.ssao = false;
+	const std::vector<float> stOff = CaptureGameViewSignature(s);
+	post.ssao = true;
+	const std::vector<float> stZeroAo = CaptureGameViewSignature(s);
+	const float stZeroDiff = (creaseCell >= 0) ? std::abs(SignatureCell(stOff, 8, creaseCell, 1) - SignatureCell(stZeroAo, 8, creaseCell, 1)) : 0.0f;
+	CHECK_MSG(stZeroDiff < 0.5f, std::format("stylized surface with aoStrength=0 should ignore SSAO, diff={:.2f}", stZeroDiff));
+
+	// Restore lighting for subsequent tests
+	A::Lights(s)->GetDirectionalLight() = savedDirLight;
+	A::Lights(s)->SetAmbientIntensity(0.3f);
+	A::Lights(s)->Update();
+
+	// 4. aoOnlyAmbient JSON save/load round-trip
+	post.aoOnlyAmbient = true;
+	const std::string saved = s.SerializeSceneToString();
+	post.aoOnlyAmbient = false;
+	CHECK(s.DeserializeSceneFromString(saved));
+	CHECK(A::PostSettings(s).aoOnlyAmbient);
+}
+
+TEST_CASE(Render, SsaoAmbientOnlyDoesNotDarkenEmissiveInCorner)
+{
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 1.5f, -4.5f }, { 0.15f, 0.0f, 0.0f });
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.0f, 0.0f, 0.0f, 1.0f });
+	if (GameObject* ground = s.FindGameObjectByName("Ground Plane", false)) ground->isActive = false;
+	if (GameObject* sun = s.FindGameObjectByName("Directional Light", false)) sun->lightEnabled = false;
+
+	// Surrounding walls creating tight occlusion around the emissive box in the corner
+	GameObject& floor = s.CreateCube("EmitFloor", { 0.0f, -0.5f, 0.0f });
+	floor.scale = { 10.0f, 0.5f, 10.0f };
+	GameObject& backWall = s.CreateCube("EmitBackWall", { 0.0f, 2.0f, 1.6f });
+	backWall.scale = { 10.0f, 3.0f, 0.5f };
+	GameObject& sideWall = s.CreateCube("EmitSideWall", { -1.6f, 2.0f, 0.0f });
+	sideWall.scale = { 0.5f, 3.0f, 6.0f };
+
+	// Purely emissive PBR cube tucked right into the corner (zero albedo -> zero ambient, bright emissive)
+	GameObject& emissive = s.CreateCube("EmissiveCornerBox", { -0.35f, 0.6f, 0.55f });
+	emissive.scale = { 0.65f, 0.65f, 0.65f };
+	emissive.materialColor = { 0.0f, 0.0f, 0.0f, 1.0f };
+	PbrMaterialComponent* pbr = AddPbr(s, emissive);
+	REQUIRE(pbr != nullptr);
+	pbr->emissive = { 0.85f, 0.45f, 0.15f };
+	pbr->emissiveStrength = 1.0f;
+
+	PostProcessSettings& post = A::PostSettings(s);
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.fxaa = false;
+	post.ssao = false;
+	post.ssaoRadius = 2.0f;
+	post.ssaoIntensity = 2.5f;
+	post.aoOnlyAmbient = true;
+	post.environmentIntensity = 0.2f;
+
+	const std::vector<float> off = CaptureGameViewSignature(s);
+	post.ssao = true;
+	post.aoOnlyAmbient = true;
+	const std::vector<float> onAmbOnly = CaptureGameViewSignature(s);
+	post.aoOnlyAmbient = false;
+	const std::vector<float> onLegacy = CaptureGameViewSignature(s);
+
+	// Locate the emissive cube's orange pixel cell (high R, medium G, low B)
+	int emitCol = -1, emitRow = -1;
+	float bestOrange = 0.0f;
+	for (int r = 0; r < kSignatureRows; ++r) {
+		for (int c = 0; c < kSignatureColumns; ++c) {
+			const float red = SignatureCell(off, c, r, 0);
+			const float blue = SignatureCell(off, c, r, 2);
+			const float score = red - blue;
+			if (red > 140.0f && score > bestOrange) {
+				bestOrange = score;
+				emitCol = c;
+				emitRow = r;
+			}
+		}
+	}
+	REQUIRE(emitCol >= 0 && emitRow >= 0);
+	const float offR = SignatureCell(off, emitCol, emitRow, 0);
+	const float ambR = SignatureCell(onAmbOnly, emitCol, emitRow, 0);
+	const float legR = SignatureCell(onLegacy, emitCol, emitRow, 0);
+	CHECK_MSG(std::abs(offR - ambR) < 1.5f,
+		std::format("emissive cube in corner must not darken with ambient-only AO: off={}, on={}", offR, ambR));
+	CHECK_MSG(offR - legR > 3.0f,
+		std::format("legacy multiply AO should have darkened the corner emissive cube: off={}, legacy={}", offR, legR));
+}
+
 int EditorSuite::RunSelfTests(const std::string& filter)
 {
 	namespace fs = std::filesystem;

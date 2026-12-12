@@ -721,6 +721,7 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 		EndPass(cmdList, ssao_[1]);
 		occlusion_ = ssao_[1].srv;
 		constants.flags |= 8u;
+		if (settings.aoOnlyAmbient) constants.flags |= 1024u;
 	}
 
 	// Screen effects run even with the look settings off: they are gameplay, not a look

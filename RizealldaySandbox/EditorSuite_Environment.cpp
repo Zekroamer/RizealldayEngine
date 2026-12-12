@@ -77,6 +77,8 @@ void EditorSuite::DrawPostProcessSettingsUI()
 	changed |= ImGui::DragFloat(TrId("Letterbox"), &post.letterbox, 0.002f, 0.0f, 0.45f);
 	changed |= ImGui::Checkbox(TrId("FXAA"), &post.fxaa);
 	changed |= ImGui::Checkbox(TrId("Ambient Occlusion"), &post.ssao);
+	changed |= ImGui::Checkbox(TrId("Ambient Only AO"), &post.aoOnlyAmbient);
+	ImGui::SetItemTooltip("%s", Tr("Darkens only ambient and sky light, preserving direct sunlight and emissive surfaces"));
 	changed |= ImGui::DragFloat(TrId("Occlusion Radius"), &post.ssaoRadius, 0.01f, 0.05f, 5.0f);
 	changed |= ImGui::DragFloat(TrId("Occlusion Intensity"), &post.ssaoIntensity, 0.01f, 0.0f, 3.0f);
 	ImGui::EndDisabled();

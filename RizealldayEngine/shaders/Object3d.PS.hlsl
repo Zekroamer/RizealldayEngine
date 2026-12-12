@@ -814,7 +814,7 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
 
         output.color = float32_t4(stylizedColor, surfaceColor.a);
 #ifdef RIZE_SCENE_MRT
-        output.ambient = float32_t4(max(ambientTerm, 0.0f), 1.0f);
+        output.ambient = float32_t4(max(ambientTerm * saturate(gMaterial.stylizedContactShadow.w), 0.0f), 1.0f);
 #endif
         return output;
     }

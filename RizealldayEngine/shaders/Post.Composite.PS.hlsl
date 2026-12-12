@@ -77,7 +77,13 @@ float4 main(PostVSOutput input) : SV_TARGET
     }
 
     if (gFlags & 8) {
-        color *= gOcclusion.Sample(gLinearSampler, input.uv);
+        const float ao = gOcclusion.Sample(gLinearSampler, input.uv);
+        if (gFlags & 1024u) {
+            const float3 amb = gViewAmbient.Sample(gLinearSampler, input.uv).rgb;
+            color = max(color - amb * (1.0f - ao), 0.0f);
+        } else {
+            color *= ao;
+        }
     }
     if (gFlags & 16) {
         color = ApplyFog(color, input.uv);

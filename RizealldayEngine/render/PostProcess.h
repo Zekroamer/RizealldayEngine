@@ -32,6 +32,7 @@ struct PostProcessSettings {
 	bool ssao = false;
 	float ssaoRadius = 0.6f; // world units
 	float ssaoIntensity = 1.0f;
+	bool aoOnlyAmbient = false; // Ticket 16: darken only ambient/IBL light (on for new scenes, off for old scenes without the key)
 	// Lighting quality of the scene; saved here with the rest of its look, read by the renderer
 	int shadowCascades = 0; // 0 = one shadow map over all casters (scenes from before cascades)
 	float shadowDistance = 80.0f;

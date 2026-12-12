@@ -197,6 +197,7 @@ void EditorSuite::WriteSceneSettingsJson(void* outJson) const
 	post["ssao"] = postSettings_.ssao;
 	post["ssaoRadius"] = Num(postSettings_.ssaoRadius);
 	post["ssaoIntensity"] = Num(postSettings_.ssaoIntensity);
+	post["aoOnlyAmbient"] = postSettings_.aoOnlyAmbient;
 	post["shadowCascades"] = postSettings_.shadowCascades;
 	post["shadowDistance"] = Num(postSettings_.shadowDistance);
 	post["environmentIntensity"] = Num(postSettings_.environmentIntensity);
@@ -613,6 +614,7 @@ void EditorSuite::ReadSceneSettingsJson(const void* json)
 		SceneJson::Read(*post, "ssao", postSettings_.ssao);
 		SceneJson::Read(*post, "ssaoRadius", postSettings_.ssaoRadius);
 		SceneJson::Read(*post, "ssaoIntensity", postSettings_.ssaoIntensity);
+		SceneJson::Read(*post, "aoOnlyAmbient", postSettings_.aoOnlyAmbient);
 		SceneJson::Read(*post, "shadowCascades", postSettings_.shadowCascades);
 		SceneJson::Read(*post, "shadowDistance", postSettings_.shadowDistance);
 		SceneJson::Read(*post, "environmentIntensity", postSettings_.environmentIntensity);
@@ -1219,6 +1221,7 @@ void EditorSuite::NewScene()
 	sceneScreenEffects_.clear();
 	postSettings_.enabled = true; // new scenes start with the filmic look
 	postSettings_.ssao = true;
+	postSettings_.aoOnlyAmbient = true;
 	postSettings_.shadowCascades = 3;
 
 	// 1. Main Camera
