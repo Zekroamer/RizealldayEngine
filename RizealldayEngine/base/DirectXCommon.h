@@ -11,16 +11,16 @@ class DirectXCommon
 {
 public:
 	// Descriptor Heap Capacities:
-	// RTV Heap (64): [0..1] SwapChain (sRGB, 3D), [2] Scene RT, [3] Game RT, [4] Asset Preview RT,
-	//                [6..7] SwapChain (UNORM, ImGui), [8..10] HDR Scene/Game/Preview, [12..23] PostProcess,
-	//                [24..35] Scene PostProcess, [36..41] Scene/Game G-buffer (normal + ambient)
+	// RTV Heap (80): [0..1] SwapChain (sRGB, 3D), [2] Scene RT, [3] Game RT, [4] Asset Preview RT,
+	//                [6..7] SwapChain (UNORM, ImGui), [8..10] HDR Scene/Game/Preview, [12..27] PostProcess,
+	//                [28..43] Scene PostProcess, [44..49] Scene/Game G-buffer (normal + ambient)
 	// DSV Heap (16): [0] Main Depth, [1] Scene Depth, [2] Game Depth, [3] ShadowMap DSV, [4] Asset Preview Depth,
 	//                [5..7] HDR Scene/Game/Preview Depth, [8..9] Scene/Game Character Depth Prepass
 	// SRV Heap (1024): [0] ImGui (fixed)
 	//                  [128] Scene RT, [129] Game RT, [130] ShadowMap, [131] Cubemap, [132] Asset Preview RT,
 	//                  [133..136] Preview Texture Ring, [140..219] ViewTextures contiguous tables (fixed range 128..219)
 	//                  everything else: dynamic free-list (textures, ...) via AllocateSrvIndex()
-	static constexpr uint32_t kMaxRtvDescriptors = 64;
+	static constexpr uint32_t kMaxRtvDescriptors = 80;
 	// Every 3D pass renders linear HDR color into this format; PostProcess turns it into the 8-bit output
 	static constexpr DXGI_FORMAT kSceneColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 	// RTV [8..10] / DSV [5..7]: HDR scene targets of the Scene, Game and preview views. RTV [12..] PostProcess.
@@ -28,8 +28,8 @@ public:
 	static constexpr uint32_t kSceneDsvBaseIndex = 5;
 	static constexpr uint32_t kCharacterDepthDsvBaseIndex = 8; // [8] Scene view, [9] Game view
 	static constexpr uint32_t kPostRtvBaseIndex = 12;
-	static constexpr uint32_t kScenePostRtvBaseIndex = 24; // the Scene view's own PostProcess (editor preview)
-	static constexpr uint32_t kSceneGbufferRtvBaseIndex = 36; // [36..37] Scene normal/ambient, [38..39] Game normal/ambient
+	static constexpr uint32_t kScenePostRtvBaseIndex = 28; // the Scene view's own PostProcess (editor preview)
+	static constexpr uint32_t kSceneGbufferRtvBaseIndex = 44; // [44..45] Scene normal/ambient, [46..47] Game normal/ambient
 	static constexpr uint32_t kMaxDsvDescriptors = 16;
 	static constexpr uint32_t kMaxSrvDescriptors = 1024;
 	static constexpr uint32_t kFixedSrvBegin = 128;

@@ -1,4 +1,5 @@
 ﻿#include "EditorSuiteInternal.h"
+#include "render/DofMath.h"
 #include <cfloat>
 
 void EditorSuite::CalculateLightViewProjection()
@@ -668,6 +669,19 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		}
 		post.SetViewInfo(camera.translation, camFwd, Mathematics::Inverse(vp), sunDir, sunUv, sunVisible);
 	};
+	// Auto-focus: track the focusObject's view-space depth smoothly on real time
+	if (postSettings_.enabled && postSettings_.dof && postSettings_.focusObject != 0 && gameCamera_) {
+		if (const GameObject* focusTarget = FindGameObjectById(postSettings_.focusObject, false); focusTarget && focusTarget->isActive) {
+			const Vector3 targetPos = { focusTarget->worldMatrix.m[3][0], focusTarget->worldMatrix.m[3][1], focusTarget->worldMatrix.m[3][2] };
+			const Matrix4x4& v = gameCamera_->GetViewMatrix();
+			const Vector3 camFwd = { v.m[0][2], v.m[1][2], v.m[2][2] };
+			const Vector3 rel = { targetPos.x - gameCamera_->translation.x, targetPos.y - gameCamera_->translation.y, targetPos.z - gameCamera_->translation.z };
+			const float viewDepth = rel.x * camFwd.x + rel.y * camFwd.y + rel.z * camFwd.z;
+			if (viewDepth > 0.05f) {
+				postSettings_.focusDistance = DofMath::SmoothFocusDistance(postSettings_.focusDistance, viewDepth, currentDeltaTime_, postSettings_.autoFocusSpeed);
+			}
+		}
+	}
 	const PostProcessSettings look = EffectivePostSettings();
 
 	sceneViewRenderedThisFrame_ = false;

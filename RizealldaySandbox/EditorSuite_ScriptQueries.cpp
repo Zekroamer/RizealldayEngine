@@ -584,7 +584,7 @@ void EditorSuite::SetupEngineAPIExtensions()
 	engineApi_.getPostProcess = [](void* ctx, ScriptPostProcess* out) -> bool {
 		if (!ctx || !out) return false;
 		const PostProcessSettings& p = static_cast<EditorSuite*>(ctx)->postSettings_;
-		*out = { p.enabled, p.toneMapping, p.bloom, p.fxaa, p.exposure, p.bloomThreshold, p.bloomIntensity, p.contrast, p.saturation, p.tint, p.vignette, p.letterbox, p.fogEnabled, p.fogColor, p.fogDensity, p.fogHeight, p.fogHeightFalloff, p.autoExposure, p.exposureCompensation, p.minEV, p.maxEV, p.adaptSpeedUp, p.adaptSpeedDown, p.lowPercent, p.highPercent, p.centerWeight, p.diffusion, p.diffusionThreshold, p.diffusionRadius, p.diffusionIntensity };
+		*out = { p.enabled, p.toneMapping, p.bloom, p.fxaa, p.exposure, p.bloomThreshold, p.bloomIntensity, p.contrast, p.saturation, p.tint, p.vignette, p.letterbox, p.fogEnabled, p.fogColor, p.fogDensity, p.fogHeight, p.fogHeightFalloff, p.autoExposure, p.exposureCompensation, p.minEV, p.maxEV, p.adaptSpeedUp, p.adaptSpeedDown, p.lowPercent, p.highPercent, p.centerWeight, p.diffusion, p.diffusionThreshold, p.diffusionRadius, p.diffusionIntensity, p.dof, p.focusDistance, p.focusRange, p.nearBlur, p.farBlur, p.focusObject, p.autoFocusSpeed };
 		return true;
 	};
 	engineApi_.setPostProcess = [](void* ctx, const ScriptPostProcess* value) -> bool {
@@ -621,6 +621,13 @@ void EditorSuite::SetupEngineAPIExtensions()
 		p.diffusionThreshold = (std::max)(value->diffusionThreshold, 0.0f);
 		p.diffusionRadius = std::clamp(value->diffusionRadius, 2, PostProcess::kBloomLevels);
 		p.diffusionIntensity = std::clamp(value->diffusionIntensity, 0.0f, 3.0f);
+		p.dof = value->dof;
+		p.focusDistance = (std::max)(value->focusDistance, 0.05f);
+		p.focusRange = (std::max)(value->focusRange, 0.0f);
+		p.nearBlur = std::clamp(value->nearBlur, 0.0f, 32.0f);
+		p.farBlur = std::clamp(value->farBlur, 0.0f, 32.0f);
+		p.focusObject = value->focusObject;
+		p.autoFocusSpeed = std::clamp(value->autoFocusSpeed, 0.0f, 60.0f);
 		return true;
 	};
 	engineApi_.setScreenEffect = [](void* ctx, int slot, const char* shaderFile, const float* params16) -> bool {
@@ -662,6 +669,17 @@ void EditorSuite::SetupEngineAPIExtensions()
 	engineApi_.getCurrentExposure = [](void* ctx) -> float {
 		const auto* self = static_cast<const EditorSuite*>(ctx);
 		return self ? self->GetCurrentExposure() : 1.0f;
+	};
+	engineApi_.setFocusDistance = [](void* ctx, float distance) {
+		if (auto* self = static_cast<EditorSuite*>(ctx)) {
+			self->postSettings_.focusDistance = (std::max)(distance, 0.05f);
+			self->postSettings_.focusObject = 0;
+		}
+	};
+	engineApi_.setFocusObject = [](void* ctx, uint32_t objectId) {
+		if (auto* self = static_cast<EditorSuite*>(ctx)) {
+			self->postSettings_.focusObject = objectId;
+		}
 	};
 
 	// ---- Audio ----

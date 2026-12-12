@@ -140,6 +140,13 @@ struct ScriptPostProcess {
 	float diffusionThreshold = 0.4f;
 	int diffusionRadius = 4;
 	float diffusionIntensity = 0.20f;
+	bool dof = false;
+	float focusDistance = 10.0f;
+	float focusRange = 2.0f;
+	float nearBlur = 6.0f;
+	float farBlur = 8.0f;
+	uint32_t focusObject = 0;
+	float autoFocusSpeed = 6.0f;
 };
 
 /// Mesh Renderer settings readable/writable from scripts (hit flash, fade, hide)
@@ -439,12 +446,16 @@ struct EngineAPI {
 	// Auto exposure (API v21): jump straight to target on camera cuts and read the current adapted multiplier
 	void (*resetExposure)(void* ctx) = nullptr;
 	float (*getCurrentExposure)(void* ctx) = nullptr;
+
+	// Depth of field focus helpers (API v23)
+	void (*setFocusDistance)(void* ctx, float distance) = nullptr;
+	void (*setFocusObject)(void* ctx, uint32_t objectId) = nullptr;
 };
 
 /// Engine <-> GameScripts.dll compatibility check. Bump kScriptApiVersion when the meaning of the API changes;
 /// layout changes of EngineAPI / ScriptGameObjectView / ScriptBase are caught automatically by the sizes.
 /// The fingerprint is defined at the end of this header (it needs the complete ScriptBase).
-constexpr uint32_t kScriptApiVersion = 22; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity, 20: CaptureScreen / ReleaseCapturedScreen / IsScreenCaptured, 21: auto exposure fields + ResetExposure / GetCurrentExposure, 22: diffusion fields in ScriptPostProcess + Anime look preset
+constexpr uint32_t kScriptApiVersion = 23; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity, 20: CaptureScreen / ReleaseCapturedScreen / IsScreenCaptured, 21: auto exposure fields + ResetExposure / GetCurrentExposure, 22: diffusion fields in ScriptPostProcess + Anime look preset, 23: depth of field fields + SetFocus / SetFocusObject
 
 /// Size of the UI canvas used by the UI* helpers (stretched over the game view)
 constexpr float kUICanvasWidth = 1280.0f;
@@ -956,6 +967,14 @@ public:
 	/// Current exposure multiplier (adapted multiplier when auto exposure is on, else postSettings.exposure)
 	float GetCurrentExposure() const {
 		return (engineApi_ && engineApi_->getCurrentExposure) ? engineApi_->getCurrentExposure(engineApi_->hostContext) : 1.0f;
+	}
+	/// Sets the Depth of Field focus distance (world units) and clears focusObject (API v23)
+	void SetFocus(float distance) const {
+		if (engineApi_ && engineApi_->setFocusDistance) engineApi_->setFocusDistance(engineApi_->hostContext, distance);
+	}
+	/// Sets the Depth of Field auto-focus target object id (0 = manual focusDistance, API v23)
+	void SetFocusObject(uint32_t objectId) const {
+		if (engineApi_ && engineApi_->setFocusObject) engineApi_->setFocusObject(engineApi_->hostContext, objectId);
 	}
 
 	// ---- Gamepad ------------------------------------------------------------

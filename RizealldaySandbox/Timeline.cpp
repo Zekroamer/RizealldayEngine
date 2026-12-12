@@ -120,7 +120,7 @@ bool Timeline::FromJson(const std::string& text, Timeline& out)
 			SceneJson::Read(t, "targetId", track.targetId);
 			int property = 0;
 			SceneJson::Read(t, "property", property);
-			track.property = static_cast<TimelineProperty>(std::clamp(property, 0, static_cast<int>(TimelineProperty::ScreenIntensity)));
+			track.property = static_cast<TimelineProperty>(std::clamp(property, 0, static_cast<int>(TimelineProperty::FocusDistance)));
 			SceneJson::Read(t, "parameter", track.parameter);
 			if (const auto keys = t.find("keys"); keys != t.end() && keys->is_array()) {
 				for (const auto& k : *keys) {

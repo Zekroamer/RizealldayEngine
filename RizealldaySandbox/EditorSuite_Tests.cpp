@@ -42,6 +42,7 @@
 #include "math/GerstnerWave.h"
 #include "math/StylizedMath.h"
 #include "render/AutoExposureMath.h"
+#include "render/DofMath.h"
 #include "base/DXCManager.h"
 #include <random>
 #include <set>
@@ -22687,6 +22688,206 @@ TEST_CASE(Render, SsaoAmbientOnlyDoesNotDarkenEmissiveInCorner)
 		std::format("emissive cube in corner must not darken with ambient-only AO: off={}, on={}", offR, ambR));
 	CHECK_MSG(offR - legR > 3.0f,
 		std::format("legacy multiply AO should have darkened the corner emissive cube: off={}, legacy={}", offR, legR));
+}
+
+TEST_CASE(Math, DofCocZeroInRangeAndSymmetric)
+{
+	(void)s;
+	const float focus = 10.0f;
+	const float range = 2.0f; // in-focus band [9.0, 11.0]
+
+	// 0 everywhere inside the focus band (including boundaries)
+	CHECK_NEAR(DofMath::ComputeSignedCoC(10.0f, focus, range, 8.0f, 8.0f), 0.0f, 1e-5f);
+	CHECK_NEAR(DofMath::ComputeSignedCoC(9.0f, focus, range, 8.0f, 8.0f), 0.0f, 1e-5f);
+	CHECK_NEAR(DofMath::ComputeSignedCoC(11.0f, focus, range, 8.0f, 8.0f), 0.0f, 1e-5f);
+
+	// Monotonically rising outside the band toward -nearBlur / +farBlur
+	const float nearMid = DofMath::ComputeSignedCoC(7.0f, focus, range, 8.0f, 8.0f);
+	const float nearMax = DofMath::ComputeSignedCoC(1.0f, focus, range, 8.0f, 8.0f);
+	const float farMid = DofMath::ComputeSignedCoC(13.0f, focus, range, 8.0f, 8.0f);
+	const float farMax = DofMath::ComputeSignedCoC(30.0f, focus, range, 8.0f, 8.0f);
+	CHECK(nearMid < 0.0f && nearMid > -8.0f);
+	CHECK_NEAR(nearMax, -8.0f, 1e-4f);
+	CHECK(farMid > 0.0f && farMid < 8.0f);
+	CHECK_NEAR(farMax, 8.0f, 1e-4f);
+
+	// Exact symmetry when nearBlur == farBlur
+	CHECK_NEAR(nearMid, -farMid, 1e-5f);
+	CHECK_NEAR(DofMath::ComputeSignedCoC(focus - 3.5f, focus, range, 6.0f, 6.0f),
+		-DofMath::ComputeSignedCoC(focus + 3.5f, focus, range, 6.0f, 6.0f), 1e-5f);
+
+	// Asymmetric near/far caps respected
+	CHECK_NEAR(DofMath::ComputeSignedCoC(1.0f, focus, range, 4.0f, 12.0f), -4.0f, 1e-4f);
+	CHECK_NEAR(DofMath::ComputeSignedCoC(30.0f, focus, range, 4.0f, 12.0f), 12.0f, 1e-4f);
+
+	// Smooth focus distance tracking
+	CHECK_NEAR(DofMath::SmoothFocusDistance(5.0f, 15.0f, 0.1f, 0.0f), 15.0f, 1e-4f);
+	const float tracked = DofMath::SmoothFocusDistance(5.0f, 15.0f, 0.1f, 6.0f);
+	CHECK(tracked > 5.0f && tracked < 15.0f);
+}
+
+TEST_CASE(Render, DofFocusSharpFarBlursNearBleedsOverBackground)
+{
+	auto readCenterRow = [&]() -> std::vector<uint8_t> {
+		RenderTexture& rt = A::GameViewRT(s);
+		Microsoft::WRL::ComPtr<ID3D12Resource> rb;
+		uint32_t pitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmd = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmd);
+		const bool ok = rt.RecordReadback(cmd, rb, pitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		if (!ok || !rb) return {};
+		const uint8_t* ptr = nullptr;
+		if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&ptr))))) return {};
+		const uint32_t y = rt.GetHeight() / 2;
+		const uint8_t* row = ptr + y * pitch;
+		std::vector<uint8_t> out(row, row + rt.GetWidth() * 4);
+		rb->Unmap(0, nullptr);
+		return out;
+	};
+	auto maxEdgeGradient = [](const std::vector<uint8_t>& row, int channel) -> float {
+		const int w = static_cast<int>(row.size() / 4);
+		const int mid = w / 2;
+		float best = 0.0f;
+		for (int x = (std::max)(mid - 40, 1); x < (std::min)(mid + 40, w - 1); ++x) {
+			const float a = static_cast<float>(row[x * 4 + channel]);
+			const float b = static_cast<float>(row[(x + 1) * 4 + channel]);
+			best = (std::max)(best, std::abs(b - a));
+		}
+		return best;
+	};
+
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 1.5f, -10.0f }, { 0.0f, 0.0f, 0.0f });
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.0f, 0.0f, 0.0f, 1.0f });
+	if (GameObject* ground = s.FindGameObjectByName("Ground Plane", false)) ground->isActive = false;
+
+	// Right-half white wall at z = 0 (view depth = 10.0): 1x1x1 cube scaled x=4 at x=2 -> spans [0, 4], edge at x=width/2
+	uint32_t wallId = 0;
+	{
+		GameObject& wall = s.CreateCube("DofEdgeWall", { 2.0f, 1.5f, 0.0f });
+		wall.scale = { 4.0f, 8.0f, 0.2f };
+		wall.isLit = false;
+		wall.lightingType = 0;
+		wall.materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+		wallId = wall.id;
+	}
+
+	PostProcessSettings& post = A::PostSettings(s);
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.fxaa = false;
+	post.ssao = false;
+	post.dof = false;
+	post.focusDistance = 10.0f;
+	post.focusRange = 2.0f;
+	post.nearBlur = 14.0f;
+	post.farBlur = 16.0f;
+
+	// 1. Off baseline: sharp step edge
+	const std::vector<float> sigOff = CaptureGameViewSignature(s);
+	const std::vector<uint8_t> rowOff = readCenterRow();
+	REQUIRE(!rowOff.empty());
+	const float sharpGradOff = maxEdgeGradient(rowOff, 1);
+	CHECK_MSG(sharpGradOff > 200.0f, std::format("expected sharp edge with DoF off, got gradient {:.1f}", sharpGradOff));
+
+	// 2. In-focus (focusDistance = 10.0 == wall depth): edge stays razor-sharp
+	post.dof = true;
+	const std::vector<uint8_t> rowInFocus = readCenterRow();
+	const float inFocusGrad = maxEdgeGradient(rowInFocus, 1);
+	CHECK_MSG(inFocusGrad >= sharpGradOff * 0.90f,
+		std::format("in-focus edge must stay sharp: off={:.1f}, inFocus={:.1f}", sharpGradOff, inFocusGrad));
+
+	// 3. Far blur (focusDistance = 3.0 -> wall at depth 10.0 is well into far field): gradient drops
+	post.focusDistance = 3.0f;
+	const std::vector<uint8_t> rowFar = readCenterRow();
+	const float farGrad = maxEdgeGradient(rowFar, 1);
+	CHECK_MSG(farGrad < sharpGradOff * 0.55f,
+		std::format("far edge must blur: off={:.1f}, far={:.1f}", sharpGradOff, farGrad));
+
+	// Turning DoF off is bit-identical
+	post.dof = false;
+	CHECK_NEAR(LargestSignatureDifference(sigOff, CaptureGameViewSignature(s)), 0.0f, 0.01f);
+
+	// 4. Near object bleeds over the in-focus background edge: red box at z = -6 (depth = 4.0), scaled x=1.5 at x=0.75 -> edge at x=width/2
+	post.focusDistance = 10.0f;
+	uint32_t nearId = 0;
+	{
+		GameObject& nearBox = s.CreateCube("DofNearBox", { 0.75f, 1.5f, -6.0f });
+		nearBox.scale = { 1.5f, 4.0f, 0.2f };
+		nearBox.isLit = false;
+		nearBox.lightingType = 0;
+		nearBox.materialColor = { 1.0f, 0.0f, 0.0f, 1.0f };
+		nearId = nearBox.id;
+	}
+	post.dof = false;
+	const std::vector<uint8_t> nearRowOff = readCenterRow();
+	const int w = static_cast<int>(nearRowOff.size() / 4);
+	// Locate the exact x where the red box begins (R jumps from <10 to >200)
+	int redEdgeX = -1;
+	for (int x = w / 2 - 40; x < w / 2 + 40; ++x) {
+		if (nearRowOff[(x - 1) * 4 + 0] < 10 && nearRowOff[x * 4 + 0] > 200) {
+			redEdgeX = x;
+			break;
+		}
+	}
+	REQUIRE(redEdgeX > 10);
+	const int probeX = redEdgeX - 5; // 5 pixels into the dark in-focus background left of the near box
+	CHECK(nearRowOff[probeX * 4 + 0] < 10);
+
+	post.dof = true;
+	const std::vector<uint8_t> nearRowOn = readCenterRow();
+	CHECK_MSG(nearRowOn[probeX * 4 + 0] > 25,
+		std::format("near red object should bleed over in-focus background edge at x={}: off={}, on={}",
+			probeX, static_cast<int>(nearRowOff[probeX * 4 + 0]), static_cast<int>(nearRowOn[probeX * 4 + 0])));
+
+	// 5. Auto-focus tracks focusObject, JSON roundtrip, Script API v23, and Timeline Focus Distance property
+	post.focusObject = nearId;
+	post.autoFocusSpeed = 0.0f; // snap
+	A::DeltaTime(s) = 0.016f;
+	CaptureGameViewSignature(s);
+	CHECK_NEAR(post.focusDistance, 4.0f, 0.25f);
+
+	const std::string saved = s.SerializeSceneToString();
+	s.NewScene();
+	CHECK(!A::PostSettings(s).dof);
+	CHECK(s.DeserializeSceneFromString(saved));
+	CHECK(A::PostSettings(s).dof);
+	CHECK_NEAR(A::PostSettings(s).focusRange, 2.0f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).nearBlur, 14.0f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).farBlur, 16.0f, 1e-4f);
+
+	s.StartPlayMode();
+	EngineAPI& api = A::Api(s);
+	api.setFocusDistance(api.hostContext, 12.5f);
+	CHECK_NEAR(A::PostSettings(s).focusDistance, 12.5f, 1e-4f);
+	CHECK(A::PostSettings(s).focusObject == 0u);
+	api.setFocusObject(api.hostContext, wallId);
+	CHECK(A::PostSettings(s).focusObject == wallId);
+	ScriptPostProcess sp{};
+	CHECK(api.getPostProcess(api.hostContext, &sp));
+	CHECK(sp.dof);
+	CHECK(sp.focusObject == wallId);
+	s.StopPlayMode();
+
+	Timeline tl;
+	tl.duration = 2.0f;
+	TimelineTrack& focusTrack = tl.FindOrAddTrack("Main Camera", TimelineProperty::FocusDistance);
+	focusTrack.SetKey({ 0.0f, { 5.0f, 0.0f, 0.0f }, false });
+	focusTrack.SetKey({ 2.0f, { 15.0f, 0.0f, 0.0f }, false });
+	Timeline reloaded;
+	CHECK(Timeline::FromJson(tl.ToJson(), reloaded));
+	REQUIRE(reloaded.tracks.size() == 1);
+	CHECK(reloaded.tracks[0].property == TimelineProperty::FocusDistance);
+	s.ApplyTimeline(reloaded, 1.0f);
+	CHECK_NEAR(A::PostSettings(s).focusDistance, 10.0f, 1e-4f);
 }
 
 int EditorSuite::RunSelfTests(const std::string& filter)

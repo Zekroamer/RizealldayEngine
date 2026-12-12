@@ -2134,5 +2134,15 @@
 	"Ambient Only AO": "AO Khusus Ambien",
 	"Darkens only ambient and sky light, preserving direct sunlight and emissive surfaces": "Hanya menggelapkan cahaya ambien dan langit sambil menjaga sinar langsung serta permukaan bercahaya",
 	"Ao Strength": "Kekuatan AO",
-	"How much screen-space ambient occlusion darkens this stylized surface (0 = none).": "Seberapa besar SSAO menggelapkan permukaan bergaya anime ini (0 = tidak ada)."
+	"How much screen-space ambient occlusion darkens this stylized surface (0 = none).": "Seberapa besar SSAO menggelapkan permukaan bergaya anime ini (0 = tidak ada).",
+	"Depth of Field": "Kedalaman Bidang (DoF)",
+	"Blurs near foreground and far background outside the focus band": "Memburamkan latar depan dekat dan latar belakang jauh di luar rentang fokus",
+	"Focus Distance": "Jarak Fokus",
+	"Focus Range": "Rentang Fokus",
+	"Near Blur": "Buram Dekat",
+	"Far Blur": "Buram Jauh",
+	"Focus Object": "Objek Fokus",
+	"Auto Focus Speed": "Kecepatan Fokus Otomatis",
+	"Key Focus Distance": "Kunci Jarak Fokus",
+	"Keys the Depth of Field focus distance (world units) at the cursor.": "Merekam jarak fokus Kedalaman Bidang (unit dunia) di posisi kursor."
 }

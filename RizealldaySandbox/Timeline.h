@@ -11,7 +11,8 @@
 /// a Float uses x, a Float3 x y z, a colour x y z with alpha 1
 /// VatTime: the VAT playback time (seconds, x) of the object's Mesh Material; the Timeline holds it while it plays
 /// ScreenIntensity: the Intensity (0..1, x) of the object's Screen Effect, in place of its own while the Timeline plays
-enum class TimelineProperty : int { Position, Rotation, Scale, GraphParameter, VatTime, ScreenIntensity };
+/// FocusDistance: Depth of Field focus distance (world units, x); overrides postSettings_.focusDistance while playing
+enum class TimelineProperty : int { Position, Rotation, Scale, GraphParameter, VatTime, ScreenIntensity, FocusDistance };
 
 struct TimelineKey {
 	float time = 0.0f;

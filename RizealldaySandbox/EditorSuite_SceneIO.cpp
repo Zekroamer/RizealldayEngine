@@ -219,6 +219,13 @@ void EditorSuite::WriteSceneSettingsJson(void* outJson) const
 	post["diffusionThreshold"] = Num(postSettings_.diffusionThreshold);
 	post["diffusionRadius"] = postSettings_.diffusionRadius;
 	post["diffusionIntensity"] = Num(postSettings_.diffusionIntensity);
+	post["dof"] = postSettings_.dof;
+	post["focusDistance"] = Num(postSettings_.focusDistance);
+	post["focusRange"] = Num(postSettings_.focusRange);
+	post["nearBlur"] = Num(postSettings_.nearBlur);
+	post["farBlur"] = Num(postSettings_.farBlur);
+	post["focusObject"] = postSettings_.focusObject;
+	post["autoFocusSpeed"] = Num(postSettings_.autoFocusSpeed);
 	// The scene's own screen effects, in drawing order (a graph also by GUID, so a moved file is still found)
 	if (!sceneScreenEffects_.empty()) {
 		Json list = Json::array();
@@ -636,6 +643,13 @@ void EditorSuite::ReadSceneSettingsJson(const void* json)
 		SceneJson::Read(*post, "diffusionThreshold", postSettings_.diffusionThreshold);
 		SceneJson::Read(*post, "diffusionRadius", postSettings_.diffusionRadius);
 		SceneJson::Read(*post, "diffusionIntensity", postSettings_.diffusionIntensity);
+		SceneJson::Read(*post, "dof", postSettings_.dof);
+		SceneJson::Read(*post, "focusDistance", postSettings_.focusDistance);
+		SceneJson::Read(*post, "focusRange", postSettings_.focusRange);
+		SceneJson::Read(*post, "nearBlur", postSettings_.nearBlur);
+		SceneJson::Read(*post, "farBlur", postSettings_.farBlur);
+		SceneJson::Read(*post, "focusObject", postSettings_.focusObject);
+		SceneJson::Read(*post, "autoFocusSpeed", postSettings_.autoFocusSpeed);
 		if (const Json* list = SceneJson::Find(*post, "screenEffects"); list && list->is_array()) {
 			for (const Json& item : *list) {
 				if (!item.is_object() || sceneScreenEffects_.size() >= PostProcess::kMaxStackEffects) continue;

@@ -2134,5 +2134,15 @@
 	"Ambient Only AO": "環境光のみ AO",
 	"Darkens only ambient and sky light, preserving direct sunlight and emissive surfaces": "直射日光や発光面を保ったまま環境光とスカイ光のみを暗くします",
 	"Ao Strength": "AO 強度",
-	"How much screen-space ambient occlusion darkens this stylized surface (0 = none).": "スクリーンスペースAOがこのスタイライズ面に影響する強さ（0 = なし）。"
+	"How much screen-space ambient occlusion darkens this stylized surface (0 = none).": "スクリーンスペースAOがこのスタイライズ面に影響する強さ（0 = なし）。",
+	"Depth of Field": "被写界深度 (DoF)",
+	"Blurs near foreground and far background outside the focus band": "ピント範囲外の手前と背景をボカします",
+	"Focus Distance": "ピント距離",
+	"Focus Range": "ピント範囲",
+	"Near Blur": "手前ボケ",
+	"Far Blur": "背景ボケ",
+	"Focus Object": "ピント対象オブジェクト",
+	"Auto Focus Speed": "オートフォーカス速度",
+	"Key Focus Distance": "ピント距離をキー登録",
+	"Keys the Depth of Field focus distance (world units) at the cursor.": "カーソル位置に被写界深度のピント距離（ワールド単位）をキー登録します。"
 }

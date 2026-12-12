@@ -81,6 +81,36 @@ void EditorSuite::DrawPostProcessSettingsUI()
 	ImGui::SetItemTooltip("%s", Tr("Darkens only ambient and sky light, preserving direct sunlight and emissive surfaces"));
 	changed |= ImGui::DragFloat(TrId("Occlusion Radius"), &post.ssaoRadius, 0.01f, 0.05f, 5.0f);
 	changed |= ImGui::DragFloat(TrId("Occlusion Intensity"), &post.ssaoIntensity, 0.01f, 0.0f, 3.0f);
+	changed |= ImGui::Checkbox(TrId("Depth of Field"), &post.dof);
+	ImGui::SetItemTooltip("%s", Tr("Blurs near foreground and far background outside the focus band"));
+	if (post.dof) {
+		ImGui::Indent();
+		changed |= ImGui::DragFloat(TrId("Focus Distance"), &post.focusDistance, 0.1f, 0.05f, 500.0f, "%.2f");
+		changed |= ImGui::DragFloat(TrId("Focus Range"), &post.focusRange, 0.1f, 0.0f, 200.0f, "%.2f");
+		changed |= ImGui::DragFloat(TrId("Near Blur"), &post.nearBlur, 0.1f, 0.0f, 24.0f, "%.1f px");
+		changed |= ImGui::DragFloat(TrId("Far Blur"), &post.farBlur, 0.1f, 0.0f, 24.0f, "%.1f px");
+		const GameObject* focusedObj = post.focusObject != 0 ? FindGameObjectById(post.focusObject, false) : nullptr;
+		const char* focusPreview = focusedObj ? focusedObj->name.c_str() : Tr("(none)");
+		if (ImGui::BeginCombo(TrId("Focus Object"), focusPreview)) {
+			if (ImGui::Selectable(Tr("(none)"), post.focusObject == 0)) {
+				post.focusObject = 0;
+				changed = true;
+			}
+			for (const GameObject& obj : gameObjects_) {
+				ImGui::PushID(static_cast<int>(obj.id));
+				const bool selected = (post.focusObject == obj.id);
+				if (ImGui::Selectable(obj.name.c_str(), selected)) {
+					post.focusObject = obj.id;
+					changed = true;
+				}
+				if (selected) ImGui::SetItemDefaultFocus();
+				ImGui::PopID();
+			}
+			ImGui::EndCombo();
+		}
+		changed |= ImGui::DragFloat(TrId("Auto Focus Speed"), &post.autoFocusSpeed, 0.1f, 0.0f, 30.0f, "%.1f");
+		ImGui::Unindent();
+	}
 	ImGui::EndDisabled();
 
 	ImGui::Spacing();
