@@ -18,6 +18,7 @@ struct MeshGraphOptions {
     BlendMode blend = BlendMode::Opaque; // Opaque (also Masked), AlphaBlend or Add
     bool outlineRunsGraph = false;       // Masked
     bool shadowRunsGraph = false;        // Masked, see-through graphs with a Full shadow, and any Vertex offset
+    bool hasShells = false;              // Ticket 23: shell layer extrusion in the vertex stage
     std::string vertexBody;              // the Vertex offset stage; empty = the vertices stay where they are
 };
 

@@ -96,8 +96,8 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCod
 		"struct MeshGraphObject { float4x4 WVP; float4x4 World; float4x4 WorldInverseTranspose; };\n"
 		"ConstantBuffer<MeshGraphObject> gMeshObject : register(b0);\n"
 		"#define gMeshClampSampler gClampSampler\n"
-		// Object3d::MeshGraphConstants: this object's Graph parameter values and VAT playback
-		"cbuffer MeshGraphConstants : register(b4) { float4 gParams[8]; float4 gVat; };\n"
+		// Object3d::MeshGraphConstants: this object's Graph parameter values, VAT playback and shell extrusion
+		"cbuffer MeshGraphConstants : register(b4) { float4 gParams[8]; float4 gVat; float4 gShell; };\n"
 		"#define gTime gCamera.time\n"
 		// Graph texture slots: 0 = the object's texture (t0), 1..3 use the object's map slots t2..t4
 		"#define gTexture0 gTexture\n"
@@ -116,6 +116,8 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCod
 		"    const float3 objectPosition = gMeshObject.World[3].xyz;\n"
 		"    const float4 vertexColor = float4(1.0, 1.0, 1.0, 1.0);\n"
 		"    const float objectRandom = gVat.w;\n"
+		"    const float shellLayer = input.shellData.x;\n"
+		"    const float shellIndex = input.shellData.y;\n"
 		"    float3 worldTangent, worldBitangent;\n"
 		"    MeshWorldTangentFrame(worldNormal, input.tangent, worldPosition, uv, worldTangent, worldBitangent);\n"
 		"    float3 baseColor = float3(1.0, 1.0, 1.0);\n"
@@ -158,7 +160,7 @@ std::string GraphicPipeline::MeshGraphVertexSource(const std::string& vertexCode
 		"#include \"GraphCommon.hlsli\"\n"
 		"struct MeshGraphCamera { float3 worldPosition; float time; };\n"
 		"ConstantBuffer<MeshGraphCamera> gMeshCamera : register(b2);\n"
-		"cbuffer MeshGraphConstants : register(b4) { float4 gParams[8]; float4 gVat; };\n"
+		"cbuffer MeshGraphConstants : register(b4) { float4 gParams[8]; float4 gVat; float4 gShell; };\n"
 		"#define gTime gMeshCamera.time\n"
 		// The graph's texture slots (VAT textures are read texel by texel here)
 		"Texture2D<float4> gTexture0 : register(t0);\n"
@@ -166,11 +168,20 @@ std::string GraphicPipeline::MeshGraphVertexSource(const std::string& vertexCode
 		"Texture2D<float4> gTexture2 : register(t3);\n"
 		"Texture2D<float4> gTexture3 : register(t4);\n"
 		+ preamble +
-		"void MeshGraphVertex(VertexShaderInput input, inout ObjectVertex v, float4x4 world)\n"
+		"void MeshGraphVertex(VertexShaderInput input, inout ObjectVertex v, float4x4 world, float32_t3x3 worldInverseTranspose, uint instanceId, out float32_t2 outShellData)\n"
 		"{\n"
+		"    const float shellCount = gShell.x;\n"
+		"    const float shellIndex = shellCount > 1.5 ? float(instanceId) : 0.0;\n"
+		"    const float shellLayer = shellCount > 1.5 ? saturate(shellIndex / (shellCount - 1.0)) : 0.0;\n"
+		"    outShellData = float32_t2(shellLayer, shellIndex);\n"
+		"    if (shellLayer > 0.0 && gShell.y != 0.0) {\n"
+		"        const float3 shellWorldN = normalize(mul(v.normal, worldInverseTranspose));\n"
+		"        const float3 shellObjOffset = mul(worldInverseTranspose, shellWorldN * (shellLayer * gShell.y));\n"
+		"        v.position.xyz += shellObjOffset;\n"
+		"    }\n"
 		"    const float2 uv = input.texcoord;\n"
 		"    const float3 worldPosition = mul(v.position, world).xyz;\n"
-		"    const float3 worldNormal = normalize(mul(v.normal, (float3x3)world));\n"
+		"    const float3 worldNormal = normalize(mul(v.normal, worldInverseTranspose));\n"
 		"    const float3 viewDirection = normalize(gMeshCamera.worldPosition - worldPosition);\n"
 		"    const float3 objectPosition = world[3].xyz;\n"
 		"    const float4 vertexColor = float4(1.0, 1.0, 1.0, 1.0);\n"
@@ -221,8 +232,8 @@ bool GraphicPipeline::BuildMeshGraph(uint64_t key, const std::string& surfaceBod
 	} else {
 		blobs.psMrt = nullptr; // translucent mesh graphs draw after EndOpaqueMrt (1 RTV)
 	}
-	// A Vertex offset moves the vertices of every pass: the object, its instances, its outline and its shadow
-	const bool moves = !options.vertexBody.empty();
+	// A Vertex offset or Shell extrusion runs the custom vertex stage
+	const bool moves = !options.vertexBody.empty() || options.hasShells;
 	if (moves) {
 		const auto compileVs = [&](const char* file, const wchar_t* name) {
 			return dxc->TryCompileShaderSource(MeshGraphVertexSource(options.vertexBody, file), name, L"vs_6_0", error);

@@ -56,16 +56,17 @@ ObjectVertex SkinVertex(VertexShaderInput input)
 }
 
 #ifdef RIZE_MESH_GRAPH_VERTEX
-// A Mesh-domain graph's vertex stage (Vertex offset, Vertex normal; object space): the editor puts the generated
-// function after the vertex shader
-void MeshGraphVertex(VertexShaderInput input, inout ObjectVertex v, float4x4 world);
+// A Mesh-domain graph's vertex stage (Vertex offset, Vertex normal, Shell layers; object space): the editor puts the
+// generated function after the vertex shader
+void MeshGraphVertex(VertexShaderInput input, inout ObjectVertex v, float4x4 world, float32_t3x3 worldInverseTranspose, uint instanceId, out float32_t2 outShellData);
 #endif
 
-// Every object vertex shader calls this after skinning: moves the vertex by the graph's Vertex offset, if any
-ObjectVertex ApplyMeshGraphOffset(VertexShaderInput input, ObjectVertex v, float4x4 world)
+// Every object vertex shader calls this after skinning: moves the vertex by shell extrusion + graph Vertex offset, if any
+ObjectVertex ApplyMeshGraphOffset(VertexShaderInput input, ObjectVertex v, float4x4 world, float32_t3x3 worldInverseTranspose, uint instanceId, out float32_t2 outShellData)
 {
+    outShellData = float32_t2(0.0f, 0.0f);
 #ifdef RIZE_MESH_GRAPH_VERTEX
-    MeshGraphVertex(input, v, world);
+    MeshGraphVertex(input, v, world, worldInverseTranspose, instanceId, outShellData);
 #endif
     return v;
 }

@@ -2181,5 +2181,17 @@
 	"Screen-space subsurface scattering strength for skin, wax, leaves or jelly (0 = off).": "肌・蝋・葉・ゼリーなどのスクリーンスペース・サブサーフェス散乱強度（0 = 無効）。",
 	"Per-channel scatter colour (red scatters farthest in skin).": "チャンネルごとの散乱色（肌では赤が最も遠くまで散乱します）。",
 	"On: marks this surface for Screen-Space Subsurface Scattering (skin, wax, leaves, jelly).": "On: このサーフェスをスクリーンスペース・サブサーフェス散乱（肌・蝋・葉・ゼリー）の対象にします。",
-	"Scatter colour controlling per-channel subsurface bleed when Subsurface is On.": "Subsurface が On のときのチャンネルごとの散乱にじみ幅を制御する色。"
+	"Scatter colour controlling per-channel subsurface bleed when Subsurface is On.": "Subsurface が On のときのチャンネルごとの散乱にじみ幅を制御する色。",
+	"Shell Layer": "シェル層 (0..1)",
+	"Shell Index": "シェル番号",
+	"Normalized height of the current shell layer (0 = base surface, 1 = outermost tip). Always 0 when Shells is 0.": "現在のシェル層の正規化高さ（0 = ベース面、1 = 最外層先端）。Shells が 0 のときは常に 0。",
+	"Zero-based index of the current shell layer (0 = base, up to Shells - 1).": "現在のシェル層の 0 始まりインデックス（0 = ベース、最大 Shells - 1）。",
+	"Shells": "シェル層数",
+	"Number of extruded shell layers (0 = off, 1..16) drawn via instancing for fur, moss, grass carpets and painterly shells.": "ファー・苔・芝生・筆致シェル向けにインスタンシングで法線方向へ押し出すシェル層数（0 = 無効、1..16）。",
+	"Shell Length": "シェル長さ",
+	"Total world-space extrusion distance of the outermost shell along the skinned normal.": "最外層シェルをスキニング済み法線方向へ押し出すワールド空間距離。",
+	"Shell Shadows": "シェル影",
+	"Off: only the base mesh casts shadows (fast). On: every shell layer casts shadows.": "Off: ベースメッシュのみ影を落とす（高速）。On: 全シェル層が影を落とす。",
+	"Fur": "ファー (毛並み)",
+	"Grass Carpet": "芝生カーペット"
 }

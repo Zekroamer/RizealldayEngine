@@ -2181,5 +2181,17 @@
 	"Screen-space subsurface scattering strength for skin, wax, leaves or jelly (0 = off).": "Kekuatan subsurface scattering ruang layar untuk kulit, lilin, daun, atau jeli (0 = mati).",
 	"Per-channel scatter colour (red scatters farthest in skin).": "Warna sebaran per kanal (merah menyebar paling jauh pada kulit).",
 	"On: marks this surface for Screen-Space Subsurface Scattering (skin, wax, leaves, jelly).": "On: menandai permukaan ini untuk Screen-Space Subsurface Scattering (kulit, lilin, daun, jeli).",
-	"Scatter colour controlling per-channel subsurface bleed when Subsurface is On.": "Warna sebaran yang mengatur radius tembus cahaya per kanal saat Subsurface aktif."
+	"Scatter colour controlling per-channel subsurface bleed when Subsurface is On.": "Warna sebaran yang mengatur radius tembus cahaya per kanal saat Subsurface aktif.",
+	"Shell Layer": "Lapisan Shell (0..1)",
+	"Shell Index": "Indeks Shell",
+	"Normalized height of the current shell layer (0 = base surface, 1 = outermost tip). Always 0 when Shells is 0.": "Ketinggian ternormalisasi lapisan shell saat ini (0 = permukaan dasar, 1 = ujung terluar). Selalu 0 jika Shells = 0.",
+	"Zero-based index of the current shell layer (0 = base, up to Shells - 1).": "Indeks berbasis 0 dari lapisan shell saat ini (0 = dasar, hingga Shells - 1).",
+	"Shells": "Jumlah Shell",
+	"Number of extruded shell layers (0 = off, 1..16) drawn via instancing for fur, moss, grass carpets and painterly shells.": "Jumlah lapisan shell yang didorong keluar sepanjang normal via instancing untuk bulu, lumut, karpet rumput, dan efek kuas (0 = mati, 1..16).",
+	"Shell Length": "Panjang Shell",
+	"Total world-space extrusion distance of the outermost shell along the skinned normal.": "Total jarak dorongan ruang dunia lapisan shell terluar sepanjang normal hasil skinning.",
+	"Shell Shadows": "Bayangan Shell",
+	"Off: only the base mesh casts shadows (fast). On: every shell layer casts shadows.": "Off: hanya mesh dasar yang mencetak bayangan (cepat). On: semua lapisan shell mencetak bayangan.",
+	"Fur": "Bulu (Fur)",
+	"Grass Carpet": "Karpet Rumput"
 }

@@ -14,7 +14,9 @@ VertexShaderOutput main(VertexShaderInput input, uint instanceId : SV_InstanceID
 {
     VertexShaderOutput output;
     const Instance instance = gInstances[instanceId];
-    const ObjectVertex v = ApplyMeshGraphOffset(input, StaticVertex(input), instance.World);
+    const ObjectVertex v = ApplyMeshGraphOffset(
+        input, StaticVertex(input), instance.World,
+        (float32_t3x3)instance.WorldInverseTranspose, 0u, output.shellData);
     output.position = mul(v.position, instance.WVP);
     output.texcoord = input.texcoord;
     output.normal = normalize(mul(v.normal, (float32_t3x3) instance.WorldInverseTranspose));

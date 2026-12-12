@@ -23882,6 +23882,210 @@ TEST_CASE(Render, SubsurfaceOptInMeshGraphAndSerialization)
 	CHECK(A::NeedsReleaseSceneGbuffer(s));
 }
 
+// ===========================================================================
+// Ticket 23: Shell layers in Mesh graphs (fur, grass, painterly shells)
+// ===========================================================================
+
+TEST_CASE(Render, ShellLayersWidenSilhouetteHavePartialCoverageAndZeroMatchesPlain)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Objects(s).clear();
+	A::State(s) = EditorSceneState::Play;
+	PostProcessSettings& post = A::PostSettings(s);
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.fxaa = false;
+	post.environmentIntensity = 0.0f;
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.0f, 0.0f, 0.0f, 1.0f });
+
+	// 1. Validate "Fur" and "Grass Carpet" templates compile cleanly
+	for (const char* tmpl : { "Fur", "Grass Carpet" }) {
+		const NodeGraph g = MakeMeshTemplate(tmpl);
+		const std::filesystem::path p = A::TempRoot() / (std::string("shell_tmpl_") + tmpl + ".vfxmesh.json");
+		{
+			std::ofstream out(p, std::ios::trunc);
+			out << g.ToJson();
+		}
+		const EffectMaterialEntry* e = s.GetMeshMaterial(p.string());
+		REQUIRE(e != nullptr);
+		CHECK_MSG(e->ok, e->errors.empty() ? std::string("ok") : e->errors.front().message);
+		CHECK(e->shellLayers == 12);
+		CHECK(!e->shellShadows);
+	}
+
+	// Build a deterministic clip-by-noise shell graph (unlit bright peach so foreground vs black sky is crisp)
+	const auto writeShellGraph = [&](const char* filename, float shells, float length) -> std::string {
+		const NodeLibrary& lib = NodeLibrary::Effects();
+		NodeGraph g;
+		g.kind = GraphKind::Mesh;
+		const uint32_t out = g.AddNode("Mesh Output", 240.0f, 0.0f, lib);
+		GraphNode& o = *g.FindMutable(out);
+		o.values["Lighting"] = { 1.0f, 0.0f, 0.0f, 0.0f };   // Unlit
+		o.values["Blend Mode"] = { 1.0f, 0.0f, 0.0f, 0.0f }; // Masked
+		o.values["Alpha Clip"] = { 0.5f, 0.0f, 0.0f, 0.0f };
+		o.values["Shells"] = { shells, 0.0f, 0.0f, 0.0f };
+		o.values["Shell Length"] = { length, 0.0f, 0.0f, 0.0f };
+		o.values["Base Color"] = { 0.9f, 0.7f, 0.45f, 1.0f };
+
+		const uint32_t uv = g.AddNode("Mesh UV", -680.0f, 120.0f, lib);
+		const uint32_t noise = g.AddNode("Noise", -460.0f, 120.0f, lib);
+		g.FindMutable(noise)->values["Scale"] = { 24.0f, 0.0f, 0.0f, 0.0f };
+		const uint32_t contrast = g.AddNode("Smoothstep", -240.0f, 120.0f, lib);
+		g.FindMutable(contrast)->values["Min"] = { 0.30f, 0.0f, 0.0f, 0.0f };
+		g.FindMutable(contrast)->values["Max"] = { 0.72f, 0.0f, 0.0f, 0.0f };
+		const uint32_t layer = g.AddNode("Shell Layer", -520.0f, -40.0f, lib);
+		const uint32_t mask = g.AddNode("Step", -20.0f, 120.0f, lib);
+		g.Connect(uv, "Mesh UV", noise, "UV", lib, nullptr);
+		g.Connect(noise, "Noise", contrast, "Value", lib, nullptr);
+		g.Connect(layer, "Shell Layer", mask, "Edge", lib, nullptr);
+		g.Connect(contrast, "Result", mask, "Value", lib, nullptr);
+		g.Connect(mask, "Result", out, "Opacity", lib, nullptr);
+
+		const std::filesystem::path path = A::TempRoot() / filename;
+		std::ofstream f(path, std::ios::trunc);
+		f << g.ToJson();
+		return path.string();
+	};
+
+	const std::string plainPath = writeShellGraph("shell_zero.vfxmesh.json", 0.0f, 0.25f);
+	const std::string eightPath = writeShellGraph("shell_eight.vfxmesh.json", 8.0f, 0.28f);
+
+	const uint32_t sphereId = s.CreateSphere("FurSphere", { 0.0f, 0.0f, 0.0f }).id;
+	GameObject* sphere = s.FindGameObjectById(sphereId, false);
+	REQUIRE(sphere != nullptr);
+	sphere->isLit = false;
+	sphere->lightingType = 0;
+	sphere->materialColor = { 0.9f, 0.7f, 0.45f, 1.0f };
+	s.UpdateWorldMatrices();
+
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 0.0f, -4.5f }, { 0.0f, 0.0f, 0.0f });
+
+	// Capture plain sphere (no mesh graph)
+	const std::vector<float> normalSig = CaptureGameViewSignature(s);
+	const std::vector<Vector3> normalRow = gCapturedCenterRowRgb;
+	REQUIRE(!normalSig.empty());
+	REQUIRE(normalRow.size() > 100);
+
+	// 2. Shells = 0 -> identical to a normal draw
+	REQUIRE(s.AddComponentByName(*sphere, kMeshMaterialComponent));
+	auto* mm = sphere->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+	REQUIRE(mm != nullptr);
+	strncpy_s(mm->graph, plainPath.c_str(), _TRUNCATE);
+	const EffectMaterialEntry* zeroEntry = s.GetMeshMaterial(plainPath);
+	REQUIRE(zeroEntry != nullptr && zeroEntry->ok);
+	CHECK(zeroEntry->shellLayers == 0);
+	const std::vector<float> zeroSig = CaptureGameViewSignature(s);
+	CHECK_MSG(LargestSignatureDifference(normalSig, zeroSig) < 0.5f,
+		std::format("Shells=0 must match normal draw, diff={:.2f}", LargestSignatureDifference(normalSig, zeroSig)));
+
+	// 3. Shells = 8 with clip-by-noise: wider silhouette than base sphere AND partial coverage (< 100%) in shell ring
+	strncpy_s(mm->graph, eightPath.c_str(), _TRUNCATE);
+	const EffectMaterialEntry* eightEntry = s.GetMeshMaterial(eightPath);
+	REQUIRE(eightEntry != nullptr && eightEntry->ok);
+	CHECK(eightEntry->shellLayers == 8);
+	const std::vector<float> shellSig = CaptureGameViewSignature(s);
+	const std::vector<Vector3> shellRow = gCapturedCenterRowRgb;
+	REQUIRE(shellRow.size() == normalRow.size());
+
+	auto findSpan = [](const std::vector<Vector3>& row, int& left, int& right) {
+		left = -1;
+		right = -1;
+		for (int x = 0; x < static_cast<int>(row.size()); ++x) {
+			if (row[x].x > 20.0f) {
+				if (left < 0) left = x;
+				right = x;
+			}
+		}
+	};
+	int baseL = -1, baseR = -1, shellL = -1, shellR = -1;
+	findSpan(normalRow, baseL, baseR);
+	findSpan(shellRow, shellL, shellR);
+	REQUIRE(baseL > 0 && baseR > baseL);
+	REQUIRE(shellL >= 0 && shellR > shellL);
+	const int baseWidth = baseR - baseL;
+	const int shellWidth = shellR - shellL;
+	CHECK_MSG(shellWidth > baseWidth + 8,
+		std::format("8-shell silhouette width ({}) should be wider than base sphere ({}) [base {}..{}, shell {}..{}]",
+			shellWidth, baseWidth, baseL, baseR, shellL, shellR));
+
+	// Measure coverage in the extruded ring outside the base sphere (shellL..baseL-2 and baseR+2..shellR):
+	// deterministic noise clip leaves gaps showing the black background (0 < coverage < 100%)
+	int ringTotal = 0;
+	int ringLit = 0;
+	int ringBg = 0;
+	for (int x = shellL; x < baseL - 1; ++x) {
+		++ringTotal;
+		if (shellRow[x].x > 20.0f) ++ringLit;
+		else if (shellRow[x].x < 5.0f && shellRow[x].y < 5.0f && shellRow[x].z < 5.0f) ++ringBg;
+	}
+	for (int x = baseR + 2; x <= shellR; ++x) {
+		++ringTotal;
+		if (shellRow[x].x > 20.0f) ++ringLit;
+		else if (shellRow[x].x < 5.0f && shellRow[x].y < 5.0f && shellRow[x].z < 5.0f) ++ringBg;
+	}
+	CHECK_MSG(ringTotal >= 6 && ringLit > 0 && ringBg > 0,
+		std::format("extruded shell ring should show partial coverage (<100%%): total={}, lit={}, bg={}",
+			ringTotal, ringLit, ringBg));
+
+	// 4. Skinned character with 16 shells (tests skinned world-space normal extrusion on 0.01x Mixamo model + logs GPU cost)
+	if (std::filesystem::exists("Resources/Model/Idle.fbx")) {
+		const std::string sixteenPath = writeShellGraph("shell_sixteen.vfxmesh.json", 16.0f, 0.06f);
+		s.NewScene();
+		A::Objects(s).clear();
+		A::State(s) = EditorSceneState::Play;
+		A::PostSettings(s) = PostProcessSettings{};
+		A::PostSettings(s).enabled = true;
+		A::PostSettings(s).toneMapping = false;
+		A::PostSettings(s).bloom = false;
+		A::PostSettings(s).fxaa = false;
+		A::Sky(s).SetMode(SkyboxMode::SolidColor);
+		A::Sky(s).SetSolidColor({ 0.0f, 0.0f, 0.0f, 1.0f });
+
+		GameObject& hero = s.CreateCube("SkinnedFur", { 0.0f, -0.9f, 0.0f });
+		hero.meshType = GameObject::MeshType::CustomModel;
+		hero.modelPath = "Resources/Model/Idle.fbx";
+		hero.scale = { 0.01f, 0.01f, 0.01f };
+		hero.isLit = false;
+		hero.lightingType = 0;
+		const uint32_t heroId = hero.id;
+		REQUIRE(s.AddComponentByName(hero, kMeshMaterialComponent));
+		auto* heroMm = s.FindGameObjectById(heroId, false)->components.Get<MeshMaterialComponent>(kMeshMaterialComponent);
+		REQUIRE(heroMm != nullptr);
+		strncpy_s(heroMm->graph, plainPath.c_str(), _TRUNCATE);
+		s.UpdateWorldMatrices();
+		A::GameCamera(s).orthographic = false;
+		A::AimGameCamera(s, { 0.0f, 0.0f, -3.0f }, { 0.0f, 0.0f, 0.0f });
+
+		// Warm up + measure 0-shell vs 16-shell GPU frame time
+		const std::vector<float> heroBase = CaptureGameViewSignature(s);
+		double baseGpuMs = 0.0;
+		for (int f = 0; f < 4; ++f) {
+			CaptureGameViewSignature(s);
+			baseGpuMs += Profiler::GetInstance()->GetLastFrame().gpuFrameMs;
+		}
+		baseGpuMs /= 4.0;
+
+		strncpy_s(heroMm->graph, sixteenPath.c_str(), _TRUNCATE);
+		const std::vector<float> heroSixteen = CaptureGameViewSignature(s);
+		double shellGpuMs = 0.0;
+		for (int f = 0; f < 4; ++f) {
+			CaptureGameViewSignature(s);
+			shellGpuMs += Profiler::GetInstance()->GetLastFrame().gpuFrameMs;
+		}
+		shellGpuMs /= 4.0;
+		REQUIRE(!heroBase.empty() && heroBase.size() == heroSixteen.size());
+		CHECK_MSG(LargestSignatureDifference(heroBase, heroSixteen) > 2.0f,
+			"16 shells on skinned character should visibly expand its silhouette");
+		Log::GetInstance()->logOutput(std::format("[ShellBench] Skinned Idle.fbx GPU Frame: 0-shell={:.3f} ms, 16-shell={:.3f} ms, delta={:+.3f} ms\n",
+			baseGpuMs, shellGpuMs, shellGpuMs - baseGpuMs));
+	}
+}
+
 int EditorSuite::RunSelfTests(const std::string& filter)
 {
 	namespace fs = std::filesystem;

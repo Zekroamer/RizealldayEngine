@@ -373,10 +373,25 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 		// The key is the shader itself: two files with the same graph share one pipeline, an edit makes a new one
 		const std::string body = preamble + code.stages[0].body;
 		const auto outputNode = std::find_if(graph.nodes.begin(), graph.nodes.end(), [](const GraphNode& n) { return n.type == "Mesh Output"; });
+		int rawShells = 0;
+		float shellLength = 0.08f;
+		bool shellShadows = false;
+		if (outputNode != graph.nodes.end()) {
+			if (const auto it = outputNode->values.find("Shells"); it != outputNode->values.end()) {
+				rawShells = std::clamp(static_cast<int>(std::lround(it->second.x)), 0, 16);
+			}
+			if (const auto it = outputNode->values.find("Shell Length"); it != outputNode->values.end()) {
+				shellLength = (std::max)(it->second.x, 0.0f);
+			}
+			if (const auto it = outputNode->values.find("Shell Shadows"); it != outputNode->values.end()) {
+				shellShadows = it->second.x >= 0.5f;
+			}
+		}
+		const int shellInstances = (rawShells <= 0) ? 0 : (rawShells == 1 ? 2 : rawShells);
 		const bool moves = outputNode != graph.nodes.end() &&
 			(graph.LinkInto(outputNode->id, "Vertex Offset") != nullptr || graph.LinkInto(outputNode->id, "Vertex Normal") != nullptr);
 		const std::string vertexBody = moves && code.stages.size() > 1 ? preamble + code.stages[1].body : std::string();
-		const uint64_t key = std::hash<std::string>{}(body + "\n// vertex\n" + vertexBody) | 1u;
+		const uint64_t key = std::hash<std::string>{}(body + "\n// vertex\n" + vertexBody + (shellInstances > 0 ? "\n// shells" : "")) | 1u;
 		GraphicPipeline* pipeline = RizeEngine::GetGraphicPipeline();
 		std::string why;
 		const auto output = std::find_if(graph.nodes.begin(), graph.nodes.end(), [](const GraphNode& n) { return n.type == "Mesh Output"; });
@@ -385,7 +400,8 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 		MeshGraphOptions options;
 		options.blend = blend == MeshBlend::AlphaBlend ? BlendMode::AlphaBlend : blend == MeshBlend::Additive ? BlendMode::Add : BlendMode::Opaque;
 		options.outlineRunsGraph = blend == MeshBlend::Masked;
-		options.shadowRunsGraph = blend == MeshBlend::Masked || (IsTranslucent(blend) && castsShadow) || (moves && castsShadow);
+		options.shadowRunsGraph = blend == MeshBlend::Masked || (IsTranslucent(blend) && castsShadow) || ((moves || (shellInstances > 0 && shellShadows)) && castsShadow);
+		options.hasShells = shellInstances > 0;
 		options.vertexBody = vertexBody;
 		if (pipeline && pipeline->BuildMeshGraph(key, body, options, &shadowMap_, &dxc_, &why)) {
 			entry.ok = true;
@@ -398,6 +414,9 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 			entry.usesObjectRandom = code.stages[0].usesObjectRandom || (code.stages.size() > 1 && code.stages[1].usesObjectRandom);
 			entry.usesSubsurface = false;
 			entry.subsurfaceColor = { 1.0f, 0.35f, 0.2f };
+			entry.shellLayers = shellInstances;
+			entry.shellLength = shellLength;
+			entry.shellShadows = shellShadows;
 			if (outputNode != graph.nodes.end()) {
 				const auto sssIt = outputNode->values.find("Subsurface");
 				entry.usesSubsurface = (sssIt != outputNode->values.end() && sssIt->second.x >= 0.5f);
@@ -408,6 +427,7 @@ const EffectMaterialEntry* EditorSuite::GetMeshMaterial(const std::string& asset
 			}
 			const auto bounds = moves ? outputNode->values.find("Offset Bounds") : outputNode->values.end();
 			entry.offsetBounds = !moves ? 0.0f : (bounds != outputNode->values.end() ? (std::max)(bounds->second.x, 0.0f) : 1.0f);
+			if (shellInstances > 0) entry.offsetBounds += shellLength;
 			entry.vatDuration = 0.0f;
 			for (const GraphNode& n : graph.nodes) {
 				const auto frames = n.values.find("Frames");

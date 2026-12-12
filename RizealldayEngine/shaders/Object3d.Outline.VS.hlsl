@@ -27,7 +27,9 @@ VertexShaderOutput main(VertexShaderInput input)
 {
     VertexShaderOutput output;
 
-    const ObjectVertex v = ApplyMeshGraphOffset(input, SkinVertex(input), gTransformationMatrix.World);
+    const ObjectVertex v = ApplyMeshGraphOffset(
+        input, SkinVertex(input), gTransformationMatrix.World,
+        (float32_t3x3)gTransformationMatrix.WorldInverseTranspose, 0u, output.shellData);
     float32_t4 skinnedPos = v.position;
     float32_t3 skinnedNormal = v.normal;
 

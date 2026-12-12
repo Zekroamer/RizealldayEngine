@@ -1038,6 +1038,8 @@ namespace {
 		input("Bitangent", "World-space unit bitangent (+V) orthogonal to the normal and tangent, falling back to screen-space derivatives when zero.", PinType::Float3, "worldBitangent");
 		input("View Direction", "From the surface towards the camera (length 1).", PinType::Float3, "viewDirection");
 		input("Object Position", "Where the object itself is in the world (its pivot).", PinType::Float3, "objectPosition");
+		input("Shell Layer", "Normalized height of the current shell layer (0 = base surface, 1 = outermost tip). Always 0 when Shells is 0.", PinType::Float, "shellLayer");
+		input("Shell Index", "Zero-based index of the current shell layer (0 = base, up to Shells - 1).", PinType::Float, "shellIndex");
 		{
 			NodeDef def;
 			def.type = "Vertex Color";
@@ -1469,7 +1471,13 @@ namespace {
 			{ "Subsurface", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Off", "On" },
 			"On: marks this surface for Screen-Space Subsurface Scattering (skin, wax, leaves, jelly)." },
 			{ "Subsurface Color", ParamKind::Color, { 1.0f, 0.35f, 0.2f, 1.0f }, 0.0f, 0.0f, {},
-			"Scatter colour controlling per-channel subsurface bleed when Subsurface is On." } };
+			"Scatter colour controlling per-channel subsurface bleed when Subsurface is On." },
+			{ "Shells", ParamKind::Float, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 16.0f, {},
+			"Number of extruded shell layers (0 = off, 1..16) drawn via instancing for fur, moss, grass carpets and painterly shells." },
+			{ "Shell Length", ParamKind::Float, { 0.08f, 0.0f, 0.0f, 0.0f }, 0.0f, 2.0f, {},
+			"Total world-space extrusion distance of the outermost shell along the skinned normal." },
+			{ "Shell Shadows", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Off", "On" },
+			"Off: only the base mesh casts shadows (fast). On: every shell layer casts shadows." } };
 		def.emit = [](const NodeEmitContext& c) {
 			if (c.domain == kDomainMeshVertex) return "vertexOffset = " + c.in[8] + ";\nvertexNormal = " + c.in[9] + ";";
 			std::string code = std::format("baseColor = {};\nnormal = {};\nroughness = {};\nmetallic = {};\nocclusion = {};\nemissive = {};\nalpha = {};\nunlit = {};\nreceivesSsr = {};\nsubsurface = {};",

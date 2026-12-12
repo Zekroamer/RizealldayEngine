@@ -228,7 +228,8 @@ void Object3d::Draw(ID3D12GraphicsCommandList* cmdList) {
     BindSceneData(cmdList, camera_);
 
     if (model_) {
-        model_->Draw(cmdList, textureHandle_, &materialMaps_, 1, &material_);
+        const UINT drawInstances = (graphBound && meshGraphInstanceCount_ > 1u) ? meshGraphInstanceCount_ : 1u;
+        model_->Draw(cmdList, textureHandle_, &materialMaps_, drawInstances, &material_);
         // Toon outline: the same mesh again, pushed out along its normals, back faces only
         if (material_.outlineWidth > 0.0f && sPipeline_ && sPipeline_->HasOutline()) {
             if (!(meshGraphKey_ != 0 && sPipeline_->BindMeshGraphOutline(cmdList, meshGraphKey_))) sPipeline_->BindOutline(cmdList);

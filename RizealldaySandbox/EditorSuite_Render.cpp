@@ -485,7 +485,9 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 			if (graphAddr == 0) continue;
 			cmdList->SetGraphicsRootConstantBufferView(15, graphAddr);
 			MaterialMaps maps = look ? look->GetMaterialMaps() : MaterialMaps{};
-			caster.model->Draw(cmdList, look ? look->GetTextureHandle() : obj.textureHandle, &maps, 1, nullptr);
+			const UINT shadowInstances = (caster.holes && caster.holes->shellLayers > 1 && caster.holes->shellShadows)
+				? static_cast<UINT>(caster.holes->shellLayers) : 1u;
+			caster.model->Draw(cmdList, look ? look->GetTextureHandle() : obj.textureHandle, &maps, shadowInstances, nullptr);
 			cmdList->SetPipelineState(shadowMap_.GetPipelineState());
 		}
 
@@ -605,6 +607,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 		}
 		// A Mesh Material that compiles replaces the look (Mesh Renderer / PBR values stay as they are)
 		uint64_t meshGraph = 0;
+		uint32_t meshGraphInstances = 1;
 		bool meshGraphInstanced = true; // Object Position reads the object's own transform, which instanced draws do not bind
 		float meshGraphBounds = 0.0f;   // how far a Vertex offset may move the mesh
 		MeshBlend meshBlend = MeshBlend::Opaque;
@@ -615,7 +618,12 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 				MeshGraphConstants constants = MeshMaterialConstants(obj.id, *meshMaterial, *entry);
 				if (entry->vatDuration > 0.0f && model && (model->HasBones() || !model->HasUV2())) constants.vat.z = 0.0f; // a VAT does not move this mesh
 				obj3d->SetGraphConstants(constants);
-				meshGraphInstanced = entry->body.find("objectPosition") == std::string::npos && entry->body.find("gMeshObject") == std::string::npos;
+				if (entry->shellLayers > 1) {
+					meshGraphInstances = static_cast<uint32_t>(entry->shellLayers);
+					meshGraphInstanced = false; // SV_InstanceID selects the shell layer
+				} else {
+					meshGraphInstanced = entry->body.find("objectPosition") == std::string::npos && entry->body.find("gMeshObject") == std::string::npos;
+				}
 				meshBlend = entry->blend;
 				meshGraphReadsScene = entry->readsScene;
 				meshGraphBounds = entry->offsetBounds;
@@ -629,6 +637,7 @@ void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& came
 			}
 		}
 		obj3d->SetMeshGraph(meshGraph);
+		obj3d->SetMeshGraphInstanceCount(meshGraphInstances);
 		obj3d->SetMaterialMaps(maps);
 		obj3d->SetTextureHandle(albedoHandle);
 		GeometryShaderMode gsMode = static_cast<GeometryShaderMode>(obj.geometryShaderEffect);

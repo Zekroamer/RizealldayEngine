@@ -813,6 +813,103 @@ NodeGraph MakeMeshTemplate(const std::string& name)
 		link(topCol, "Result", blend, "B");
 		link(slopeMask, "Result", blend, "Alpha");
 		link(blend, "Result", out, "Base Color");
+	} else if (name == "Fur") {
+		// Deterministic shell fur: base layer is solid undercoat, higher layers taper via high-frequency UV noise,
+		// darkening toward the root and drooping slightly with gravity at the tips.
+		const auto add = [&](const char* type, float x, float y) { return g.AddNode(type, x, y, lib); };
+		const auto set = [&](uint32_t id, const char* key, Vector4 v) { g.FindMutable(id)->values[key] = v; };
+		const auto link = [&](uint32_t from, const char* pin, uint32_t to, const char* input) { g.Connect(from, pin, to, input, lib, nullptr); };
+		GraphNode& o = *g.FindMutable(out);
+		o.values["Blend Mode"] = { 1.0f, 0.0f, 0.0f, 0.0f }; // Masked
+		o.values["Alpha Clip"] = { 0.5f, 0.0f, 0.0f, 0.0f };
+		o.values["Roughness"] = { 0.85f, 0.0f, 0.0f, 0.0f };
+		o.values["Shells"] = { 12.0f, 0.0f, 0.0f, 0.0f };
+		o.values["Shell Length"] = { 0.08f, 0.0f, 0.0f, 0.0f };
+		o.values["Shell Shadows"] = { 0.0f, 0.0f, 0.0f, 0.0f }; // Off (base layer only)
+
+		const uint32_t uv = add("Mesh UV", -820.0f, 180.0f);
+		const uint32_t noise = add("Noise", -600.0f, 180.0f);
+		set(noise, "Scale", { 36.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t tuft = add("Smoothstep", -380.0f, 180.0f);
+		set(tuft, "Min", { 0.25f, 0.0f, 0.0f, 0.0f });
+		set(tuft, "Max", { 0.75f, 0.0f, 0.0f, 0.0f });
+		const uint32_t layer = add("Shell Layer", -760.0f, -40.0f);
+		const uint32_t mask = add("Step", -160.0f, 180.0f);
+
+		const uint32_t rootCol = add("Color", -520.0f, -200.0f);
+		set(rootCol, "Color", { 0.22f, 0.14f, 0.09f, 1.0f });
+		const uint32_t tipCol = add("Color", -520.0f, -80.0f);
+		set(tipCol, "Color", { 0.78f, 0.58f, 0.40f, 1.0f });
+		const uint32_t furCol = add("Lerp", -240.0f, -140.0f);
+
+		const uint32_t layerSq = add("Multiply", -520.0f, 360.0f);
+		const uint32_t gravity = add("Vector3", -520.0f, 480.0f);
+		set(gravity, "Value", { 0.0f, -0.025f, 0.0f, 0.0f });
+		const uint32_t droop = add("Multiply", -240.0f, 400.0f);
+
+		link(uv, "Mesh UV", noise, "UV");
+		link(noise, "Noise", tuft, "Value");
+		link(layer, "Shell Layer", mask, "Edge");
+		link(tuft, "Result", mask, "Value");
+		link(mask, "Result", out, "Opacity");
+		link(rootCol, "RGB", furCol, "A");
+		link(tipCol, "RGB", furCol, "B");
+		link(layer, "Shell Layer", furCol, "Alpha");
+		link(furCol, "Result", out, "Base Color");
+		link(layer, "Shell Layer", layerSq, "A");
+		link(layer, "Shell Layer", layerSq, "B");
+		link(gravity, "Vector3", droop, "A");
+		link(layerSq, "Result", droop, "B");
+		link(droop, "Result", out, "Vertex Offset");
+	} else if (name == "Grass Carpet") {
+		// Deterministic shell grass carpet: dense root base, tapering grass blades via UV noise,
+		// root-to-tip green gradient, and wind sway pinned at the base (multiplied by Shell Layer^2).
+		const auto add = [&](const char* type, float x, float y) { return g.AddNode(type, x, y, lib); };
+		const auto set = [&](uint32_t id, const char* key, Vector4 v) { g.FindMutable(id)->values[key] = v; };
+		const auto link = [&](uint32_t from, const char* pin, uint32_t to, const char* input) { g.Connect(from, pin, to, input, lib, nullptr); };
+		GraphNode& o = *g.FindMutable(out);
+		o.values["Blend Mode"] = { 1.0f, 0.0f, 0.0f, 0.0f }; // Masked
+		o.values["Alpha Clip"] = { 0.5f, 0.0f, 0.0f, 0.0f };
+		o.values["Roughness"] = { 0.80f, 0.0f, 0.0f, 0.0f };
+		o.values["Shells"] = { 12.0f, 0.0f, 0.0f, 0.0f };
+		o.values["Shell Length"] = { 0.18f, 0.0f, 0.0f, 0.0f };
+		o.values["Shell Shadows"] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+		const uint32_t uv = add("Mesh UV", -820.0f, 180.0f);
+		const uint32_t noise = add("Noise", -600.0f, 180.0f);
+		set(noise, "Scale", { 48.0f, 0.0f, 0.0f, 0.0f });
+		const uint32_t blades = add("Smoothstep", -380.0f, 180.0f);
+		set(blades, "Min", { 0.25f, 0.0f, 0.0f, 0.0f });
+		set(blades, "Max", { 0.75f, 0.0f, 0.0f, 0.0f });
+		const uint32_t layer = add("Shell Layer", -760.0f, -40.0f);
+		const uint32_t mask = add("Step", -160.0f, 180.0f);
+
+		const uint32_t rootCol = add("Color", -520.0f, -200.0f);
+		set(rootCol, "Color", { 0.10f, 0.22f, 0.06f, 1.0f });
+		const uint32_t tipCol = add("Color", -520.0f, -80.0f);
+		set(tipCol, "Color", { 0.42f, 0.72f, 0.18f, 1.0f });
+		const uint32_t grassCol = add("Lerp", -240.0f, -140.0f);
+
+		const uint32_t wind = add("Foliage Wind", -520.0f, 440.0f);
+		set(wind, "Strength", { 0.18f, 0.0f, 0.0f, 0.0f });
+		set(wind, "Speed", { 1.8f, 0.0f, 0.0f, 0.0f });
+		const uint32_t layerSq = add("Multiply", -520.0f, 320.0f);
+		const uint32_t sway = add("Multiply", -240.0f, 400.0f);
+
+		link(uv, "Mesh UV", noise, "UV");
+		link(noise, "Noise", blades, "Value");
+		link(layer, "Shell Layer", mask, "Edge");
+		link(blades, "Result", mask, "Value");
+		link(mask, "Result", out, "Opacity");
+		link(rootCol, "RGB", grassCol, "A");
+		link(tipCol, "RGB", grassCol, "B");
+		link(layer, "Shell Layer", grassCol, "Alpha");
+		link(grassCol, "Result", out, "Base Color");
+		link(layer, "Shell Layer", layerSq, "A");
+		link(layer, "Shell Layer", layerSq, "B");
+		link(wind, "Vertex Offset", sway, "A");
+		link(layerSq, "Result", sway, "B");
+		link(sway, "Result", out, "Vertex Offset");
 	}
 	return g;
 }

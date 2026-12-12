@@ -62,7 +62,8 @@ static_assert(sizeof(Material) == 368, "Keep Material size in sync with Object3d
 /// Keep in sync with the cbuffer in GraphicPipeline::MeshGraphShaderSource.
 struct MeshGraphConstants {
 	Vector4 params[8]{};
-	Vector4 vat{}; // x = playback time (s), y = 1 when it loops, z = 1 when the VAT may move this mesh, w = objectRandom (0..1)
+	Vector4 vat{};   // x = playback time (s), y = 1 when it loops, z = 1 when the VAT may move this mesh, w = objectRandom (0..1)
+	Vector4 shell{}; // Ticket 23: x = shell instance count (0/1 = off, 2..16 = shells), y = shellLength (world units), z = 0, w = 0
 };
 
 struct MaterialMaps {

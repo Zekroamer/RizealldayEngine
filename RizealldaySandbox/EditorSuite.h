@@ -339,6 +339,9 @@ struct EffectMaterialEntry {
 	bool usesObjectRandom = false;       // mesh graphs: reads Object Random (fills MeshGraphConstants::vat.w per object id)
 	bool usesSubsurface = false;         // mesh graphs: Mesh Output "Subsurface" = On (Ticket 22)
 	Vector3 subsurfaceColor{ 1.0f, 0.35f, 0.2f }; // mesh graphs: Mesh Output "Subsurface Color"
+	int shellLayers = 0;                 // mesh graphs: shell draw instance count (0 = off, 2..16 = shells; Ticket 23)
+	float shellLength = 0.08f;           // mesh graphs: total world-space shell extrusion along normal
+	bool shellShadows = false;           // mesh graphs: true = every shell layer casts shadows, false = base layer only
 	float offsetBounds = 0.0f;           // mesh graphs with a Vertex offset: how far it may move the mesh (culling)
 	float vatDuration = 0.0f;            // mesh graphs with a VAT Sample: seconds of one pass (0 = no VAT)
 	int screenPasses = 1;                // screen graphs: Screen Output "Passes"

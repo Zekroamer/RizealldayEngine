@@ -352,6 +352,7 @@ MeshGraphConstants EditorSuite::MeshMaterialConstants(uint32_t objectId, MeshMat
 		objectRandom = static_cast<float>(h >> 8u) / 16777215.0f;
 	}
 	constants.vat = { static_cast<float>(meshMaterial.vatTime), meshMaterial.loop ? 1.0f : 0.0f, 1.0f, objectRandom };
+	constants.shell = { static_cast<float>(graph.shellLayers), graph.shellLength, 0.0f, 0.0f };
 	return constants;
 }
 
