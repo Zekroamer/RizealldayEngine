@@ -96,6 +96,8 @@ public:
 	~PostProcess();
 	/// `rtvBase`: first of the kRtvCount render target descriptors this instance owns
 	void Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t rtvBase);
+	/// Hot-reloads all built-in post-processing PSOs and cached screen-effect shader PSOs; keeps old PSOs on failure.
+	bool Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error);
 	/// Recreates the size-dependent targets when the size changed
 	void Resize(uint32_t width, uint32_t height);
 
@@ -185,7 +187,7 @@ private:
 	Target& FreeEffectTarget(D3D12_GPU_DESCRIPTOR_HANDLE a, D3D12_GPU_DESCRIPTOR_HANDLE b);
 
 	void CreateRootSignature();
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreatePso(IDxcBlob* ps, DXGI_FORMAT format, bool withDepthFormat, bool additive);
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreatePso(IDxcBlob* ps, DXGI_FORMAT format, bool withDepthFormat, bool additive, IDxcBlob* vsOverride = nullptr);
 	void CreateTarget(Target& target, uint32_t rtvIndex, uint32_t width, uint32_t height, DXGI_FORMAT format);
 	void ReleaseTarget(Target& target);
 	void BeginPass(ID3D12GraphicsCommandList* cmdList, Target& target, bool clear);

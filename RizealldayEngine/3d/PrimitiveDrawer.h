@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <d3d12.h>
 #include <wrl.h>
+#include <string>
 #include <vector>
 #include "math/Vector3.h"
 #include "math/Vector4.h"
@@ -24,6 +25,8 @@ public:
 
 	void Initialize(DirectXCommon* dxCommon, DXCManager* dxc);
 	void Finalize();
+	/// Hot-reloads Line.VS and Line.PS; keeps old PSO on failure.
+	bool Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error);
 
 	/// Draw 3D line (queue for rendering)
 	void DrawLine3d(const Vector3& p1, const Vector3& p2, const Vector4& color);

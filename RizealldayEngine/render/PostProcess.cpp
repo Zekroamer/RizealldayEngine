@@ -62,6 +62,100 @@ void PostProcess::Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t 
 	ssaoBlur_ = CreatePso(compile(L"shaders/Post.SsaoBlur.PS.hlsl", L"ps_6_0").Get(), DXGI_FORMAT_R8_UNORM, false, false);
 }
 
+bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error)
+{
+	if (!dxc || !dxCommon_ || !dxCommon_->GetDevice() || !rootSignature_) {
+		if (error) *error = "PostProcess is not initialised.";
+		return false;
+	}
+	auto vs = dxc->TryCompileShader(shaderDir + L"/Post.VS.hlsl", L"vs_6_0", error);
+	if (!vs) return false;
+	auto composite = dxc->TryCompileShader(shaderDir + L"/Post.Composite.PS.hlsl", L"ps_6_0", error);
+	if (!composite) return false;
+	auto fxaa = dxc->TryCompileShader(shaderDir + L"/Post.Fxaa.PS.hlsl", L"ps_6_0", error);
+	if (!fxaa) return false;
+	auto down = dxc->TryCompileShader(shaderDir + L"/Post.BloomDown.PS.hlsl", L"ps_6_0", error);
+	if (!down) return false;
+	auto up = dxc->TryCompileShader(shaderDir + L"/Post.BloomUp.PS.hlsl", L"ps_6_0", error);
+	if (!up) return false;
+	auto ssao = dxc->TryCompileShader(shaderDir + L"/Post.Ssao.PS.hlsl", L"ps_6_0", error);
+	if (!ssao) return false;
+	auto ssaoBlur = dxc->TryCompileShader(shaderDir + L"/Post.SsaoBlur.PS.hlsl", L"ps_6_0", error);
+	if (!ssaoBlur) return false;
+
+	auto freshCompositeFinal = CreatePso(composite.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, true, false, vs.Get());
+	auto freshCompositeTemp = CreatePso(composite.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, false, false, vs.Get());
+	auto freshCompositeToEffect = CreatePso(composite.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
+	auto freshFxaaFinal = CreatePso(fxaa.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, true, false, vs.Get());
+	auto freshBloomDown = CreatePso(down.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
+	auto freshBloomUp = CreatePso(up.Get(), DirectXCommon::kSceneColorFormat, false, true, vs.Get());
+	auto freshSsao = CreatePso(ssao.Get(), DXGI_FORMAT_R8_UNORM, false, false, vs.Get());
+	auto freshSsaoBlur = CreatePso(ssaoBlur.Get(), DXGI_FORMAT_R8_UNORM, false, false, vs.Get());
+	if (!freshCompositeFinal || !freshCompositeTemp || !freshCompositeToEffect || !freshFxaaFinal ||
+		!freshBloomDown || !freshBloomUp || !freshSsao || !freshSsaoBlur) {
+		if (error) *error = "CreateGraphicsPipelineState failed for PostProcess.";
+		return false;
+	}
+
+	// Recompile any active file-based screen effect shaders before swapping anything
+	std::map<std::wstring, Microsoft::WRL::ComPtr<ID3D12PipelineState>> freshFileEffects;
+	for (const auto& [name, oldPso] : effectPsos_) {
+		if (name.starts_with(L"graph:") || !oldPso) continue;
+		std::wstring path = name;
+		if (name.starts_with(L"shaders/") || name.starts_with(L"shaders\\")) {
+			path = shaderDir + L"/" + name.substr(8);
+		}
+		auto blob = dxc->TryCompileShader(path, L"ps_6_0", error);
+		if (!blob) return false;
+		auto pso = CreatePso(blob.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
+		if (!pso) {
+			if (error) *error = "CreateGraphicsPipelineState failed for screen effect shader.";
+			return false;
+		}
+		freshFileEffects.emplace(name, std::move(pso));
+	}
+
+	auto retire = [&](Microsoft::WRL::ComPtr<ID3D12PipelineState>& p) { if (p) retired.push_back(p); };
+	retire(compositeFinal_);
+	retire(compositeTemp_);
+	retire(compositeToEffect_);
+	retire(fxaaFinal_);
+	retire(bloomDown_);
+	retire(bloomUp_);
+	retire(ssaoPass_);
+	retire(ssaoBlur_);
+	vertexShader_ = std::move(vs);
+	compositeFinal_ = std::move(freshCompositeFinal);
+	compositeTemp_ = std::move(freshCompositeTemp);
+	compositeToEffect_ = std::move(freshCompositeToEffect);
+	fxaaFinal_ = std::move(freshFxaaFinal);
+	bloomDown_ = std::move(freshBloomDown);
+	bloomUp_ = std::move(freshBloomUp);
+	ssaoPass_ = std::move(freshSsao);
+	ssaoBlur_ = std::move(freshSsaoBlur);
+
+	// Retire every cached screen effect PSO: file effects swap in place; graph effects clear so the editor rebuilds them
+	for (auto it = effectPsos_.begin(); it != effectPsos_.end();) {
+		ID3D12PipelineState* oldRaw = it->second.Get();
+		if (it->second) retired.push_back(it->second);
+		auto found = freshFileEffects.find(it->first);
+		if (found != freshFileEffects.end()) {
+			ID3D12PipelineState* newRaw = found->second.Get();
+			for (ScreenEffect& slot : effects_) {
+				if (slot.pso == oldRaw) slot.pso = newRaw;
+			}
+			it->second = std::move(found->second);
+			++it;
+		} else {
+			for (ScreenEffect& slot : effects_) {
+				if (slot.pso == oldRaw) slot.pso = nullptr;
+			}
+			it = effectPsos_.erase(it);
+		}
+	}
+	return true;
+}
+
 void PostProcess::CreateRootSignature()
 {
 	// t0..t3 scene / bloom / depth / occlusion, t4..t7 a screen effect's textures, t8 the effect's input,
@@ -117,11 +211,13 @@ void PostProcess::CreateRootSignature()
 	(void)hr;
 }
 
-Microsoft::WRL::ComPtr<ID3D12PipelineState> PostProcess::CreatePso(IDxcBlob* ps, DXGI_FORMAT format, bool withDepthFormat, bool additive)
+Microsoft::WRL::ComPtr<ID3D12PipelineState> PostProcess::CreatePso(IDxcBlob* ps, DXGI_FORMAT format, bool withDepthFormat, bool additive, IDxcBlob* vsOverride)
 {
+	IDxcBlob* vs = vsOverride ? vsOverride : vertexShader_.Get();
+	if (!vs || !ps) return nullptr;
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 	desc.pRootSignature = rootSignature_.Get();
-	desc.VS = { vertexShader_->GetBufferPointer(), vertexShader_->GetBufferSize() };
+	desc.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
 	desc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
 	desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
 	desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;

@@ -2,6 +2,8 @@
 #include <d3d12.h>
 #include <wrl.h>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 class DirectXCommon;
 class DXCManager;
@@ -17,6 +19,9 @@ public:
 
 	~EnvironmentProbe();
 	void Initialize(DirectXCommon* dxCommon, DXCManager* dxc);
+	/// Hot-reloads Post.VS + Environment.Prefilter.PS and marks the probe dirty so it rebakes; keeps old PSO on failure.
+	bool Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error);
+	void Invalidate() { baked_ = false; }
 	/// Records the bake when `skybox` differs from the last one baked. Render targets and viewports are left changed.
 	void Update(ID3D12GraphicsCommandList* cmdList, Skybox& skybox);
 	D3D12_GPU_DESCRIPTOR_HANDLE GetSrv() const { return srv_; }

@@ -97,6 +97,57 @@ void DecalRenderer::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	assert(SUCCEEDED(hr));
 }
 
+bool DecalRenderer::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error)
+{
+	if (!dxc || !dxCommon_ || !dxCommon_->GetDevice() || !signature_) {
+		if (error) *error = "DecalRenderer is not initialised.";
+		return false;
+	}
+	Microsoft::WRL::ComPtr<IDxcBlob> vs = dxc->TryCompileShader(shaderDir + L"/Decal.VS.hlsl", L"vs_6_0", error);
+	if (!vs) return false;
+	Microsoft::WRL::ComPtr<IDxcBlob> ps = dxc->TryCompileShader(shaderDir + L"/Decal.PS.hlsl", L"ps_6_0", error);
+	if (!ps) return false;
+
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+	desc.pRootSignature = signature_.Get();
+	desc.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+	desc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+	desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+	desc.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+	desc.RasterizerState.DepthClipEnable = FALSE;
+	auto& blend = desc.BlendState.RenderTarget[0];
+	blend.BlendEnable = TRUE;
+	blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+	blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+	blend.BlendOp = D3D12_BLEND_OP_ADD;
+	blend.SrcBlendAlpha = D3D12_BLEND_ZERO;
+	blend.DestBlendAlpha = D3D12_BLEND_ONE;
+	blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+	blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+	desc.NumRenderTargets = 1;
+	desc.RTVFormats[0] = DirectXCommon::kSceneColorFormat;
+	desc.SampleDesc.Count = 1;
+	desc.SampleMask = D3D12_DEFAULT_SAMPLE_MASK;
+	desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+
+	ID3D12Device* device = dxCommon_->GetDevice();
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> freshAlpha, freshAdditive;
+	if (FAILED(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&freshAlpha)))) {
+		if (error) *error = "CreateGraphicsPipelineState failed for DecalRenderer (alpha).";
+		return false;
+	}
+	blend.DestBlend = D3D12_BLEND_ONE;
+	if (FAILED(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&freshAdditive)))) {
+		if (error) *error = "CreateGraphicsPipelineState failed for DecalRenderer (additive).";
+		return false;
+	}
+	if (alphaPso_) retired.push_back(alphaPso_);
+	if (additivePso_) retired.push_back(additivePso_);
+	alphaPso_ = std::move(freshAlpha);
+	additivePso_ = std::move(freshAdditive);
+	return true;
+}
+
 void DecalRenderer::Finalize()
 {
 	// Called after the GPU has been flushed (RizeEngine::Finalize)

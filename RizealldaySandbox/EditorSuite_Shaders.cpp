@@ -1,7 +1,10 @@
 ﻿#include "EditorSuiteInternal.h"
 #include "base/GraphicPipeline.h"
+#include "3d/CircleShadow.h"
+#include "render/DecalRenderer.h"
 
-// Shader hot reload (editor builds): save an .hlsl and the Object3d pipeline is rebuilt within half a second.
+// Shader hot reload (editor builds): save any .hlsl or .hlsli under RizealldayEngine/shaders and every
+// pipeline owner that uses or #includes it reloads atomically within half a second.
 #ifdef USE_IMGUI
 
 namespace fs = std::filesystem;
@@ -16,21 +19,174 @@ namespace {
 	}
 }
 
-bool EditorSuite::ReloadShaders(const fs::path& dir)
+void EditorSuite::EnsureShaderOwnersRegistered()
 {
-	GraphicPipeline* pipeline = RizeEngine::GetGraphicPipeline();
-	if (!pipeline) return false;
-	std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+	if (!shaderRegistry_.Empty()) return;
+
+	auto deferAll = [this](std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired) {
+		for (auto& pso : retired) {
+			if (pso && dxCommon_) dxCommon_->DeferRelease(pso);
+		}
+	};
+
+	shaderRegistry_.Register({
+		"Object3d",
+		{ "Object3d.VS.hlsl", "Object3d.PS.hlsl", "Object3d.GS.hlsl", "Object3d.Explode.GS.hlsl",
+		  "Object3d.Outline.VS.hlsl", "Object3d.Outline.PS.hlsl", "Object3d.Instanced.VS.hlsl", "GraphCommon.hlsli" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			GraphicPipeline* pipeline = RizeEngine::GetGraphicPipeline();
+			if (!pipeline) return false;
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!pipeline->Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			deferAll(retired);
+			graphCaches_[static_cast<size_t>(GraphKind::Mesh)].clear();
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
+		"ShadowMap",
+		{ "Shadow.VS.hlsl", "Shadow.Instanced.VS.hlsl" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!shadowMap_.Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			deferAll(retired);
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
+		"Skybox",
+		{ "Skybox.VS.hlsl", "Skybox.PS.hlsl" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!skybox_.Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			deferAll(retired);
+			environmentProbe_.Invalidate();
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
+		"PostProcess",
+		{ "Post.VS.hlsl", "Post.Composite.PS.hlsl", "Post.Fxaa.PS.hlsl", "Post.BloomDown.PS.hlsl",
+		  "Post.BloomUp.PS.hlsl", "Post.Ssao.PS.hlsl", "Post.SsaoBlur.PS.hlsl",
+		  "ScreenEffect.RadialBlur.PS.hlsl", "ScreenEffect.Slash.PS.hlsl", "ScreenGraph.hlsli" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!postProcess_.Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			if (!scenePostProcess_.Reload(&dxc_, dir.wstring(), retired, error)) {
+				deferAll(retired);
+				return false;
+			}
+			deferAll(retired);
+			graphCaches_[static_cast<size_t>(GraphKind::Screen)].clear();
+			ApplySceneScreenEffects();
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
+		"GpuParticles",
+		{ "GpuParticle.CS.hlsl", "GpuParticleAlive.CS.hlsl", "GpuParticle.VS.hlsl", "GpuParticle.PS.hlsl",
+		  "GpuParticleGraph.VS.hlsl", "GpuParticleMesh.VS.hlsl", "GpuParticleGraphMesh.VS.hlsl",
+		  "GpuParticleMesh.PS.hlsl", "GraphCommon.hlsli" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!GpuParticles::GetInstance()->Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			deferAll(retired);
+			graphCaches_[static_cast<size_t>(GraphKind::Material)].clear();
+			graphCaches_[static_cast<size_t>(GraphKind::Particle)].clear();
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
+		"TrailRenderer",
+		{ "Trail.VS.hlsl", "Trail.PS.hlsl", "GraphCommon.hlsli" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!TrailRenderer::GetInstance()->Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			deferAll(retired);
+			graphCaches_[static_cast<size_t>(GraphKind::Material)].clear();
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
+		"DecalRenderer",
+		{ "Decal.VS.hlsl", "Decal.PS.hlsl" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!DecalRenderer::GetInstance()->Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			deferAll(retired);
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
+		"UIRenderer",
+		{ "UI.VS.hlsl", "UI.PS.hlsl" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!UIRenderer::GetInstance()->Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			deferAll(retired);
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
+		"PrimitiveDrawer",
+		{ "Line.VS.hlsl", "Line.PS.hlsl" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!PrimitiveDrawer::GetInstance()->Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			deferAll(retired);
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
+		"CircleShadow",
+		{ "CircleShadow.VS.hlsl", "CircleShadow.PS.hlsl" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!CircleShadow::Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			deferAll(retired);
+			return true;
+		}
+	});
+
+	shaderRegistry_.Register({
+		"EnvironmentProbe",
+		{ "Post.VS.hlsl", "Environment.Prefilter.PS.hlsl" },
+		[this, deferAll](const fs::path& dir, std::string* error) {
+			std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>> retired;
+			if (!environmentProbe_.Reload(&dxc_, dir.wstring(), retired, error)) return false;
+			deferAll(retired);
+			return true;
+		}
+	});
+}
+
+bool EditorSuite::ReloadShaderOwner(const std::string& ownerName, const fs::path& dir)
+{
+	EnsureShaderOwnersRegistered();
+	const ShaderHotReload::Owner* owner = shaderRegistry_.Find(ownerName);
+	if (!owner || !owner->reload) return false;
 	std::string error;
-	if (!pipeline->Reload(&dxc_, dir.wstring(), retired, &error)) {
-		LogMessage("[Shaders] Reload failed, keeping the previous shaders:\n" + error, 2);
+	if (!owner->reload(dir, &error)) {
+		LogMessage("[Shaders] " + owner->name + " reload failed, keeping the previous shaders:\n" + error, 2);
 		return false;
 	}
-	for (auto& pso : retired) dxCommon_->DeferRelease(pso); // frames in flight may still use them
-	graphCaches_[static_cast<size_t>(GraphKind::Mesh)].clear(); // their pipelines went with the old object shader: rebuild
 	++shaderReloadCount_;
-	LogMessage("[Shaders] Object3d shaders reloaded.", 0);
+	LogMessage("[Shaders] " + owner->name + " shaders reloaded.", 0);
 	return true;
+}
+
+bool EditorSuite::ReloadShaders(const fs::path& dir)
+{
+	return ReloadShaderOwner("Object3d", dir);
 }
 
 void EditorSuite::PollShaderWatcher(float deltaTime)
@@ -38,6 +194,8 @@ void EditorSuite::PollShaderWatcher(float deltaTime)
 	shaderPollTimer_ += deltaTime;
 	if (shaderPollTimer_ < 0.5f) return;
 	shaderPollTimer_ = 0.0f;
+
+	EnsureShaderOwnersRegistered();
 
 	const fs::path dir = shaderWatchDirOverride_.empty() ? DefaultShaderSourceDir() : shaderWatchDirOverride_;
 	const fs::path deploy = shaderDeployDirOverride_.empty() ? fs::path("shaders") : shaderDeployDirOverride_;
@@ -67,12 +225,21 @@ void EditorSuite::PollShaderWatcher(float deltaTime)
 		fs::create_directories(deploy, ec);
 		for (const std::string& name : changed) fs::copy_file(dir / name, deploy / name, fs::copy_options::overwrite_existing, ec);
 	}
-	bool affectsObject3d = false;
-	for (const std::string& name : changed) {
-		if (name.starts_with("Object3d")) affectsObject3d = true;
-		else LogMessage("[Shaders] " + name + " changed: only the Object3d shaders reload live; restart the editor for this one.", 1);
+
+	lastReloadedShaderOwners_.clear();
+	const std::vector<size_t> affected = shaderRegistry_.AffectedOwners(dir, changed);
+	if (affected.empty()) {
+		for (const std::string& name : changed) {
+			LogMessage("[Shaders] " + name + " changed (not referenced by any active pipeline).", 0);
+		}
+		return;
 	}
-	if (affectsObject3d) ReloadShaders(dir);
+	const auto& owners = shaderRegistry_.Owners();
+	for (const size_t idx : affected) {
+		if (ReloadShaderOwner(owners[idx].name, dir)) {
+			lastReloadedShaderOwners_.push_back(owners[idx].name);
+		}
+	}
 }
 
 #endif

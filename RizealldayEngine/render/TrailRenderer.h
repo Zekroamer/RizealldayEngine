@@ -58,6 +58,8 @@ public:
 	static TrailRenderer* GetInstance();
 	void Initialize(DirectXCommon* dxCommon, DXCManager* dxc);
 	void Finalize();
+	/// Hot-reloads Trail.VS and Trail.PS (and retires cached material graph PSOs); keeps old PSOs on failure.
+	bool Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error);
 	/// textureHandle 0 = plain white. `material` = a key built with BuildMaterial (0 = texture x colour);
 	/// `materialTextures` = its four texture slots (0 = textureHandle)
 	void Draw(ID3D12GraphicsCommandList* cmdList, const Camera& camera, const std::vector<TrailVertex>& vertices, bool additive, uint32_t textureHandle = 0,
@@ -76,7 +78,7 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> alpha;
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> additive;
 	};
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreatePso(IDxcBlob* ps, bool additive) const;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreatePso(IDxcBlob* ps, bool additive, IDxcBlob* vsOverride = nullptr) const;
 
 	DirectXCommon* dxCommon_ = nullptr;
 	DXCManager* dxc_ = nullptr;

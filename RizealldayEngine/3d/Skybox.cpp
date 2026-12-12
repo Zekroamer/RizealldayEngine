@@ -131,6 +131,64 @@ void Skybox::CreatePSO(DXCManager* dxc)
 	assert(SUCCEEDED(hr));
 }
 
+bool Skybox::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error)
+{
+	if (!dxc || !dxCommon_ || !dxCommon_->GetDevice() || !rootSignature_) {
+		if (error) *error = "Skybox is not initialised.";
+		return false;
+	}
+	Microsoft::WRL::ComPtr<IDxcBlob> vsBlob = dxc->TryCompileShader(shaderDir + L"/Skybox.VS.hlsl", L"vs_6_0", error);
+	if (!vsBlob) return false;
+	Microsoft::WRL::ComPtr<IDxcBlob> psBlob = dxc->TryCompileShader(shaderDir + L"/Skybox.PS.hlsl", L"ps_6_0", error);
+	if (!psBlob) return false;
+
+	D3D12_RASTERIZER_DESC rasterDesc{};
+	rasterDesc.FillMode = D3D12_FILL_MODE_SOLID;
+	rasterDesc.CullMode = D3D12_CULL_MODE_NONE;
+	rasterDesc.DepthClipEnable = TRUE;
+
+	D3D12_DEPTH_STENCIL_DESC depthDesc{};
+	depthDesc.DepthEnable = TRUE;
+	depthDesc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+	depthDesc.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+
+	D3D12_BLEND_DESC blendDesc{};
+	blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+	blendDesc.RenderTarget[0].BlendEnable = FALSE;
+
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc{};
+	psoDesc.pRootSignature = rootSignature_.Get();
+	psoDesc.VS = { vsBlob->GetBufferPointer(), vsBlob->GetBufferSize() };
+	psoDesc.PS = { psBlob->GetBufferPointer(), psBlob->GetBufferSize() };
+	psoDesc.RasterizerState = rasterDesc;
+	psoDesc.DepthStencilState = depthDesc;
+	psoDesc.BlendState = blendDesc;
+	psoDesc.NumRenderTargets = 1;
+	psoDesc.RTVFormats[0] = DirectXCommon::kSceneColorFormat;
+	psoDesc.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+	psoDesc.SampleDesc.Count = 1;
+	psoDesc.SampleMask = D3D12_DEFAULT_SAMPLE_MASK;
+	psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+
+	ID3D12Device* device = dxCommon_->GetDevice();
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> freshPso, freshNoDepth;
+	if (FAILED(device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&freshPso)))) {
+		if (error) *error = "CreateGraphicsPipelineState failed for Skybox.";
+		return false;
+	}
+	psoDesc.DSVFormat = DXGI_FORMAT_UNKNOWN;
+	psoDesc.DepthStencilState.DepthEnable = FALSE;
+	if (FAILED(device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&freshNoDepth)))) {
+		if (error) *error = "CreateGraphicsPipelineState failed for Skybox (no-depth).";
+		return false;
+	}
+	if (pso_) retired.push_back(pso_);
+	if (psoNoDepth_) retired.push_back(psoNoDepth_);
+	pso_ = std::move(freshPso);
+	psoNoDepth_ = std::move(freshNoDepth);
+	return true;
+}
+
 bool Skybox::LoadCubemap(const std::string& filePath)
 {
 	cubemapPath_ = filePath;

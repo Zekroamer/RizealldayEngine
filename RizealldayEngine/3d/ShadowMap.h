@@ -2,6 +2,8 @@
 #include <d3d12.h>
 #include <wrl.h>
 #include <cstdint>
+#include <string>
+#include <vector>
 #include <dxcapi.h>
 #include "math/Matrix4x4.h"
 #include "math/Vector3.h"
@@ -38,6 +40,8 @@ public:
 	ID3D12PipelineState* GetDepthPrepassPipelineState() const { return depthPrepassPso_.Get(); }
 	ID3D12PipelineState* GetDepthPrepassInstancedPipelineState() const { return depthPrepassInstancedPso_.Get(); }
 	ID3D12RootSignature* GetRootSignature() const { return rootSignature_.Get(); }
+	/// Hot-reloads Shadow.VS and Shadow.Instanced.VS (all 4 depth PSOs); keeps old PSOs on failure.
+	bool Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error);
 	/// A caster PSO with this vertex shader and a pixel shader that clips (Mesh-domain graphs that cut holes);
 	/// same depth bias, format and input layout as the plain one
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> CreateCasterPso(IDxcBlob* vs, IDxcBlob* ps) const;

@@ -237,6 +237,104 @@ void GpuParticles::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	graphComputeSignature_ = MakeSignature(device, graphDesc);
 }
 
+bool GpuParticles::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error)
+{
+	if (!dxc || !dxCommon_ || !dxCommon_->GetDevice() || !computeSignature_ || !drawSignature_ || !aliveSignature_) {
+		if (error) *error = "GpuParticles is not initialised.";
+		return false;
+	}
+	auto cs = dxc->TryCompileShader(shaderDir + L"/GpuParticle.CS.hlsl", L"cs_6_0", error);
+	if (!cs) return false;
+	auto aliveCs = dxc->TryCompileShader(shaderDir + L"/GpuParticleAlive.CS.hlsl", L"cs_6_0", error);
+	if (!aliveCs) return false;
+	auto vs = dxc->TryCompileShader(shaderDir + L"/GpuParticle.VS.hlsl", L"vs_6_0", error);
+	if (!vs) return false;
+	auto graphVs = dxc->TryCompileShader(shaderDir + L"/GpuParticleGraph.VS.hlsl", L"vs_6_0", error);
+	if (!graphVs) return false;
+	auto ps = dxc->TryCompileShader(shaderDir + L"/GpuParticle.PS.hlsl", L"ps_6_0", error);
+	if (!ps) return false;
+	auto meshVs = dxc->TryCompileShader(shaderDir + L"/GpuParticleMesh.VS.hlsl", L"vs_6_0", error);
+	if (!meshVs) return false;
+	auto graphMeshVs = dxc->TryCompileShader(shaderDir + L"/GpuParticleGraphMesh.VS.hlsl", L"vs_6_0", error);
+	if (!graphMeshVs) return false;
+	auto meshPs = dxc->TryCompileShader(shaderDir + L"/GpuParticleMesh.PS.hlsl", L"ps_6_0", error);
+	if (!meshPs) return false;
+
+	ID3D12Device* device = dxCommon_->GetDevice();
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> freshCompute, freshAlive;
+	{
+		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+		desc.pRootSignature = computeSignature_.Get();
+		desc.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
+		if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&freshCompute)))) {
+			if (error) *error = "CreateComputePipelineState failed for GpuParticle.CS.";
+			return false;
+		}
+	}
+	{
+		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+		desc.pRootSignature = aliveSignature_.Get();
+		desc.CS = { aliveCs->GetBufferPointer(), aliveCs->GetBufferSize() };
+		if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&freshAlive)))) {
+			if (error) *error = "CreateComputePipelineState failed for GpuParticleAlive.CS.";
+			return false;
+		}
+	}
+	auto freshAlpha = CreateDrawPso(ps.Get(), false, vs.Get());
+	auto freshAdditive = CreateDrawPso(ps.Get(), true, vs.Get());
+	auto freshGraphAlpha = CreateDrawPso(ps.Get(), false, graphVs.Get());
+	auto freshGraphAdditive = CreateDrawPso(ps.Get(), true, graphVs.Get());
+	auto freshMeshAlpha = CreateDrawPso(meshPs.Get(), false, meshVs.Get(), true);
+	auto freshMeshSolid = CreateDrawPso(meshPs.Get(), false, meshVs.Get(), true, true);
+	auto freshMeshAdditive = CreateDrawPso(meshPs.Get(), true, meshVs.Get(), true);
+	auto freshGraphMeshAlpha = CreateDrawPso(meshPs.Get(), false, graphMeshVs.Get(), true, true);
+	auto freshGraphMeshAdditive = CreateDrawPso(meshPs.Get(), true, graphMeshVs.Get(), true);
+	if (!freshAlpha || !freshAdditive || !freshGraphAlpha || !freshGraphAdditive ||
+		!freshMeshAlpha || !freshMeshSolid || !freshMeshAdditive || !freshGraphMeshAlpha || !freshGraphMeshAdditive) {
+		if (error) *error = "CreateGraphicsPipelineState failed for GpuParticles.";
+		return false;
+	}
+
+	auto retire = [&](Microsoft::WRL::ComPtr<ID3D12PipelineState>& p) { if (p) retired.push_back(p); };
+	retire(computePso_);
+	retire(alivePso_);
+	retire(alphaPso_);
+	retire(additivePso_);
+	retire(graphAlphaPso_);
+	retire(graphAdditivePso_);
+	retire(meshAlphaPso_);
+	retire(meshSolidPso_);
+	retire(meshAdditivePso_);
+	retire(graphMeshAlphaPso_);
+	retire(graphMeshAdditivePso_);
+	for (auto& [key, mat] : materials_) {
+		if (mat.alpha) retired.push_back(mat.alpha);
+		if (mat.additive) retired.push_back(mat.additive);
+		if (mat.graphAlpha) retired.push_back(mat.graphAlpha);
+		if (mat.graphAdditive) retired.push_back(mat.graphAdditive);
+	}
+	materials_.clear();
+	for (auto& [key, pso] : graphs_) {
+		if (pso) retired.push_back(pso);
+	}
+	graphs_.clear();
+
+	vertexShader_ = std::move(vs);
+	graphVertexShader_ = std::move(graphVs);
+	computePso_ = std::move(freshCompute);
+	alivePso_ = std::move(freshAlive);
+	alphaPso_ = std::move(freshAlpha);
+	additivePso_ = std::move(freshAdditive);
+	graphAlphaPso_ = std::move(freshGraphAlpha);
+	graphAdditivePso_ = std::move(freshGraphAdditive);
+	meshAlphaPso_ = std::move(freshMeshAlpha);
+	meshSolidPso_ = std::move(freshMeshSolid);
+	meshAdditivePso_ = std::move(freshMeshAdditive);
+	graphMeshAlphaPso_ = std::move(freshGraphMeshAlpha);
+	graphMeshAdditivePso_ = std::move(freshGraphMeshAdditive);
+	return true;
+}
+
 Microsoft::WRL::ComPtr<ID3D12PipelineState> GpuParticles::CreateDrawPso(IDxcBlob* ps, bool additive, IDxcBlob* vs, bool mesh, bool writeDepth) const
 {
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};

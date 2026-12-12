@@ -149,6 +149,74 @@ void CircleShadow::CreatePipelineState(DXCManager* dxc)
     assert(SUCCEEDED(hr));
 }
 
+bool CircleShadow::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error)
+{
+    if (!sInitialized_ || !sDxCommon_ || !sDxCommon_->GetDevice() || !sRootSignature_) return true;
+    if (!dxc) {
+        if (error) *error = "DXCManager is null.";
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDxcBlob> vs = dxc->TryCompileShader(shaderDir + L"/CircleShadow.VS.hlsl", L"vs_6_0", error);
+    if (!vs) return false;
+    Microsoft::WRL::ComPtr<IDxcBlob> ps = dxc->TryCompileShader(shaderDir + L"/CircleShadow.PS.hlsl", L"ps_6_0", error);
+    if (!ps) return false;
+
+    D3D12_INPUT_ELEMENT_DESC inputElems[3] = {};
+    inputElems[0].SemanticName = "POSITION";
+    inputElems[0].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    inputElems[0].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
+    inputElems[1].SemanticName = "TEXCOORD";
+    inputElems[1].Format = DXGI_FORMAT_R32G32_FLOAT;
+    inputElems[1].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
+    inputElems[2].SemanticName = "NORMAL";
+    inputElems[2].Format = DXGI_FORMAT_R32G32B32_FLOAT;
+    inputElems[2].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
+
+    D3D12_BLEND_DESC blendDesc{};
+    auto& rt = blendDesc.RenderTarget[0];
+    rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    rt.BlendEnable    = TRUE;
+    rt.SrcBlend       = D3D12_BLEND_SRC_ALPHA;
+    rt.DestBlend      = D3D12_BLEND_INV_SRC_ALPHA;
+    rt.BlendOp        = D3D12_BLEND_OP_ADD;
+    rt.SrcBlendAlpha  = D3D12_BLEND_ONE;
+    rt.DestBlendAlpha = D3D12_BLEND_ZERO;
+    rt.BlendOpAlpha   = D3D12_BLEND_OP_ADD;
+
+    D3D12_RASTERIZER_DESC rastDesc{};
+    rastDesc.FillMode = D3D12_FILL_MODE_SOLID;
+    rastDesc.CullMode = D3D12_CULL_MODE_NONE;
+
+    D3D12_DEPTH_STENCIL_DESC dsDesc{};
+    dsDesc.DepthEnable    = TRUE;
+    dsDesc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    dsDesc.DepthFunc      = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc{};
+    psoDesc.pRootSignature = sRootSignature_.Get();
+    psoDesc.InputLayout    = { inputElems, _countof(inputElems) };
+    psoDesc.VS             = { vs->GetBufferPointer(), vs->GetBufferSize() };
+    psoDesc.PS             = { ps->GetBufferPointer(), ps->GetBufferSize() };
+    psoDesc.BlendState     = blendDesc;
+    psoDesc.RasterizerState = rastDesc;
+    psoDesc.DepthStencilState = dsDesc;
+    psoDesc.NumRenderTargets = 1;
+    psoDesc.RTVFormats[0]  = DirectXCommon::kSceneColorFormat;
+    psoDesc.DSVFormat      = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    psoDesc.SampleDesc.Count = 1;
+    psoDesc.SampleMask     = D3D12_DEFAULT_SAMPLE_MASK;
+
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> fresh;
+    if (FAILED(sDxCommon_->GetDevice()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&fresh)))) {
+        if (error) *error = "CreateGraphicsPipelineState failed for CircleShadow.";
+        return false;
+    }
+    if (sPipelineState_) retired.push_back(sPipelineState_);
+    sPipelineState_ = std::move(fresh);
+    return true;
+}
+
 // ============================================================
 // Initialize (per instance)
 // ============================================================

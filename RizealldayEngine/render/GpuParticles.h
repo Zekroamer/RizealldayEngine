@@ -182,6 +182,8 @@ public:
 	static GpuParticles* GetInstance();
 	void Initialize(DirectXCommon* dxCommon, DXCManager* dxc);
 	void Finalize();
+	/// Hot-reloads all particle compute/sprite/model PSOs and retires cached material/particle graph PSOs; keeps old PSOs on failure.
+	bool Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error);
 
 	/// One step of one emitter. A new capacity starts it over.
 	void Simulate(ID3D12GraphicsCommandList* cmdList, uint64_t id, const Vector3& origin, float deltaTime, uint32_t emitCount, const GpuParticleSettings& settings);

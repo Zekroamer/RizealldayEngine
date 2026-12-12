@@ -142,6 +142,73 @@ void UIRenderer::CreatePipeline(DXCManager* dxc)
 	(void)hr;
 }
 
+bool UIRenderer::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error)
+{
+	if (!dxc || !dxCommon_ || !dxCommon_->GetDevice() || !rootSignature_) {
+		if (error) *error = "UIRenderer is not initialised.";
+		return false;
+	}
+	Microsoft::WRL::ComPtr<IDxcBlob> vsBlob = dxc->TryCompileShader(shaderDir + L"/UI.VS.hlsl", L"vs_6_0", error);
+	if (!vsBlob) return false;
+	Microsoft::WRL::ComPtr<IDxcBlob> psBlob = dxc->TryCompileShader(shaderDir + L"/UI.PS.hlsl", L"ps_6_0", error);
+	if (!psBlob) return false;
+
+	D3D12_INPUT_ELEMENT_DESC inputElements[3] = {};
+	inputElements[0].SemanticName = "POSITION";
+	inputElements[0].Format = DXGI_FORMAT_R32G32_FLOAT;
+	inputElements[0].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
+	inputElements[1].SemanticName = "TEXCOORD";
+	inputElements[1].Format = DXGI_FORMAT_R32G32_FLOAT;
+	inputElements[1].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
+	inputElements[2].SemanticName = "COLOR";
+	inputElements[2].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+	inputElements[2].AlignedByteOffset = D3D12_APPEND_ALIGNED_ELEMENT;
+
+	D3D12_RASTERIZER_DESC rasterDesc{};
+	rasterDesc.FillMode = D3D12_FILL_MODE_SOLID;
+	rasterDesc.CullMode = D3D12_CULL_MODE_NONE;
+	rasterDesc.DepthClipEnable = TRUE;
+
+	D3D12_DEPTH_STENCIL_DESC depthDesc{};
+	depthDesc.DepthEnable = FALSE;
+	depthDesc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+	depthDesc.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+
+	D3D12_BLEND_DESC blendDesc{};
+	blendDesc.RenderTarget[0].BlendEnable = TRUE;
+	blendDesc.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+	blendDesc.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+	blendDesc.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+	blendDesc.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ZERO;
+	blendDesc.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
+	blendDesc.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+	blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc{};
+	psoDesc.pRootSignature = rootSignature_.Get();
+	psoDesc.InputLayout = { inputElements, _countof(inputElements) };
+	psoDesc.VS = { vsBlob->GetBufferPointer(), vsBlob->GetBufferSize() };
+	psoDesc.PS = { psBlob->GetBufferPointer(), psBlob->GetBufferSize() };
+	psoDesc.RasterizerState = rasterDesc;
+	psoDesc.DepthStencilState = depthDesc;
+	psoDesc.BlendState = blendDesc;
+	psoDesc.NumRenderTargets = 1;
+	psoDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+	psoDesc.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+	psoDesc.SampleDesc.Count = 1;
+	psoDesc.SampleMask = D3D12_DEFAULT_SAMPLE_MASK;
+	psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> fresh;
+	if (FAILED(dxCommon_->GetDevice()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&fresh)))) {
+		if (error) *error = "CreateGraphicsPipelineState failed for UIRenderer.";
+		return false;
+	}
+	if (pso_) retired.push_back(pso_);
+	pso_ = std::move(fresh);
+	return true;
+}
+
 // ---- Font: GDI rasterizes each glyph on first use (no font file to ship) ----
 
 struct UIRenderer::GlyphRasterizer {

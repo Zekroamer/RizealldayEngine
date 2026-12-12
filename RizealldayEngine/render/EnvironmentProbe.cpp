@@ -151,6 +151,42 @@ void EnvironmentProbe::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	(void)hr;
 }
 
+bool EnvironmentProbe::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error)
+{
+	if (!dxc || !dxCommon_ || !dxCommon_->GetDevice() || !rootSignature_) {
+		if (error) *error = "EnvironmentProbe is not initialised.";
+		return false;
+	}
+	auto vs = dxc->TryCompileShader(shaderDir + L"/Post.VS.hlsl", L"vs_6_0", error);
+	if (!vs) return false;
+	auto ps = dxc->TryCompileShader(shaderDir + L"/Environment.Prefilter.PS.hlsl", L"ps_6_0", error);
+	if (!ps) return false;
+
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc{};
+	psoDesc.pRootSignature = rootSignature_.Get();
+	psoDesc.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+	psoDesc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+	psoDesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+	psoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+	psoDesc.RasterizerState.DepthClipEnable = TRUE;
+	psoDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+	psoDesc.NumRenderTargets = 1;
+	psoDesc.RTVFormats[0] = DirectXCommon::kSceneColorFormat;
+	psoDesc.SampleDesc.Count = 1;
+	psoDesc.SampleMask = D3D12_DEFAULT_SAMPLE_MASK;
+	psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> fresh;
+	if (FAILED(dxCommon_->GetDevice()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&fresh)))) {
+		if (error) *error = "CreateGraphicsPipelineState failed for EnvironmentProbe.";
+		return false;
+	}
+	if (prefilter_) retired.push_back(prefilter_);
+	prefilter_ = std::move(fresh);
+	baked_ = false;
+	return true;
+}
+
 void EnvironmentProbe::Update(ID3D12GraphicsCommandList* cmdList, Skybox& skybox)
 {
 	if (!dxCommon_ || !prefilter_) return;

@@ -25,6 +25,7 @@
 #include "EditorLayout.h"
 #include "SceneTabs.h"
 #include "ScenePicking.h"
+#include "ShaderHotReload.h"
 #include "ProjectBrowser.h"
 #include "EditorCommandPalette.h"
 #include <atomic>
@@ -1032,8 +1033,10 @@ public:
 	void TriggerScriptBuild(bool fullRebuild = false);
 	static std::wstring ScriptBuildCommandLine(const std::filesystem::path& msbuildExe, const std::filesystem::path& vcxproj, bool fullRebuild);
 	void PollScriptSourceWatcher(float deltaTime);
-	/// Recompiles the Object3d shaders from `dir`; the old pipeline stays when anything fails (logged)
+	/// Recompiles the Object3d shaders (or a named PSO owner) from `dir`; the old pipeline stays when anything fails (logged)
 	bool ReloadShaders(const std::filesystem::path& dir);
+	bool ReloadShaderOwner(const std::string& ownerName, const std::filesystem::path& dir);
+	void EnsureShaderOwnersRegistered();
 	/// Every 0.5 s: a changed .hlsl/.hlsli in RizealldayEngine/shaders (or ./shaders) is copied to ./shaders and reloaded
 	void PollShaderWatcher(float deltaTime);
 	void DrainScriptBuildLogs();
@@ -2026,6 +2029,8 @@ private:
 	bool shaderWatcherInitialized_ = false;
 	float shaderPollTimer_ = 0.0f;
 	int shaderReloadCount_ = 0;
+	ShaderHotReload::Registry shaderRegistry_;
+	std::vector<std::string> lastReloadedShaderOwners_;
 	std::map<std::string, std::filesystem::file_time_type> scriptSourceTimestamps_;
 
 	// Asset Browser State

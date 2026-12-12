@@ -262,6 +262,8 @@ struct EditorSuiteTestAccess {
 		s.shaderWatcherInitialized_ = false;
 	}
 	static int ShaderReloads(const EditorSuite& s) { return s.shaderReloadCount_; }
+	static const std::vector<std::string>& LastReloadedShaderOwners(const EditorSuite& s) { return s.lastReloadedShaderOwners_; }
+	static const std::vector<EditorSuite::LogEntry>& ConsoleLogs(const EditorSuite& s) { return s.consoleLogs_; }
 	static const std::filesystem::path& ScriptsDllOverride(EditorSuite& s) { return s.scriptModule_.GetDllPathOverride(); }
 	static ScriptModule& Scripts(EditorSuite& s) { return s.scriptModule_; }
 	static const std::string& EngineWarning(EditorSuite& s) { return s.projectEngineWarning_; }
@@ -3369,17 +3371,42 @@ TEST_CASE(Render, ShaderHotReloadKeepsOldPipelineOnError)
 	fs::copy("shaders", dir, fs::copy_options::recursive, ec);
 	REQUIRE(!ec);
 
-	// Direct reload: good shaders swap in, a broken one keeps the old pipeline
-	CHECK(s.ReloadShaders(dir));
-	{
-		std::ofstream(dir / "Object3d.PS.hlsl", std::ios::app) << "\nthis is not hlsl;\n";
+	// Every PSO owner: broken shader fails and keeps old PSO + logs clickable file:line; valid edit reloads cleanly
+	struct OwnerCase { const char* owner; const char* file; };
+	const OwnerCase cases[] = {
+		{ "Object3d",         "Object3d.PS.hlsl" },
+		{ "ShadowMap",        "Shadow.VS.hlsl" },
+		{ "Skybox",           "Skybox.PS.hlsl" },
+		{ "PostProcess",      "Post.Composite.PS.hlsl" },
+		{ "GpuParticles",     "GpuParticle.PS.hlsl" },
+		{ "TrailRenderer",    "Trail.PS.hlsl" },
+		{ "DecalRenderer",    "Decal.PS.hlsl" },
+		{ "UIRenderer",       "UI.PS.hlsl" },
+		{ "PrimitiveDrawer",  "Line.PS.hlsl" },
+		{ "CircleShadow",     "CircleShadow.PS.hlsl" },
+		{ "EnvironmentProbe", "Environment.Prefilter.PS.hlsl" },
+	};
+	for (const OwnerCase& tc : cases) {
+		CHECK_MSG(s.ReloadShaderOwner(tc.owner, dir), std::string("initial reload failed: ") + tc.owner);
+		{
+			std::ofstream(dir / tc.file, std::ios::app) << "\nthis is not hlsl;\n";
+		}
+		CHECK_MSG(!s.ReloadShaderOwner(tc.owner, dir), std::string("broken shader unexpectedly succeeded: ") + tc.owner);
+		const auto& logs = A::ConsoleLogs(s);
+		REQUIRE(!logs.empty());
+		CHECK_MSG(!logs.back().sourceFile.empty() && logs.back().sourceLine > 0,
+			std::string("console error missing clickable file:line for ") + tc.owner + ": " + logs.back().text);
+		fs::copy_file(fs::path("shaders") / tc.file, dir / tc.file, fs::copy_options::overwrite_existing, ec);
+		{
+			std::ofstream(dir / tc.file, std::ios::app) << "\n// valid reload edit\n";
+		}
+		CHECK_MSG(s.ReloadShaderOwner(tc.owner, dir), std::string("valid reload failed: ") + tc.owner);
+		fs::copy_file(fs::path("shaders") / tc.file, dir / tc.file, fs::copy_options::overwrite_existing, ec);
 	}
-	CHECK(!s.ReloadShaders(dir));
-	fs::copy_file("shaders/Object3d.PS.hlsl", dir / "Object3d.PS.hlsl", fs::copy_options::overwrite_existing, ec);
-	CHECK(s.ReloadShaders(dir));
-	// The scene still renders with whatever pipeline is current
+	// The scene still renders with all reloaded pipelines
 	s.CreateCube("AfterReload", { 0.0f, 0.5f, 0.0f });
 	s.Update(0.016f, RizeEngine::GetInput());
+	s.RenderViewports(A::Dx(s)->GetCommandList());
 
 	// Watcher: a saved .hlsl reloads within the poll interval and is copied to the run folder
 	A::ShaderWatch(s, dir, deploy);
@@ -3394,6 +3421,71 @@ TEST_CASE(Render, ShaderHotReloadKeepsOldPipelineOnError)
 	CHECK(A::ShaderReloads(s) == before + 1);
 	CHECK(fs::exists(deploy / "Object3d.PS.hlsl"));
 	A::ShaderWatch(s, {}, {});
+}
+
+TEST_CASE(Render, ShaderHotReloadIncludeDependencyAndStress)
+{
+	namespace fs = std::filesystem;
+	const fs::path dir = A::TempRoot() / "HotShadersInclude";
+	const fs::path deploy = A::TempRoot() / "HotShadersIncludeDeploy";
+	std::error_code ec;
+	fs::remove_all(dir, ec);
+	fs::remove_all(deploy, ec);
+	fs::copy("shaders", dir, fs::copy_options::recursive, ec);
+	REQUIRE(!ec);
+
+	struct WatchGuard {
+		EditorSuite& s;
+		~WatchGuard() { A::ShaderWatch(s, {}, {}); }
+	} guard{ s };
+
+	A::ShaderWatch(s, dir, deploy);
+	s.PollShaderWatcher(0.6f); // record baseline timestamps
+
+	int bumpSec = 2;
+	auto touchAndPoll = [&](const char* filename) {
+		{
+			std::ofstream(dir / filename, std::ios::app) << "\n// touch " << bumpSec << "\n";
+		}
+		fs::last_write_time(dir / filename, fs::file_time_type::clock::now() + std::chrono::seconds(bumpSec), ec);
+		bumpSec += 2;
+		s.PollShaderWatcher(0.6f);
+		return A::LastReloadedShaderOwners(s);
+	};
+
+	// Touching an include reloads EVERY owner that includes it and NO other owner
+	{
+		const std::vector<std::string> owners = touchAndPoll("Decal.hlsli");
+		CHECK(owners.size() == 1 && owners[0] == "DecalRenderer");
+	}
+	{
+		const std::vector<std::string> owners = touchAndPoll("Stylized.hlsli");
+		CHECK(owners.size() == 1 && owners[0] == "Object3d");
+	}
+	{
+		const std::vector<std::string> owners = touchAndPoll("SceneGbuffer.hlsli");
+		CHECK(owners.size() == 2);
+		CHECK(std::find(owners.begin(), owners.end(), "Object3d") != owners.end());
+		CHECK(std::find(owners.begin(), owners.end(), "PostProcess") != owners.end());
+	}
+	{
+		const std::vector<std::string> owners = touchAndPoll("Post.hlsli");
+		CHECK(owners.size() == 2); // Post.VS.hlsl includes Post.hlsli, so PostProcess + EnvironmentProbe both reload
+		CHECK(std::find(owners.begin(), owners.end(), "PostProcess") != owners.end());
+		CHECK(std::find(owners.begin(), owners.end(), "EnvironmentProbe") != owners.end());
+	}
+
+	// 20 consecutive reloads while rendering frames: retired PSOs must go through DeferRelease with 0 D3D12 errors
+	const char* stressOwners[5] = { "Object3d", "PostProcess", "Skybox", "UIRenderer", "ShadowMap" };
+	for (int i = 0; i < 20; ++i) {
+		REQUIRE(s.ReloadShaderOwner(stressOwners[i % 5], dir));
+		if ((i % 4) == 3) {
+			s.RenderViewports(A::Dx(s)->GetCommandList());
+			RizeEngine::EndFrame();
+			RizeEngine::BeginFrame();
+		}
+	}
+	s.RenderViewports(A::Dx(s)->GetCommandList());
 }
 
 TEST_CASE(Render, ToonLightingModelIsSelectableAndSaved)

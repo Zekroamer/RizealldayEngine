@@ -35,6 +35,8 @@ public:
 	~Skybox();
 
 	void Initialize(DirectXCommon* dxCommon, DXCManager* dxc);
+	/// Hot-reloads Skybox.VS and Skybox.PS (both depth and no-depth PSOs); keeps old PSOs on failure.
+	bool Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error);
 	bool LoadCubemap(const std::string& filePath);
 	void Draw(ID3D12GraphicsCommandList* cmdList, const Camera& camera);
 	// The sky into the bound HDR target without a depth buffer (environment capture)

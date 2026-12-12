@@ -163,8 +163,40 @@ void TrailRenderer::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	assert(alphaPso_ && additivePso_);
 }
 
-Microsoft::WRL::ComPtr<ID3D12PipelineState> TrailRenderer::CreatePso(IDxcBlob* ps, bool additive) const
+bool TrailRenderer::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error)
 {
+	if (!dxc || !dxCommon_ || !dxCommon_->GetDevice() || !rootSignature_) {
+		if (error) *error = "TrailRenderer is not initialised.";
+		return false;
+	}
+	Microsoft::WRL::ComPtr<IDxcBlob> vs = dxc->TryCompileShader(shaderDir + L"/Trail.VS.hlsl", L"vs_6_0", error);
+	if (!vs) return false;
+	Microsoft::WRL::ComPtr<IDxcBlob> ps = dxc->TryCompileShader(shaderDir + L"/Trail.PS.hlsl", L"ps_6_0", error);
+	if (!ps) return false;
+
+	auto freshAlpha = CreatePso(ps.Get(), false, vs.Get());
+	auto freshAdditive = CreatePso(ps.Get(), true, vs.Get());
+	if (!freshAlpha || !freshAdditive) {
+		if (error) *error = "CreateGraphicsPipelineState failed for TrailRenderer.";
+		return false;
+	}
+	if (alphaPso_) retired.push_back(alphaPso_);
+	if (additivePso_) retired.push_back(additivePso_);
+	for (auto& [key, mat] : materials_) {
+		if (mat.alpha) retired.push_back(mat.alpha);
+		if (mat.additive) retired.push_back(mat.additive);
+	}
+	materials_.clear();
+	vertexShader_ = std::move(vs);
+	alphaPso_ = std::move(freshAlpha);
+	additivePso_ = std::move(freshAdditive);
+	return true;
+}
+
+Microsoft::WRL::ComPtr<ID3D12PipelineState> TrailRenderer::CreatePso(IDxcBlob* ps, bool additive, IDxcBlob* vsOverride) const
+{
+	IDxcBlob* vs = vsOverride ? vsOverride : vertexShader_.Get();
+	if (!vs || !ps) return nullptr;
 
 	D3D12_INPUT_ELEMENT_DESC inputElements[3] = {};
 	inputElements[0].SemanticName = "POSITION";
@@ -180,7 +212,7 @@ Microsoft::WRL::ComPtr<ID3D12PipelineState> TrailRenderer::CreatePso(IDxcBlob* p
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 	desc.pRootSignature = rootSignature_.Get();
 	desc.InputLayout = { inputElements, _countof(inputElements) };
-	desc.VS = { vertexShader_->GetBufferPointer(), vertexShader_->GetBufferSize() };
+	desc.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
 	desc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
 	desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
 	desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;

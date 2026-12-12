@@ -220,6 +220,55 @@ void ShadowMap::CreatePipeline(DXCManager* dxc, ID3D12RootSignature* rootSignatu
 	assert(SUCCEEDED(hr));
 }
 
+bool ShadowMap::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error)
+{
+	if (!dxc || !dxCommon_ || !dxCommon_->GetDevice() || !rootSignature_) {
+		if (error) *error = "ShadowMap is not initialised.";
+		return false;
+	}
+	Microsoft::WRL::ComPtr<IDxcBlob> vsBlob = dxc->TryCompileShader(shaderDir + L"/Shadow.VS.hlsl", L"vs_6_0", error);
+	if (!vsBlob) return false;
+	Microsoft::WRL::ComPtr<IDxcBlob> instancedBlob = dxc->TryCompileShader(shaderDir + L"/Shadow.Instanced.VS.hlsl", L"vs_6_0", error);
+	if (!instancedBlob) return false;
+
+	ID3D12Device* device = dxCommon_->GetDevice();
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = casterDesc_;
+	desc.VS = { vsBlob->GetBufferPointer(), vsBlob->GetBufferSize() };
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> freshMain, freshInstanced, freshPrepass, freshPrepassInstanced;
+	if (FAILED(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&freshMain)))) {
+		if (error) *error = "CreateGraphicsPipelineState failed for ShadowMap.";
+		return false;
+	}
+	desc.VS = { instancedBlob->GetBufferPointer(), instancedBlob->GetBufferSize() };
+	if (FAILED(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&freshInstanced)))) {
+		if (error) *error = "CreateGraphicsPipelineState failed for ShadowMap (instanced).";
+		return false;
+	}
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC prepassDesc = casterDesc_;
+	prepassDesc.RasterizerState.DepthBias = 0;
+	prepassDesc.RasterizerState.SlopeScaledDepthBias = 0.0f;
+	prepassDesc.VS = { vsBlob->GetBufferPointer(), vsBlob->GetBufferSize() };
+	if (FAILED(device->CreateGraphicsPipelineState(&prepassDesc, IID_PPV_ARGS(&freshPrepass)))) {
+		if (error) *error = "CreateGraphicsPipelineState failed for ShadowMap (depth prepass).";
+		return false;
+	}
+	prepassDesc.VS = { instancedBlob->GetBufferPointer(), instancedBlob->GetBufferSize() };
+	if (FAILED(device->CreateGraphicsPipelineState(&prepassDesc, IID_PPV_ARGS(&freshPrepassInstanced)))) {
+		if (error) *error = "CreateGraphicsPipelineState failed for ShadowMap (depth prepass instanced).";
+		return false;
+	}
+
+	if (pipelineState_) retired.push_back(pipelineState_);
+	if (instancedPipelineState_) retired.push_back(instancedPipelineState_);
+	if (depthPrepassPso_) retired.push_back(depthPrepassPso_);
+	if (depthPrepassInstancedPso_) retired.push_back(depthPrepassInstancedPso_);
+	pipelineState_ = std::move(freshMain);
+	instancedPipelineState_ = std::move(freshInstanced);
+	depthPrepassPso_ = std::move(freshPrepass);
+	depthPrepassInstancedPso_ = std::move(freshPrepassInstanced);
+	return true;
+}
+
 Microsoft::WRL::ComPtr<ID3D12PipelineState> ShadowMap::CreateCasterPso(IDxcBlob* vs, IDxcBlob* ps) const
 {
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;

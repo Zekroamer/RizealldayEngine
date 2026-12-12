@@ -3,6 +3,7 @@
 #include <wrl.h>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include "math/Vector4.h"
@@ -26,6 +27,8 @@ public:
 
 	void Initialize(DirectXCommon* dxCommon, DXCManager* dxc);
 	void Finalize();
+	/// Hot-reloads UI.VS and UI.PS; keeps old PSO on failure.
+	bool Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error);
 
 	/// Clears the immediate commands (scripts); the canvas layer is kept
 	void Clear();

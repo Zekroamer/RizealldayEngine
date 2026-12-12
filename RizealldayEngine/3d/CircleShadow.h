@@ -1,6 +1,8 @@
 ﻿#pragma once
 #include <d3d12.h>
 #include <wrl.h>
+#include <string>
+#include <vector>
 #include "math/Vector3.h"
 #include "math/Vector4.h"
 #include "math/Matrix4x4.h"
@@ -26,6 +28,8 @@ class CircleShadow
 public:
     /// Initialize pipeline and static resources for circle shadow
     static void StaticInitialize(DirectXCommon* dxCommon, DXCManager* dxcManager);
+    /// Hot-reloads CircleShadow.VS and CircleShadow.PS; keeps old PSO on failure (returns true if not initialised).
+    static bool Reload(DXCManager* dxc, const std::wstring& shaderDir, std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>& retired, std::string* error);
 
     void Initialize();
 
