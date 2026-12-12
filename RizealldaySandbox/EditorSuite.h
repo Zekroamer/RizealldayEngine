@@ -241,6 +241,7 @@ struct GameObject {
 	float lightSpotAngle = 30.0f;
 	float lightSpotFalloffStart = 20.0f;
 	bool lightCastShadow = true;
+	bool lightLocalCastShadow = false; // Point/Spot shadow casting (default off so legacy scenes stay unchanged)
 	float lightShadowBias = 0.002f;
 	float lightShadowStrength = 1.0f;
 	float lightShadowNormalBias = 0.02f;

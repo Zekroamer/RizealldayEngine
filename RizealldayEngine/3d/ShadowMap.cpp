@@ -10,6 +10,8 @@ ShadowMap::~ShadowMap()
 {
 	if (dxCommon_) {
 		if (textureResource_) dxCommon_->DeferRelease(textureResource_);
+		if (spotShadowResource_) dxCommon_->DeferRelease(spotShadowResource_);
+		if (pointShadowResource_) dxCommon_->DeferRelease(pointShadowResource_);
 		if (pipelineState_) dxCommon_->DeferRelease(pipelineState_);
 		if (instancedPipelineState_) dxCommon_->DeferRelease(instancedPipelineState_);
 		if (depthPrepassPso_) dxCommon_->DeferRelease(depthPrepassPso_);
@@ -84,6 +86,28 @@ void ShadowMap::CreateResource()
 	);
 	assert(SUCCEEDED(hr));
 	currentState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+
+	// Spot shadow 2x2 atlas (2048x2048, 4 x 1024^2 tiles)
+	D3D12_RESOURCE_DESC spotDesc = desc;
+	spotDesc.Width = kSpotAtlasWidth;
+	spotDesc.Height = kSpotAtlasHeight;
+	spotDesc.DepthOrArraySize = 1;
+	hr = dxCommon_->GetDevice()->CreateCommittedResource(
+		&heapProps, D3D12_HEAP_FLAG_NONE, &spotDesc,
+		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clearVal, IID_PPV_ARGS(&spotShadowResource_));
+	assert(SUCCEEDED(hr));
+	spotState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+	// Point shadow cube map (512^2 x 6 faces)
+	D3D12_RESOURCE_DESC pointDesc = desc;
+	pointDesc.Width = kPointFaceSize;
+	pointDesc.Height = kPointFaceSize;
+	pointDesc.DepthOrArraySize = 6;
+	hr = dxCommon_->GetDevice()->CreateCommittedResource(
+		&heapProps, D3D12_HEAP_FLAG_NONE, &pointDesc,
+		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clearVal, IID_PPV_ARGS(&pointShadowResource_));
+	assert(SUCCEEDED(hr));
+	pointState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 }
 
 void ShadowMap::CreateViews(uint32_t dsvIndex, uint32_t srvIndex)
@@ -110,6 +134,38 @@ void ShadowMap::CreateViews(uint32_t dsvIndex, uint32_t srvIndex)
 	srvCpuHandle_ = dxCommon_->GetSrvCPUDescriptorHandle(srvIndex);
 	srvGpuHandle_ = dxCommon_->GetSrvGPUDescriptorHandle(srvIndex);
 	device->CreateShaderResourceView(textureResource_.Get(), &srvDesc, srvCpuHandle_);
+
+	// Spot shadow atlas DSV + SRV (fixed slot kSpotShadowSrvIndex = 137)
+	if (spotShadowResource_) {
+		spotDsvHandle_ = dxCommon_->GetDsvCPUDescriptorHandle(DirectXCommon::kSpotShadowDsvIndex);
+		device->CreateDepthStencilView(spotShadowResource_.Get(), &dsvDesc, spotDsvHandle_);
+		D3D12_CPU_DESCRIPTOR_HANDLE spotSrvCpu = dxCommon_->GetSrvCPUDescriptorHandle(DirectXCommon::kSpotShadowSrvIndex);
+		spotSrvGpuHandle_ = dxCommon_->GetSrvGPUDescriptorHandle(DirectXCommon::kSpotShadowSrvIndex);
+		device->CreateShaderResourceView(spotShadowResource_.Get(), &srvDesc, spotSrvCpu);
+	}
+
+	// Point shadow cube 6 face DSVs + TextureCube SRV (fixed slot kPointShadowSrvIndex = 138, contiguous with 137)
+	if (pointShadowResource_) {
+		for (UINT face = 0; face < 6; ++face) {
+			D3D12_DEPTH_STENCIL_VIEW_DESC faceDsv{};
+			faceDsv.Format = DXGI_FORMAT_D32_FLOAT;
+			faceDsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+			faceDsv.Texture2DArray.MipSlice = 0;
+			faceDsv.Texture2DArray.FirstArraySlice = face;
+			faceDsv.Texture2DArray.ArraySize = 1;
+			pointDsvHandles_[face] = dxCommon_->GetDsvCPUDescriptorHandle(DirectXCommon::kPointShadowDsvBaseIndex + face);
+			device->CreateDepthStencilView(pointShadowResource_.Get(), &faceDsv, pointDsvHandles_[face]);
+		}
+		D3D12_SHADER_RESOURCE_VIEW_DESC cubeSrv{};
+		cubeSrv.Format = DXGI_FORMAT_R32_FLOAT;
+		cubeSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+		cubeSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		cubeSrv.TextureCube.MipLevels = 1;
+		cubeSrv.TextureCube.MostDetailedMip = 0;
+		D3D12_CPU_DESCRIPTOR_HANDLE pointSrvCpu = dxCommon_->GetSrvCPUDescriptorHandle(DirectXCommon::kPointShadowSrvIndex);
+		pointSrvGpuHandle_ = dxCommon_->GetSrvGPUDescriptorHandle(DirectXCommon::kPointShadowSrvIndex);
+		device->CreateShaderResourceView(pointShadowResource_.Get(), &cubeSrv, pointSrvCpu);
+	}
 }
 
 void ShadowMap::CreatePipeline(DXCManager* dxc, ID3D12RootSignature* rootSignature)
@@ -325,5 +381,93 @@ void ShadowMap::EndShadowPass(ID3D12GraphicsCommandList* cmdList)
 		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 		cmdList->ResourceBarrier(1, &barrier);
 		currentState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	}
+}
+
+void ShadowMap::BeginSpotShadowPass(ID3D12GraphicsCommandList* cmdList)
+{
+	if (!spotShadowResource_) return;
+	if (spotState_ != D3D12_RESOURCE_STATE_DEPTH_WRITE) {
+		D3D12_RESOURCE_BARRIER barrier{};
+		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barrier.Transition.pResource = spotShadowResource_.Get();
+		barrier.Transition.StateBefore = spotState_;
+		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		cmdList->ResourceBarrier(1, &barrier);
+		spotState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	}
+	cmdList->OMSetRenderTargets(0, nullptr, FALSE, &spotDsvHandle_);
+	cmdList->ClearDepthStencilView(spotDsvHandle_, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+	cmdList->SetGraphicsRootSignature(rootSignature_.Get());
+	cmdList->SetPipelineState(pipelineState_.Get());
+}
+
+void ShadowMap::SetSpotTile(ID3D12GraphicsCommandList* cmdList, int slot)
+{
+	const int s = std::clamp(slot, 0, static_cast<int>(kMaxSpotShadows) - 1);
+	const LONG x = static_cast<LONG>((s % 2) * kSpotTileSize);
+	const LONG y = static_cast<LONG>((s / 2) * kSpotTileSize);
+	const D3D12_VIEWPORT vp{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(kSpotTileSize), static_cast<float>(kSpotTileSize), 0.0f, 1.0f };
+	const D3D12_RECT sc{ x, y, x + static_cast<LONG>(kSpotTileSize), y + static_cast<LONG>(kSpotTileSize) };
+	cmdList->RSSetViewports(1, &vp);
+	cmdList->RSSetScissorRects(1, &sc);
+}
+
+void ShadowMap::EndSpotShadowPass(ID3D12GraphicsCommandList* cmdList)
+{
+	if (!spotShadowResource_) return;
+	if (spotState_ != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
+		D3D12_RESOURCE_BARRIER barrier{};
+		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barrier.Transition.pResource = spotShadowResource_.Get();
+		barrier.Transition.StateBefore = spotState_;
+		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		cmdList->ResourceBarrier(1, &barrier);
+		spotState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	}
+}
+
+void ShadowMap::BeginPointShadowPass(ID3D12GraphicsCommandList* cmdList)
+{
+	if (!pointShadowResource_) return;
+	if (pointState_ != D3D12_RESOURCE_STATE_DEPTH_WRITE) {
+		D3D12_RESOURCE_BARRIER barrier{};
+		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barrier.Transition.pResource = pointShadowResource_.Get();
+		barrier.Transition.StateBefore = pointState_;
+		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		cmdList->ResourceBarrier(1, &barrier);
+		pointState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	}
+	cmdList->SetGraphicsRootSignature(rootSignature_.Get());
+	cmdList->SetPipelineState(pipelineState_.Get());
+}
+
+void ShadowMap::SetPointFace(ID3D12GraphicsCommandList* cmdList, int face)
+{
+	const int f = std::clamp(face, 0, 5);
+	const D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(kPointFaceSize), static_cast<float>(kPointFaceSize), 0.0f, 1.0f };
+	const D3D12_RECT sc{ 0, 0, static_cast<LONG>(kPointFaceSize), static_cast<LONG>(kPointFaceSize) };
+	cmdList->RSSetViewports(1, &vp);
+	cmdList->RSSetScissorRects(1, &sc);
+	cmdList->OMSetRenderTargets(0, nullptr, FALSE, &pointDsvHandles_[f]);
+	cmdList->ClearDepthStencilView(pointDsvHandles_[f], D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+}
+
+void ShadowMap::EndPointShadowPass(ID3D12GraphicsCommandList* cmdList)
+{
+	if (!pointShadowResource_) return;
+	if (pointState_ != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
+		D3D12_RESOURCE_BARRIER barrier{};
+		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barrier.Transition.pResource = pointShadowResource_.Get();
+		barrier.Transition.StateBefore = pointState_;
+		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		cmdList->ResourceBarrier(1, &barrier);
+		pointState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	}
 }

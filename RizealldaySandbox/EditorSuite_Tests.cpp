@@ -23385,6 +23385,292 @@ TEST_CASE(Render, DecalAngleFadePreventsStretchingOnVerticalWall)
 		std::format("with angleFade=90 the decal should paint the wall (redGain={:.2f})", unFadedRedGain));
 }
 
+TEST_CASE(Render, SpotLightShadowCastsDarkAreaBehindBoxAndOnlyNearestFourCast)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Objects(s).clear();
+
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.01f, 0.01f, 0.01f, 1.0f });
+	PostProcessSettings& post = A::PostSettings(s);
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.ssao = false;
+	post.fxaa = false;
+	post.exposure = 1.0f;
+	post.environmentIntensity = 0.02f;
+
+	// White floor + blocker box + spot light shining from (-4, 2.5, 0) toward (+1, 0, 0) across the box at (0, 0.75, 0)
+	const uint32_t floorId = s.CreateCube("Floor", { 0.0f, -0.1f, 0.0f }).id;
+	const uint32_t boxId = s.CreateCube("Blocker", { 0.0f, 0.75f, 0.0f }).id;
+	GameObject* floorObj = s.FindGameObjectById(floorId, false);
+	GameObject* boxObj = s.FindGameObjectById(boxId, false);
+	REQUIRE(floorObj && boxObj);
+	floorObj->scale = { 24.0f, 0.2f, 24.0f };
+	floorObj->materialColor = { 0.9f, 0.9f, 0.9f, 1.0f };
+	floorObj->lightingType = 6;
+	boxObj->scale = { 1.0f, 1.5f, 2.2f };
+	boxObj->materialColor = { 0.4f, 0.4f, 0.4f, 1.0f };
+	boxObj->lightingType = 6;
+	s.UpdateWorldMatrices();
+
+	REQUIRE(A::Lights(s) != nullptr);
+	A::Lights(s)->GetDirectionalLight().active = 0;
+	A::Lights(s)->SetAmbientIntensity(0.02f);
+
+	SpotLightData sl{};
+	sl.position = { -4.0f, 2.4f, 0.0f };
+	Vector3 dir = { 4.5f, -2.4f, 0.0f };
+	const float len = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+	sl.direction = { dir.x / len, dir.y / len, dir.z / len };
+	sl.color = { 1.0f, 1.0f, 1.0f, 1.0f };
+	sl.intensity = 8.0f;
+	sl.distance = 18.0f;
+	sl.decay = 1.0f;
+	sl.cosAngle = std::cos(45.0f * 3.14159265f / 180.0f);
+	sl.cosFalloffStart = std::cos(30.0f * 3.14159265f / 180.0f);
+
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 1.5f, 6.0f, -6.5f }, { 0.74f, 0.0f, 0.0f });
+
+	// 1. Spot light with castShadows off -> area behind box (+X) is brightly lit
+	sl.castShadows = false;
+	A::Lights(s)->ClearLights();
+	A::Lights(s)->AddSpotLight(sl);
+	A::Lights(s)->Update();
+	const std::vector<float> unshadowed = CaptureGameViewSignature(s);
+	REQUIRE(!unshadowed.empty());
+
+	// 2. Spot light with castShadows on -> dark shadow cast behind box (+X)
+	sl.castShadows = true;
+	sl.shadowStrength = 1.0f;
+	A::Lights(s)->ClearLights();
+	A::Lights(s)->AddSpotLight(sl);
+	A::Lights(s)->Update();
+	const std::vector<float> shadowed = CaptureGameViewSignature(s);
+	REQUIRE(!shadowed.empty());
+
+	float maxDropBehindBox = 0.0f;
+	for (int r = 3; r <= 6; ++r) {
+		for (int c = 7; c <= 12; ++c) {
+			const float drop = SignatureCell(unshadowed, c, r, 1) - SignatureCell(shadowed, c, r, 1);
+			if (drop > maxDropBehindBox) maxDropBehindBox = drop;
+		}
+	}
+	CHECK_MSG(maxDropBehindBox > 40.0f,
+		std::format("spot shadow should darken floor behind blocker box (maxDrop={:.1f})", maxDropBehindBox));
+
+	// 3. With 6 shadowed spot lights at increasing distances, only the 4 nearest get shadow slots 0..3
+	A::Lights(s)->ClearLights();
+	const float dists[6] = { 26.0f, 6.0f, 18.0f, 2.0f, 10.0f, 14.0f };
+	for (int i = 0; i < 6; ++i) {
+		SpotLightData s6 = sl;
+		s6.position = { 1.5f, 3.0f, -6.5f + dists[i] };
+		s6.direction = { 0.0f, -1.0f, 0.0f };
+		s6.castShadows = true;
+		A::Lights(s)->AddSpotLight(s6);
+	}
+	A::Lights(s)->Update();
+	CaptureGameViewSignature(s);
+	// Nearest 4 indices are: 3 (d=2), 1 (d=6), 4 (d=10), 5 (d=14); farthest 2 are: 2 (d=18), 0 (d=26)
+	CHECK(A::Lights(s)->GetLight(3).shadowIndex >= 0 && A::Lights(s)->GetLight(3).shadowIndex < 4);
+	CHECK(A::Lights(s)->GetLight(1).shadowIndex >= 0 && A::Lights(s)->GetLight(1).shadowIndex < 4);
+	CHECK(A::Lights(s)->GetLight(4).shadowIndex >= 0 && A::Lights(s)->GetLight(4).shadowIndex < 4);
+	CHECK(A::Lights(s)->GetLight(5).shadowIndex >= 0 && A::Lights(s)->GetLight(5).shadowIndex < 4);
+	CHECK(A::Lights(s)->GetLight(2).shadowIndex == -1);
+	CHECK(A::Lights(s)->GetLight(0).shadowIndex == -1);
+
+	// 4. Script API getLight / setLight castShadows + JSON round-trip
+	const uint32_t spotObjId = s.CreateGameObject("TorchSpot", GameObjectType::Empty).id;
+	GameObject* spotObj = s.FindGameObjectById(spotObjId, false);
+	REQUIRE(spotObj != nullptr);
+	spotObj->hasLight = true;
+	spotObj->lightType = GameObject::LightType::Spot;
+	CHECK(!spotObj->lightLocalCastShadow);
+	const EngineAPI& api = A::Api(s);
+	ScriptLightData ld{};
+	CHECK(api.getLight(api.hostContext, spotObjId, &ld));
+	CHECK(!ld.castShadows);
+	ld.castShadows = true;
+	CHECK(api.setLight(api.hostContext, spotObjId, &ld));
+	CHECK(spotObj->lightLocalCastShadow);
+	ScriptLightData ld2{};
+	CHECK(api.getLight(api.hostContext, spotObjId, &ld2));
+	CHECK(ld2.castShadows);
+
+	const std::string saved = s.SerializeSceneToString();
+	s.NewScene();
+	CHECK(s.DeserializeSceneFromString(saved));
+	GameObject* reloadedSpot = s.FindGameObjectByName("TorchSpot", false);
+	REQUIRE(reloadedSpot != nullptr);
+	CHECK(reloadedSpot->lightLocalCastShadow);
+}
+
+TEST_CASE(Render, PointLightShadowCastsInAllFourDirections)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Objects(s).clear();
+
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.01f, 0.01f, 0.01f, 1.0f });
+	PostProcessSettings& post = A::PostSettings(s);
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.ssao = false;
+	post.fxaa = false;
+	post.exposure = 1.0f;
+	post.environmentIntensity = 0.02f;
+
+	const uint32_t floorId = s.CreateCube("Floor", { 0.0f, -0.1f, 0.0f }).id;
+	const uint32_t bPosX = s.CreateCube("WallPosX", { 1.8f, 0.8f, 0.0f }).id;
+	const uint32_t bNegX = s.CreateCube("WallNegX", { -1.8f, 0.8f, 0.0f }).id;
+	const uint32_t bPosZ = s.CreateCube("WallPosZ", { 0.0f, 0.8f, 1.8f }).id;
+	const uint32_t bNegZ = s.CreateCube("WallNegZ", { 0.0f, 0.8f, -1.8f }).id;
+
+	GameObject* floorObj = s.FindGameObjectById(floorId, false);
+	REQUIRE(floorObj != nullptr);
+	floorObj->scale = { 24.0f, 0.2f, 24.0f };
+	floorObj->materialColor = { 0.9f, 0.9f, 0.9f, 1.0f };
+	floorObj->lightingType = 6;
+
+	for (uint32_t id : { bPosX, bNegX, bPosZ, bNegZ }) {
+		GameObject* o = s.FindGameObjectById(id, false);
+		REQUIRE(o != nullptr);
+		o->scale = (id == bPosX || id == bNegX) ? Vector3{ 0.5f, 1.6f, 2.0f } : Vector3{ 2.0f, 1.6f, 0.5f };
+		o->materialColor = { 0.25f, 0.25f, 0.25f, 1.0f };
+		o->lightingType = 6;
+	}
+	s.UpdateWorldMatrices();
+
+	REQUIRE(A::Lights(s) != nullptr);
+	A::Lights(s)->GetDirectionalLight().active = 0;
+	A::Lights(s)->SetAmbientIntensity(0.02f);
+
+	PointLightData pl{};
+	pl.position = { 0.0f, 1.1f, 0.0f };
+	pl.color = { 1.0f, 1.0f, 1.0f, 1.0f };
+	pl.intensity = 8.0f;
+	pl.radius = 16.0f;
+	pl.decay = 1.0f;
+
+	// Top-down camera looking straight at origin: +X is right, -X is left, +Z is up (low row), -Z is down (high row)
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 12.0f, 0.0f }, { 1.5707f, 0.0f, 0.0f });
+
+	pl.castShadows = false;
+	A::Lights(s)->ClearLights();
+	A::Lights(s)->AddPointLight(pl);
+	A::Lights(s)->Update();
+	const std::vector<float> noShadow = CaptureGameViewSignature(s);
+
+	pl.castShadows = true;
+	pl.shadowStrength = 1.0f;
+	A::Lights(s)->ClearLights();
+	A::Lights(s)->AddPointLight(pl);
+	A::Lights(s)->Update();
+	const std::vector<float> withShadow = CaptureGameViewSignature(s);
+
+	auto maxDropInRect = [&](int c0, int c1, int r0, int r1) {
+		float best = 0.0f;
+		for (int r = r0; r <= r1; ++r) {
+			for (int c = c0; c <= c1; ++c) {
+				best = (std::max)(best, SignatureCell(noShadow, c, r, 1) - SignatureCell(withShadow, c, r, 1));
+			}
+		}
+		return best;
+	};
+	const float dropPosX = maxDropInRect(10, 14, 3, 5);
+	const float dropNegX = maxDropInRect(1, 5, 3, 5);
+	const float dropPosZ = maxDropInRect(6, 9, 0, 2);
+	const float dropNegZ = maxDropInRect(6, 9, 6, 8);
+	CHECK_MSG(dropPosX > 25.0f && dropNegX > 25.0f && dropPosZ > 25.0f && dropNegZ > 25.0f,
+		std::format("point cube shadow must darken all 4 directions (+X={:.1f}, -X={:.1f}, +Z={:.1f}, -Z={:.1f})",
+			dropPosX, dropNegX, dropPosZ, dropNegZ));
+}
+
+TEST_CASE(Render, CascadeShadowBorderBlendsSmoothly)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Objects(s).clear();
+
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.05f, 0.05f, 0.06f, 1.0f });
+	PostProcessSettings& post = A::PostSettings(s);
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.ssao = false;
+	post.fxaa = false;
+	post.exposure = 1.0f;
+	post.environmentIntensity = 0.1f;
+	post.shadowCascades = 4;
+	post.shadowDistance = 50.0f;
+
+	// Long uniform floor + angled tall wall casting a continuous shadow crossing cascade 0 -> 1 split
+	const uint32_t floorId = s.CreateCube("Floor", { 0.0f, -0.1f, 15.0f }).id;
+	const uint32_t wallId = s.CreateCube("ShadowWall", { -3.0f, 3.0f, 15.0f }).id;
+	const uint32_t sunId = s.CreateGameObject("Sun", GameObjectType::Empty).id;
+
+	GameObject* floorObj = s.FindGameObjectById(floorId, false);
+	GameObject* wallObj = s.FindGameObjectById(wallId, false);
+	GameObject* sunObj = s.FindGameObjectById(sunId, false);
+	REQUIRE(floorObj && wallObj && sunObj);
+	floorObj->scale = { 40.0f, 0.2f, 60.0f };
+	floorObj->materialColor = { 0.8f, 0.8f, 0.8f, 1.0f };
+	floorObj->lightingType = 6;
+	wallObj->scale = { 0.6f, 6.0f, 50.0f };
+	wallObj->materialColor = { 0.3f, 0.3f, 0.3f, 1.0f };
+
+	Vector3 sunDir = { 0.55f, -0.83f, 0.0f };
+	const float len = std::sqrt(sunDir.x * sunDir.x + sunDir.y * sunDir.y + sunDir.z * sunDir.z);
+	sunDir = { sunDir.x / len, sunDir.y / len, sunDir.z / len };
+	sunObj->hasLight = true;
+	sunObj->lightEnabled = true;
+	sunObj->lightType = GameObject::LightType::Directional;
+	sunObj->lightColor = { 1.0f, 1.0f, 1.0f };
+	sunObj->lightIntensity = 1.6f;
+	sunObj->lightCastShadow = true;
+	sunObj->lightShadowStrength = 0.85f;
+	sunObj->lightDirection = sunDir;
+	sunObj->rotation = ProceduralSkyMath::DirectionToEuler(sunDir);
+	sunObj->rotationQuat = Quaternion::FromEuler(sunObj->rotation);
+
+	if (A::Lights(s)) {
+		A::Lights(s)->ClearLights();
+		A::Lights(s)->SetAmbientIntensity(0.15f);
+		auto& dl = A::Lights(s)->GetDirectionalLight();
+		dl.active = 1;
+		dl.direction = sunDir;
+		dl.color = { 1.0f, 1.0f, 1.0f, 1.0f };
+		dl.intensity = 1.6f;
+		A::Lights(s)->SetShadowActive(1);
+		A::Lights(s)->SetShadowStrength(0.85f);
+		A::Lights(s)->Update();
+	}
+	s.UpdateWorldMatrices();
+
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.5f, 3.0f, -2.0f }, { 0.25f, 0.0f, 0.0f });
+	const std::vector<float> sig = CaptureGameViewSignature(s);
+	REQUIRE(!sig.empty());
+	REQUIRE(gCapturedRowMeans.size() > 200);
+
+	// Check that along the floor rows (lower half of image where cascade 0->1 split sits) there is no sharp seam
+	const size_t h = gCapturedRowMeans.size();
+	float maxRowJump = 0.0f;
+	for (size_t y = h * 55 / 100; y + 1 < h * 90 / 100; ++y) {
+		const float jump = std::abs(gCapturedRowMeans[y + 1] - gCapturedRowMeans[y]);
+		if (jump > maxRowJump) maxRowJump = jump;
+	}
+	CHECK_MSG(maxRowJump < 6.0f,
+		std::format("cascade border across floor should blend smoothly (maxRowJump={:.2f})", maxRowJump));
+}
+
 int EditorSuite::RunSelfTests(const std::string& filter)
 {
 	namespace fs = std::filesystem;

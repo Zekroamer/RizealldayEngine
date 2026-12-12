@@ -397,6 +397,21 @@ void EditorSuite::DrawLightComponentInspector(GameObject& obj)
 				if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
 				DrawMixedMark("lightSpotFalloffStart");
 			}
+
+			if (ImGui::Checkbox(TrId("Cast Shadows##Light"), &obj.lightLocalCastShadow)) { isSceneDirty_ = true; PushUndoSnapshot(); }
+			ImGui::SetItemTooltip("%s", Tr("Cast shadows from this local light (up to 4 nearest spot + 1 nearest point per view)"));
+			DrawMixedMark("lightLocalCastShadow");
+			if (obj.lightLocalCastShadow) {
+				if (ImGui::SliderFloat(TrId("Shadow Bias"), &obj.lightShadowBias, 0.0001f, 0.02f, "%.4f")) isSceneDirty_ = true;
+				if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
+				ImGui::SetItemTooltip("%s", Tr("Depth bias offset to prevent shadow acne (self-shadow artifacts)"));
+				DrawMixedMark("lightShadowBias");
+
+				if (ImGui::SliderFloat(TrId("Shadow Strength"), &obj.lightShadowStrength, 0.0f, 1.0f, "%.2f")) isSceneDirty_ = true;
+				if (ImGui::IsItemDeactivatedAfterEdit()) PushUndoSnapshot();
+				ImGui::SetItemTooltip("%s", Tr("Intensity of the shadows cast by this light (1.0 = pitch black shadows, 0.0 = no shadow attenuation)"));
+				DrawMixedMark("lightShadowStrength");
+			}
 		}
 	}
 #else

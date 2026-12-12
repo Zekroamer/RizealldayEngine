@@ -40,6 +40,7 @@ public:
 		D3D12_GPU_DESCRIPTOR_HANDLE sceneNormals,
 		LightGroup* lights,
 		D3D12_GPU_DESCRIPTOR_HANDLE shadowMap,
+		D3D12_GPU_DESCRIPTOR_HANDLE localShadows,
 		D3D12_GPU_DESCRIPTOR_HANDLE environmentCube,
 		uint32_t width,
 		uint32_t height,

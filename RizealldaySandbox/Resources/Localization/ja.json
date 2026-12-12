@@ -2174,5 +2174,6 @@
 	"Key Time Of Day": "時刻をキー登録",
 	"Keys the procedural sky time of day (0..24 h) at the cursor.": "カーソル位置にプロシージャル空の時刻（0..24 時間）をキー登録します。",
 	"Angle Fade": "角度フェード",
-	"Decal Lit": "ライティングを受ける"
+	"Decal Lit": "ライティングを受ける",
+	"Cast shadows from this local light (up to 4 nearest spot + 1 nearest point per view)": "このローカルライトから影を落とします（ビューごとに最も近いスポット最大4灯＋ポイント1灯）"
 }

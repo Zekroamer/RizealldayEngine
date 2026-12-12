@@ -40,6 +40,7 @@ void LightGroup::SetDefaultLighting() {
 
 void LightGroup::ClearLights() {
     lights_.clear();
+    localShadowMeta_.clear();
 }
 
 void LightGroup::AddPointLight(const PointLightData& light) {
@@ -50,7 +51,9 @@ void LightGroup::AddPointLight(const PointLightData& light) {
     gpu.color = { light.color.x, light.color.y, light.color.z };
     gpu.intensity = light.intensity;
     gpu.decay = light.decay;
+    gpu.shadowIndex = -1;
     lights_.push_back(gpu);
+    localShadowMeta_.push_back({ light.castShadows, light.shadowBias, light.shadowNormalBias, light.shadowStrength });
 }
 
 void LightGroup::AddSpotLight(const SpotLightData& light) {
@@ -66,7 +69,9 @@ void LightGroup::AddSpotLight(const SpotLightData& light) {
     gpu.cosAngle = light.cosAngle;
     gpu.cosFalloffStart = light.cosFalloffStart;
     gpu.isSpot = 1;
+    gpu.shadowIndex = -1;
     lights_.push_back(gpu);
+    localShadowMeta_.push_back({ light.castShadows, light.shadowBias, light.shadowNormalBias, light.shadowStrength });
 }
 
 void LightGroup::SetCascade(int index, const Matrix4x4& lightViewProjection, float end, float depthScale, float normalScale) {
@@ -84,6 +89,33 @@ void LightGroup::ClearCascades() {
         cascadeDepthScale_[i] = 1.0f;
         cascadeNormalScale_[i] = 1.0f;
     }
+}
+
+void LightGroup::ClearLocalShadows() {
+    for (LightGPU& l : lights_) l.shadowIndex = -1;
+    for (int i = 0; i < 4; ++i) {
+        spotShadowMatrix_[i] = Mathematics::MakeIdentity4x4();
+        spotShadowParams_[i] = { 0.002f, 0.02f, 0.0f, 0.1f };
+    }
+    pointShadowPosAndFar_ = { 0.0f, 0.0f, 0.0f, 10.0f };
+    pointShadowParams_ = { 0.002f, 0.02f, 0.1f, 0.0f };
+}
+
+void LightGroup::SetLightShadowIndex(size_t lightIndex, int32_t shadowIndex) {
+    if (lightIndex < lights_.size()) {
+        lights_[lightIndex].shadowIndex = shadowIndex;
+    }
+}
+
+void LightGroup::SetSpotShadow(int slot, const Matrix4x4& viewProjection, float bias, float normalBias, float strength, float nearClip) {
+    if (slot < 0 || slot >= 4) return;
+    spotShadowMatrix_[slot] = viewProjection;
+    spotShadowParams_[slot] = { bias, normalBias, strength, nearClip };
+}
+
+void LightGroup::SetPointShadow(const Vector3& pos, float nearClip, float farClip, float bias, float normalBias, float strength) {
+    pointShadowPosAndFar_ = { pos.x, pos.y, pos.z, farClip };
+    pointShadowParams_ = { bias, normalBias, nearClip, strength };
 }
 
 void LightGroup::SetView(const Camera& camera, uint32_t width, uint32_t height) {
@@ -140,6 +172,12 @@ void LightGroup::Update() {
     data_.clusterFar = clusterFar_;
     data_.environmentIntensity = environmentIntensity_;
     data_.environmentMaxMip = environmentMaxMip_;
+    for (int i = 0; i < 4; ++i) {
+        data_.spotShadowMatrix[i] = spotShadowMatrix_[i];
+        data_.spotShadowParams[i] = spotShadowParams_[i];
+    }
+    data_.pointShadowPosAndFar = pointShadowPosAndFar_;
+    data_.pointShadowParams = pointShadowParams_;
     ++version_;
 }
 

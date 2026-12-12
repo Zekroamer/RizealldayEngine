@@ -733,7 +733,13 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
             attenuation *= saturate((cosTheta - light.cosAngle) / denom);
         }
 
-        const float32_t3 radiance = light.color * light.intensity * attenuation;
+        float32_t localShadow = 1.0f;
+        if (gMaterial.receiveShadows != 0 && attenuation > 0.0001f)
+        {
+            localShadow = CalculateLocalLightShadow(light, worldPos, N, lightDir);
+        }
+
+        const float32_t3 radiance = light.color * light.intensity * attenuation * localShadow;
         totalDiffuse += radiance * DiffuseTerm(dot(N, -lightDir));
         totalSpecular += radiance * specColor * SpecularTerm(lightDir, N, toEye, shininess);
     }

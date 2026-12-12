@@ -578,7 +578,7 @@ void EditorSuite::DrawDecalMarks(ID3D12GraphicsCommandList* cmdList, const Camer
 		const D3D12_GPU_DESCRIPTOR_HANDLE normalSrv = target.HasSceneGbuffer() ? target.GetNormalSrvGPUHandle() : D3D12_GPU_DESCRIPTOR_HANDLE{};
 		DecalRenderer::GetInstance()->Draw(
 			cmdList, camera, target.GetDepthSrvGPUHandle(), normalSrv, activeLights,
-			shadowMap_.GetSrvGPUHandle(), environmentProbe_.GetSrv(),
+			shadowMap_.GetSrvGPUHandle(), shadowMap_.GetLocalShadowsSrvGPUHandle(), environmentProbe_.GetSrv(),
 			target.GetWidth(), target.GetHeight(), decals);
 		target.EndColorOnlyWithDepthRead(cmdList);
 	}

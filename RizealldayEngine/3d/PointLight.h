@@ -11,4 +11,8 @@ struct PointLightData {
 	float decay = 1.0f;
 	int32_t active = 0;
 	float pad = 0;
+	bool castShadows = false;
+	float shadowBias = 0.002f;
+	float shadowNormalBias = 0.02f;
+	float shadowStrength = 1.0f;
 };

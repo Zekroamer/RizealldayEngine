@@ -49,14 +49,19 @@ void DecalRenderer::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 	// [8] Root SRV t6 (gLights, PIXEL)
 	// [9] Root SRV t7 (gClusters, PIXEL)
 	// [10] Root SRV t8 (gClusterLights, PIXEL)
+	// [11] Table t11..t12 (gSpotShadowMap, gPointShadowMap, PIXEL)
 	D3D12_DESCRIPTOR_RANGE ranges[6] = {};
 	for (UINT i = 0; i < 6; ++i) {
 		ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[i].NumDescriptors = 1;
 		ranges[i].BaseShaderRegister = i; // t0..t5
 	}
+	D3D12_DESCRIPTOR_RANGE localShadowRange{};
+	localShadowRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+	localShadowRange.NumDescriptors = 2;
+	localShadowRange.BaseShaderRegister = 11; // t11..t12
 
-	D3D12_ROOT_PARAMETER parameters[11] = {};
+	D3D12_ROOT_PARAMETER parameters[12] = {};
 	parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	parameters[0].Descriptor.ShaderRegister = 0;
 	parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -76,6 +81,10 @@ void DecalRenderer::Initialize(DirectXCommon* dxCommon, DXCManager* dxc)
 		parameters[8 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		parameters[8 + i].Descriptor.ShaderRegister = 6 + i; // t6..t8
 	}
+	parameters[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	parameters[11].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	parameters[11].DescriptorTable.NumDescriptorRanges = 1;
+	parameters[11].DescriptorTable.pDescriptorRanges = &localShadowRange;
 
 	D3D12_STATIC_SAMPLER_DESC samplers[2] = {};
 	// s0: linear clamp (albedo, normal map, environment cube)
@@ -241,6 +250,7 @@ void DecalRenderer::Draw(
 	D3D12_GPU_DESCRIPTOR_HANDLE sceneNormals,
 	LightGroup* lights,
 	D3D12_GPU_DESCRIPTOR_HANDLE shadowMap,
+	D3D12_GPU_DESCRIPTOR_HANDLE localShadows,
 	D3D12_GPU_DESCRIPTOR_HANDLE environmentCube,
 	uint32_t width,
 	uint32_t height,
@@ -263,6 +273,9 @@ void DecalRenderer::Draw(
 	cmdList->SetGraphicsRootDescriptorTable(4, depth);
 	cmdList->SetGraphicsRootDescriptorTable(5, sceneNormals.ptr != 0 ? sceneNormals : neutralNormalSrv_);
 	cmdList->SetGraphicsRootDescriptorTable(7, environmentCube.ptr != 0 ? environmentCube : defaultCube);
+	if (localShadows.ptr != 0) {
+		cmdList->SetGraphicsRootDescriptorTable(11, localShadows);
+	}
 
 	const Matrix4x4 inverseViewProjection = Mathematics::Inverse(camera.GetViewProjectionMatrix());
 	const Matrix4x4 inverseView = Mathematics::Inverse(camera.GetViewMatrix());

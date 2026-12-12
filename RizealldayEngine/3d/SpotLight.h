@@ -14,4 +14,8 @@ struct SpotLightData {
 	float cosAngle = 0.7071f;   // cos(45 deg)
 	float cosFalloffStart = 0.5f; // cos(60 deg)
 	int32_t active = 0;
+	bool castShadows = false;
+	float shadowBias = 0.002f;
+	float shadowNormalBias = 0.02f;
+	float shadowStrength = 1.0f;
 };

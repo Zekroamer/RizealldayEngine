@@ -83,6 +83,7 @@ GameObject::GameObject(const GameObject& other) {
 	lightSpotAngle = other.lightSpotAngle;
 	lightSpotFalloffStart = other.lightSpotFalloffStart;
 	lightCastShadow = other.lightCastShadow;
+	lightLocalCastShadow = other.lightLocalCastShadow;
 	lightShadowBias = other.lightShadowBias;
 	lightShadowStrength = other.lightShadowStrength;
 	lightShadowNormalBias = other.lightShadowNormalBias;
@@ -197,6 +198,7 @@ GameObject& GameObject::operator=(const GameObject& other) {
 		lightSpotAngle = other.lightSpotAngle;
 		lightSpotFalloffStart = other.lightSpotFalloffStart;
 		lightCastShadow = other.lightCastShadow;
+		lightLocalCastShadow = other.lightLocalCastShadow;
 		lightShadowBias = other.lightShadowBias;
 		lightShadowStrength = other.lightShadowStrength;
 		lightShadowNormalBias = other.lightShadowNormalBias;
@@ -869,6 +871,10 @@ void EditorSuite::Update(float deltaTime, Input* input)
 				pl.intensity = obj.lightIntensity;
 				pl.radius = obj.lightRange;
 				pl.decay = obj.lightDecay;
+				pl.castShadows = obj.lightLocalCastShadow;
+				pl.shadowBias = obj.lightShadowBias;
+				pl.shadowNormalBias = obj.lightShadowNormalBias;
+				pl.shadowStrength = obj.lightShadowStrength;
 				if (obj.lightEnabled) lights_->AddPointLight(pl);
 			} else if (obj.lightType == GameObject::LightType::Spot) {
 				SpotLightData sl;
@@ -889,6 +895,10 @@ void EditorSuite::Update(float deltaTime, Input* input)
 				if (sl.cosFalloffStart <= sl.cosAngle + 0.001f) {
 					sl.cosFalloffStart = sl.cosAngle + 0.001f;
 				}
+				sl.castShadows = obj.lightLocalCastShadow;
+				sl.shadowBias = obj.lightShadowBias;
+				sl.shadowNormalBias = obj.lightShadowNormalBias;
+				sl.shadowStrength = obj.lightShadowStrength;
 				if (obj.lightEnabled) lights_->AddSpotLight(sl);
 			}
 		}

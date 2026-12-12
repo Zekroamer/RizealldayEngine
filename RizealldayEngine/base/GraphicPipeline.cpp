@@ -420,7 +420,8 @@ void GraphicPipeline::CreateRootSignature()
 	// [16] -> DESCRIPTOR_TABLE -> register(t0..t7, space2) -> PIXEL (ViewTextures contiguous 8-SRV table)
 	// [17] -> DESCRIPTOR_TABLE -> register(t9) -> PIXEL (Stylized Material ramp texture)
 	// [18] -> DESCRIPTOR_TABLE -> register(t10) -> PIXEL (Stylized Material part texture: Face SDF / Hair shift / Eye MatCap)
-	// Root signature cost: 6 CBVs (12) + 4 SRVs (8) + 9 Descriptor Tables (9) = 29 DWORDs (budget: 64 DWORDs)
+	// [19] -> DESCRIPTOR_TABLE -> register(t11..t12) -> PIXEL (Local shadows: t11 spot 2x2 atlas, t12 point shadow cube)
+	// Root signature cost: 6 CBVs (12) + 4 SRVs (8) + 10 Descriptor Tables (10) = 30 DWORDs (budget: 64 DWORDs)
 	D3D12_DESCRIPTOR_RANGE mapRanges[4] = {};
 	D3D12_DESCRIPTOR_RANGE viewTexturesRange[1] = {};
 	viewTexturesRange[0].BaseShaderRegister = 0;
@@ -437,7 +438,13 @@ void GraphicPipeline::CreateRootSignature()
 		stylizedRanges[i].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 	}
 
-	D3D12_ROOT_PARAMETER rootParamaters[19] = {};
+	D3D12_DESCRIPTOR_RANGE localShadowsRange[1] = {};
+	localShadowsRange[0].BaseShaderRegister = 11; // t11 (spot atlas), t12 (point cube)
+	localShadowsRange[0].NumDescriptors = 2;
+	localShadowsRange[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+	localShadowsRange[0].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+
+	D3D12_ROOT_PARAMETER rootParamaters[20] = {};
 	rootParamaters[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	rootParamaters[15].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 	rootParamaters[15].Descriptor.ShaderRegister = 4;
@@ -451,6 +458,10 @@ void GraphicPipeline::CreateRootSignature()
 		rootParamaters[17 + i].DescriptorTable.pDescriptorRanges = &stylizedRanges[i];
 		rootParamaters[17 + i].DescriptorTable.NumDescriptorRanges = 1;
 	}
+	rootParamaters[19].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	rootParamaters[19].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	rootParamaters[19].DescriptorTable.pDescriptorRanges = localShadowsRange;
+	rootParamaters[19].DescriptorTable.NumDescriptorRanges = _countof(localShadowsRange);
 	for (UINT i = 0; i < 4; ++i) {
 		mapRanges[i].BaseShaderRegister = 2 + i;
 		mapRanges[i].NumDescriptors = 1;

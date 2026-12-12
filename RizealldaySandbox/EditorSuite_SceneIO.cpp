@@ -407,6 +407,7 @@ void EditorSuite::WriteGameObjectJson(const GameObject& obj, void* outJson) cons
 	o["lightSpotAngle"] = Num(obj.lightSpotAngle);
 	o["lightSpotFalloffStart"] = Num(obj.lightSpotFalloffStart);
 	o["lightCastShadow"] = obj.lightCastShadow;
+	o["lightLocalCastShadow"] = obj.lightLocalCastShadow;
 	o["lightShadowBias"] = Num(obj.lightShadowBias);
 	o["lightShadowStrength"] = Num(obj.lightShadowStrength);
 	o["lightShadowNormalBias"] = Num(obj.lightShadowNormalBias);
@@ -916,6 +917,7 @@ void EditorSuite::ReadGameObjectJson(const void* json, GameObject& obj)
 	SceneJson::Read(j, "lightSpotAngle", obj.lightSpotAngle);
 	SceneJson::Read(j, "lightSpotFalloffStart", obj.lightSpotFalloffStart);
 	SceneJson::Read(j, "lightCastShadow", obj.lightCastShadow);
+	SceneJson::Read(j, "lightLocalCastShadow", obj.lightLocalCastShadow);
 	SceneJson::Read(j, "lightShadowBias", obj.lightShadowBias);
 	SceneJson::Read(j, "lightShadowStrength", obj.lightShadowStrength);
 	SceneJson::Read(j, "lightShadowNormalBias", obj.lightShadowNormalBias);

@@ -265,7 +265,46 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 		}
 	}
 
-	if (!dirFound || !castShadows) {
+	if (lights_) {
+		lights_->ClearLocalShadows();
+	}
+
+	// Collect up to 4 nearest shadowed spot lights and 1 nearest shadowed point light for this view
+	struct LocalShadowPick {
+		size_t lightIndex = 0;
+		float distSq = 0.0f;
+	};
+	std::vector<LocalShadowPick> spotPicks;
+	LocalShadowPick pointPick{};
+	bool hasPointShadow = false;
+	if (lights_) {
+		const size_t n = lights_->GetLightCount();
+		for (size_t i = 0; i < n; ++i) {
+			const LocalShadowMeta& meta = lights_->GetLocalShadowMeta(i);
+			if (!meta.castShadows) continue;
+			const LightGPU& l = lights_->GetLight(i);
+			if (l.intensity <= 0.0f || l.radius <= 0.05f) continue;
+			const float dx = l.position.x - camera.translation.x;
+			const float dy = l.position.y - camera.translation.y;
+			const float dz = l.position.z - camera.translation.z;
+			const float d2 = dx * dx + dy * dy + dz * dz;
+			if (l.isSpot != 0) {
+				spotPicks.push_back({ i, d2 });
+			} else if (!hasPointShadow || d2 < pointPick.distSq) {
+				pointPick = { i, d2 };
+				hasPointShadow = true;
+			}
+		}
+		std::sort(spotPicks.begin(), spotPicks.end(), [](const LocalShadowPick& a, const LocalShadowPick& b) {
+			return a.distSq < b.distSq;
+		});
+		if (spotPicks.size() > ShadowMap::kMaxSpotShadows) {
+			spotPicks.resize(ShadowMap::kMaxSpotShadows);
+		}
+	}
+
+	const bool renderDirShadow = dirFound && castShadows;
+	if (!renderDirShadow && spotPicks.empty() && !hasPointShadow) {
 		if (lights_) {
 			lights_->SetShadowActive(0);
 			lights_->Update();
@@ -276,19 +315,94 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 	}
 
 	ShadowCascade cascades[LightGroup::kMaxCascades];
-	const int cascadeCount = ComputeShadowCascades(camera, cascades);
+	const int cascadeCount = renderDirShadow ? ComputeShadowCascades(camera, cascades) : 0;
 
 	if (lights_) {
 		lights_->ClearCascades();
-		for (int i = 0; i < cascadeCount; ++i) {
-			lights_->SetCascade(i, cascades[i].lightViewProjection, cascades[i].end, cascades[i].depthScale, cascades[i].normalScale);
+		if (renderDirShadow) {
+			for (int i = 0; i < cascadeCount; ++i) {
+				lights_->SetCascade(i, cascades[i].lightViewProjection, cascades[i].end, cascades[i].depthScale, cascades[i].normalScale);
+			}
+			lights_->SetShadowActive(1);
+			lights_->SetShadowBias(shadowBias);
+			lights_->SetShadowStrength(shadowStrength);
+			lights_->SetShadowNormalBias(shadowNormalBias);
+		} else {
+			lights_->SetShadowActive(0);
 		}
-		lights_->SetShadowActive(1);
-		lights_->SetShadowBias(shadowBias);
-		lights_->SetShadowStrength(shadowStrength);
-		lights_->SetShadowNormalBias(shadowNormalBias);
-		lights_->Update();
 	}
+
+	// Build view matrices for selected spot lights and point light
+	const auto makeBasisViewMatrix = [](const Vector3& eye, const Vector3& right, const Vector3& up, const Vector3& fwd) {
+		Matrix4x4 v = Mathematics::MakeIdentity4x4();
+		v.m[0][0] = right.x; v.m[0][1] = up.x; v.m[0][2] = fwd.x; v.m[0][3] = 0.0f;
+		v.m[1][0] = right.y; v.m[1][1] = up.y; v.m[1][2] = fwd.y; v.m[1][3] = 0.0f;
+		v.m[2][0] = right.z; v.m[2][1] = up.z; v.m[2][2] = fwd.z; v.m[2][3] = 0.0f;
+		v.m[3][0] = -(eye.x * right.x + eye.y * right.y + eye.z * right.z);
+		v.m[3][1] = -(eye.x * up.x + eye.y * up.y + eye.z * up.z);
+		v.m[3][2] = -(eye.x * fwd.x + eye.y * fwd.y + eye.z * fwd.z);
+		v.m[3][3] = 1.0f;
+		return v;
+	};
+
+	Matrix4x4 spotViewProjs[ShadowMap::kMaxSpotShadows];
+	for (size_t s = 0; s < spotPicks.size(); ++s) {
+		const LightGPU& l = lights_->GetLight(spotPicks[s].lightIndex);
+		const LocalShadowMeta& meta = lights_->GetLocalShadowMeta(spotPicks[s].lightIndex);
+		const Vector3 fwd = l.direction;
+		const Vector3 upRef = (std::abs(fwd.y) < 0.95f) ? Vector3{ 0.0f, 1.0f, 0.0f } : Vector3{ 0.0f, 0.0f, 1.0f };
+		// D3D left-handed: right = normalize(cross(upRef, fwd)), up = cross(fwd, right)
+		Vector3 right{
+			upRef.y * fwd.z - upRef.z * fwd.y,
+			upRef.z * fwd.x - upRef.x * fwd.z,
+			upRef.x * fwd.y - upRef.y * fwd.x
+		};
+		const float rLen = std::sqrt(right.x * right.x + right.y * right.y + right.z * right.z);
+		if (rLen > 1e-6f) right = { right.x / rLen, right.y / rLen, right.z / rLen };
+		else right = { 1.0f, 0.0f, 0.0f };
+		const Vector3 up{
+			fwd.y * right.z - fwd.z * right.y,
+			fwd.z * right.x - fwd.x * right.z,
+			fwd.x * right.y - fwd.y * right.x
+		};
+		const float nearZ = (std::max)(0.1f, l.radius * 0.005f);
+		const float farZ = (std::max)(l.radius, nearZ + 0.5f);
+		const float outerHalf = std::acos(std::clamp(l.cosAngle, -0.99f, 0.9999f));
+		const float fovY = std::clamp(outerHalf * 2.0f, 0.08f, 2.95f);
+		const Matrix4x4 view = makeBasisViewMatrix(l.position, right, up, fwd);
+		const Matrix4x4 proj = Mathematics::MakePerspectiveFovMatrix(fovY, 1.0f, nearZ, farZ);
+		spotViewProjs[s] = Mathematics::Multiply(view, proj);
+		lights_->SetLightShadowIndex(spotPicks[s].lightIndex, static_cast<int32_t>(s));
+		lights_->SetSpotShadow(static_cast<int>(s), spotViewProjs[s], meta.shadowBias, meta.shadowNormalBias, meta.shadowStrength, nearZ);
+	}
+
+	Matrix4x4 pointFaceViewProjs[6];
+	if (hasPointShadow && lights_) {
+		const LightGPU& l = lights_->GetLight(pointPick.lightIndex);
+		const LocalShadowMeta& meta = lights_->GetLocalShadowMeta(pointPick.lightIndex);
+		const float nearZ = (std::max)(0.1f, l.radius * 0.005f);
+		const float farZ = (std::max)(l.radius, nearZ + 0.5f);
+		constexpr float kHalfPi = 3.14159265358979323846f * 0.5f;
+		const Matrix4x4 proj = Mathematics::MakePerspectiveFovMatrix(kHalfPi, 1.0f, nearZ, farZ);
+		// Exact D3D TextureCube face basis (+X, -X, +Y, -Y, +Z, -Z): right, up, forward
+		static const float kCubeFaces[6][3][3] = {
+			{ {  0, 0, -1 }, { 0, 1,  0 }, {  1,  0,  0 } },
+			{ {  0, 0,  1 }, { 0, 1,  0 }, { -1,  0,  0 } },
+			{ {  1, 0,  0 }, { 0, 0, -1 }, {  0,  1,  0 } },
+			{ {  1, 0,  0 }, { 0, 0,  1 }, {  0, -1,  0 } },
+			{ {  1, 0,  0 }, { 0, 1,  0 }, {  0,  0,  1 } },
+			{ { -1, 0,  0 }, { 0, 1,  0 }, {  0,  0, -1 } },
+		};
+		for (int face = 0; face < 6; ++face) {
+			const Vector3 right{ kCubeFaces[face][0][0], kCubeFaces[face][0][1], kCubeFaces[face][0][2] };
+			const Vector3 up{ kCubeFaces[face][1][0], kCubeFaces[face][1][1], kCubeFaces[face][1][2] };
+			const Vector3 fwd{ kCubeFaces[face][2][0], kCubeFaces[face][2][1], kCubeFaces[face][2][2] };
+			pointFaceViewProjs[face] = Mathematics::Multiply(makeBasisViewMatrix(l.position, right, up, fwd), proj);
+		}
+		lights_->SetLightShadowIndex(pointPick.lightIndex, 4);
+		lights_->SetPointShadow(l.position, nearZ, farZ, meta.shadowBias, meta.shadowNormalBias, meta.shadowStrength);
+	}
+	if (lights_) lights_->Update();
 
 	struct Caster {
 		GameObject* obj = nullptr;
@@ -314,13 +428,11 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 		casters.push_back({ &obj, model, bounds, holes });
 	}
 
-	shadowMap_.BeginShadowPass(cmdList);
 	std::unordered_map<Model*, std::vector<Matrix4x4>> instances;
 	WorldTransform shadowTransform; // one for every caster: Upload copies its matrices per draw
 	shadowTransform.Initialize();
-	for (int cascade = 0; cascade < cascadeCount; ++cascade) {
-		const Matrix4x4& lightViewProjection = cascades[cascade].lightViewProjection;
-		shadowMap_.SetCascadeTile(cmdList, cascade);
+
+	const auto drawShadowView = [&](const Matrix4x4& lightViewProjection) {
 		const Frustum frustum = Frustum::ExtractFromViewProjection(lightViewProjection);
 		for (auto& [model, matrices] : instances) matrices.clear();
 
@@ -342,19 +454,17 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 			shadowTransform.rotationQuat = wRot;
 			shadowTransform.UpdateMatrix(lightViewProjection);
 
-			const D3D12_GPU_VIRTUAL_ADDRESS shadowTransformAddr = shadowTransform.Upload(); // copied into this frame's upload memory
+			const D3D12_GPU_VIRTUAL_ADDRESS shadowTransformAddr = shadowTransform.Upload();
 			if (shadowTransformAddr == 0) continue;
 			cmdList->SetGraphicsRootConstantBufferView(1, shadowTransformAddr);
-			// Skinned casters use their object's animated palette; others get the shared identity
 			const Object3d* paletteSource = obj.editObject3d.get();
 			const D3D12_GPU_VIRTUAL_ADDRESS boneAddr = paletteSource ? paletteSource->UploadBonePalette() : 0;
-			if (boneAddr == 0) continue; // first frame of this object: drawing without a palette would read a null constant buffer
+			if (boneAddr == 0) continue;
 			cmdList->SetGraphicsRootConstantBufferView(4, boneAddr);
 			if (!caster.holes) {
 				caster.model->DrawGeometry(cmdList);
 				continue;
 			}
-			// The graph's clip runs in the shadow too: it reads the graph time, the material and the texture slots
 			Object3d* look = obj.editObject3d.get();
 			const D3D12_GPU_VIRTUAL_ADDRESS materialAddr = look ? dxCommon_->UploadConstants(*look->GetMaterial()) : dxCommon_->UploadConstants(Material{});
 			const D3D12_GPU_VIRTUAL_ADDRESS cameraAddr = camera.GetGPUVirtualAddress();
@@ -387,9 +497,39 @@ void EditorSuite::RenderShadowPass(ID3D12GraphicsCommandList* cmdList, const Cam
 			cmdList->SetGraphicsRootShaderResourceView(14, address);
 			model->DrawGeometry(cmdList, static_cast<UINT>(matrices.size()));
 		}
+	};
+
+	if (renderDirShadow) {
+		shadowMap_.BeginShadowPass(cmdList);
+		for (int cascade = 0; cascade < cascadeCount; ++cascade) {
+			shadowMap_.SetCascadeTile(cmdList, cascade);
+			drawShadowView(cascades[cascade].lightViewProjection);
+		}
+		shadowMap_.EndShadowPass(cmdList);
+	} else {
+		shadowMap_.BeginShadowPass(cmdList);
+		shadowMap_.EndShadowPass(cmdList);
 	}
 
-	shadowMap_.EndShadowPass(cmdList);
+	if (!spotPicks.empty()) {
+		RIZE_PROFILE_GPU(cmdList, "Spot Shadow Pass");
+		shadowMap_.BeginSpotShadowPass(cmdList);
+		for (size_t s = 0; s < spotPicks.size(); ++s) {
+			shadowMap_.SetSpotTile(cmdList, static_cast<int>(s));
+			drawShadowView(spotViewProjs[s]);
+		}
+		shadowMap_.EndSpotShadowPass(cmdList);
+	}
+
+	if (hasPointShadow) {
+		RIZE_PROFILE_GPU(cmdList, "Point Shadow Pass");
+		shadowMap_.BeginPointShadowPass(cmdList);
+		for (int face = 0; face < 6; ++face) {
+			shadowMap_.SetPointFace(cmdList, face);
+			drawShadowView(pointFaceViewProjs[face]);
+		}
+		shadowMap_.EndPointShadowPass(cmdList);
+	}
 }
 
 void EditorSuite::RenderScene3D(ID3D12GraphicsCommandList* cmdList, Camera& camera, bool isEditView)

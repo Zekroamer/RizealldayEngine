@@ -51,6 +51,9 @@ void Object3d::BindSceneData(ID3D12GraphicsCommandList* cmdList, Camera* camera)
     }
     if (sShadowMap_) {
         cmdList->SetGraphicsRootDescriptorTable(6, sShadowMap_->GetSrvGPUHandle());
+        if (sShadowMap_->GetLocalShadowsSrvGPUHandle().ptr != 0) {
+            cmdList->SetGraphicsRootDescriptorTable(19, sShadowMap_->GetLocalShadowsSrvGPUHandle());
+        }
     }
     TextureManager* textures = TextureManager::GetInstance();
     const D3D12_GPU_DESCRIPTOR_HANDLE environment = sEnvironment_.ptr != 0 ? sEnvironment_ : textures->GetGPUHandle(textures->GetDefaultCubemapTexture());

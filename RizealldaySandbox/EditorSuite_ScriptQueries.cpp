@@ -1024,6 +1024,7 @@ void EditorSuite::SetupEngineAPIExtensions()
 		out->intensity = obj->lightIntensity;
 		out->range = obj->lightRange;
 		out->spotAngle = obj->lightSpotAngle;
+		out->castShadows = (obj->lightType == GameObject::LightType::Directional) ? obj->lightCastShadow : obj->lightLocalCastShadow;
 		return true;
 	};
 	engineApi_.setLight = [](void* ctx, uint32_t id, const ScriptLightData* in) -> bool {
@@ -1035,6 +1036,8 @@ void EditorSuite::SetupEngineAPIExtensions()
 		obj->lightIntensity = (std::max)(0.0f, in->intensity);
 		obj->lightRange = (std::max)(0.0f, in->range);
 		obj->lightSpotAngle = std::clamp(in->spotAngle, 1.0f, 179.0f);
+		if (obj->lightType == GameObject::LightType::Directional) obj->lightCastShadow = in->castShadows;
+		else obj->lightLocalCastShadow = in->castShadows;
 		return true;
 	};
 	engineApi_.getRigidbody = [](void* ctx, uint32_t id, ScriptRigidbodyData* out) -> bool {
