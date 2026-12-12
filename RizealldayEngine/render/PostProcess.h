@@ -15,6 +15,26 @@ class DXCManager;
 class RenderTexture;
 struct IDxcBlob;
 
+/// Anti-aliasing mode (Ticket 25; FXAA remains the default)
+enum class AntiAliasingMode : int {
+	None = 0,
+	FXAA = 1,
+	TAA = 2,
+};
+
+/// Halton low-discrepancy sequence in [0, 1) for TAA projection jitter (1-based `index`, prime `base` 2 or 3)
+inline float HaltonSequence(uint32_t index, uint32_t base)
+{
+	float f = 1.0f;
+	float r = 0.0f;
+	while (index > 0u) {
+		f /= static_cast<float>(base);
+		r += f * static_cast<float>(index % base);
+		index /= base;
+	}
+	return r;
+}
+
 /// What a scene saves. `enabled == false` shows the scene as it was rendered.
 struct PostProcessSettings {
 	bool enabled = false;
@@ -78,6 +98,19 @@ struct PostProcessSettings {
 	float volumetricDistance = 60.0f;
 	float volumetricSunScattering = 1.0f;
 	float volumetricLocalScattering = 1.0f;
+	// Anti-aliasing & Camera Motion Blur (Ticket 25: -1 defers to legacy `fxaa` bool so old scenes/scripts stay exact)
+	int antiAliasing = -1; // -1 = defer to fxaa, 0 = None, 1 = FXAA (default), 2 = TAA
+	bool motionBlur = false;
+	float motionBlurStrength = 0.5f;
+	float motionBlurMaxPx = 24.0f;
+
+	AntiAliasingMode EffectiveAntiAliasing() const
+	{
+		if (antiAliasing == 0) return AntiAliasingMode::None;
+		if (antiAliasing == 1) return AntiAliasingMode::FXAA;
+		if (antiAliasing == 2) return AntiAliasingMode::TAA;
+		return fxaa ? AntiAliasingMode::FXAA : AntiAliasingMode::None;
+	}
 };
 
 /// HDR scene -> 8-bit output. Knows nothing about the editor: it takes textures and settings.
@@ -90,7 +123,7 @@ public:
 	static constexpr int kMaxScreenEffects = 5; // the editor keeps the last one for its impact pulse
 	static constexpr int kBloomLevels = 5;
 	static constexpr int kScreenEffectParams = 32; // gParams[8]
-	static constexpr uint32_t kRtvCount = 3 + 1 + kBloomLevels + 2 + 1 + 3 + 1; // effect targets, FXAA source, bloom chain, SSAO, diffusion, DoF, SSR
+	static constexpr uint32_t kRtvCount = 3 + 1 + kBloomLevels + 2 + 1 + 3 + 1 + 2; // effect targets, FXAA source, bloom chain, SSAO, diffusion, DoF, SSR, TAA history[2]
 	static constexpr int kScreenEffectTextures = 4; // t4..t7 of a screen effect
 	static constexpr int kMaxEffectRepeats = 8;
 	/// How a screen effect pass runs (screen graphs: from the Screen Output node and the graph's textures)
@@ -135,6 +168,15 @@ public:
 		volumetricMaxDistance_ = maxDistance;
 		volumetricEnabled_ = enabled && volumeSrv.ptr != 0;
 	}
+	/// Unjittered current inverse VP and previous frame's unjittered VP for TAA & Motion Blur sky velocity (Ticket 25)
+	void SetTemporalMatrices(const Matrix4x4& prevUnjitteredVP, const Matrix4x4& invUnjitteredVP)
+	{
+		prevUnjitteredVP_ = prevUnjitteredVP;
+		invUnjitteredVP_ = invUnjitteredVP;
+		hasTemporalMatrices_ = true;
+	}
+	/// Discards TAA history so the next frame starts fresh (camera cuts, scene loads, resizes)
+	void ResetTaaHistory() { taaHistoryValid_ = false; }
 
 	/// Previous-frame & CaptureScreen history (copied before UI so UI never smears into feedback/transitions).
 	void SetHistoryEnabled(bool enabled) { recordHistory_ = enabled; }
@@ -269,7 +311,7 @@ private:
 	uint32_t rtvBase_ = 0;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature_;
 	Microsoft::WRL::ComPtr<IDxcBlob> vertexShader_;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> compositeFinal_, compositeTemp_, compositeToEffect_, fxaaFinal_, bloomDown_, bloomUp_, ssaoPass_, ssaoBlur_, dofDown_, dofGather_, dofComposite_, ssrPass_, ssrComposite_, sssPass_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> compositeFinal_, compositeTemp_, compositeToEffect_, fxaaFinal_, bloomDown_, bloomUp_, ssaoPass_, ssaoBlur_, dofDown_, dofGather_, dofComposite_, ssrPass_, ssrComposite_, sssPass_, taaPass_, motionBlurPass_;
 	// Auto exposure compute pipeline + 64-bin histogram + 1-float adapted exposure buffer (Ticket 14)
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> autoExposureRootSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> autoExposureHistPso_;
@@ -293,6 +335,12 @@ private:
 	Target dofNear_;
 	Target dofFar_;
 	Target ssr_;
+	Target taaHistory_[2];
+	uint32_t taaHistoryIdx_ = 0;
+	bool taaHistoryValid_ = false;
+	bool hasTemporalMatrices_ = false;
+	Matrix4x4 prevUnjitteredVP_{};
+	Matrix4x4 invUnjitteredVP_{};
 	float cameraInfo_[4] = { 1.0f, 1.0f, 0.1f, 1000.0f };
 	bool cameraPerspective_ = true;
 	float cameraHeight_[4] = { 0.0f, 0.0f, 1.0f, 0.0f };

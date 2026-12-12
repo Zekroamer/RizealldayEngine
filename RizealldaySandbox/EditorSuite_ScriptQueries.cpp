@@ -584,7 +584,7 @@ void EditorSuite::SetupEngineAPIExtensions()
 	engineApi_.getPostProcess = [](void* ctx, ScriptPostProcess* out) -> bool {
 		if (!ctx || !out) return false;
 		const PostProcessSettings& p = static_cast<EditorSuite*>(ctx)->postSettings_;
-		*out = { p.enabled, p.toneMapping, p.bloom, p.fxaa, p.exposure, p.bloomThreshold, p.bloomIntensity, p.contrast, p.saturation, p.tint, p.vignette, p.letterbox, p.fogEnabled, p.fogColor, p.fogDensity, p.fogHeight, p.fogHeightFalloff, p.autoExposure, p.exposureCompensation, p.minEV, p.maxEV, p.adaptSpeedUp, p.adaptSpeedDown, p.lowPercent, p.highPercent, p.centerWeight, p.diffusion, p.diffusionThreshold, p.diffusionRadius, p.diffusionIntensity, p.dof, p.focusDistance, p.focusRange, p.nearBlur, p.farBlur, p.focusObject, p.autoFocusSpeed };
+		*out = { p.enabled, p.toneMapping, p.bloom, p.EffectiveAntiAliasing() == AntiAliasingMode::FXAA, p.exposure, p.bloomThreshold, p.bloomIntensity, p.contrast, p.saturation, p.tint, p.vignette, p.letterbox, p.fogEnabled, p.fogColor, p.fogDensity, p.fogHeight, p.fogHeightFalloff, p.autoExposure, p.exposureCompensation, p.minEV, p.maxEV, p.adaptSpeedUp, p.adaptSpeedDown, p.lowPercent, p.highPercent, p.centerWeight, p.diffusion, p.diffusionThreshold, p.diffusionRadius, p.diffusionIntensity, p.dof, p.focusDistance, p.focusRange, p.nearBlur, p.farBlur, p.focusObject, p.autoFocusSpeed };
 		return true;
 	};
 	engineApi_.setPostProcess = [](void* ctx, const ScriptPostProcess* value) -> bool {
@@ -595,6 +595,9 @@ void EditorSuite::SetupEngineAPIExtensions()
 		p.toneMapping = value->toneMapping;
 		p.bloom = value->bloom;
 		p.fxaa = value->fxaa;
+		if (p.antiAliasing != static_cast<int>(AntiAliasingMode::TAA) || value->fxaa) {
+			p.antiAliasing = value->fxaa ? static_cast<int>(AntiAliasingMode::FXAA) : static_cast<int>(AntiAliasingMode::None);
+		}
 		p.exposure = (std::max)(value->exposure, 0.0f);
 		p.bloomThreshold = value->bloomThreshold;
 		p.bloomIntensity = (std::max)(value->bloomIntensity, 0.0f);

@@ -1625,6 +1625,11 @@ private:
 	PostProcess postProcess_{};
 	PostProcess scenePostProcess_{}; // Scene view preview of the game look (editor only)
 	VolumetricFog volumetricFog_[2]{}; // 0 = Scene view, 1 = Game view (Ticket 24)
+	uint32_t taaFrameIndex_[2]{};      // Halton(2, 3) 8-sample jitter index per view (Ticket 25)
+	bool taaJitterApplied_[2]{};
+	Vector3 lastTaaCamPos_[2]{};
+	Vector3 lastTaaCamFwd_[2]{};
+	bool hasLastTaaCam_[2]{};
 	bool scenePostPreview_ = false;   // off by default: it costs a second post-process pass
 	ImpactPulse impactPulseTest_{}; // Environment > Impact Pulse test values
 	EnvironmentProbe environmentProbe_{};

@@ -2205,5 +2205,12 @@
 	"Local Scattering": "Sebaran Lampu Lokal",
 	"Scattering colour of fog inside this volume box.": "Warna sebaran kabut di dalam kotak volume ini.",
 	"Extra fog extinction density injected inside this box when Volumetric Fog is enabled.": "Kepadatan kabut tambahan yang disuntikkan ke dalam kotak saat Kabut Volumetrik aktif.",
-	"Soft falloff width near the box walls (0 = hard box edge, 0.5 = fades from centre).": "Lebar pemudaran lembut di tepi kotak (0 = tepi tajam, 0.5 = memudar dari pusat)."
+	"Soft falloff width near the box walls (0 = hard box edge, 0.5 = fades from centre).": "Lebar pemudaran lembut di tepi kotak (0 = tepi tajam, 0.5 = memudar dari pusat).",
+	"Anti-Aliasing": "Anti-Aliasing",
+	"TAA": "TAA",
+	"FXAA smooths edges in one pass; TAA uses motion vectors and sub-pixel jitter to remove shimmering on thin geometry and foliage": "FXAA menghaluskan tepi dalam satu pass; TAA memakai motion vector dan jitter sub-piksel untuk menghilangkan kedipan pada geometri tipis dan dedaunan",
+	"Motion Blur": "Motion Blur",
+	"Blurs fast camera pans and moving objects along per-pixel motion vectors": "Mengaburkan gerakan kamera cepat dan objek bergerak sepanjang motion vector per piksel",
+	"Motion Blur Strength": "Kekuatan Motion Blur",
+	"Max Blur Pixels": "Maksimal Piksel Blur"
 }

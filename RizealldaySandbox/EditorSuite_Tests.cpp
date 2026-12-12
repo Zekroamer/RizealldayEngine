@@ -24440,6 +24440,263 @@ TEST_CASE(Render, MotionVectorsMatchCameraReprojectionForStaticObject)
 			objActualDx, objExpectedDx));
 }
 
+TEST_CASE(Render, TaaConvergesStaticEdgeCloserThanFxaaAndMovingCubeHasNoGhost)
+{
+	using A = EditorSuiteTestAccess;
+
+	auto srgbToLinear = [](uint8_t b) -> float {
+		const float s = static_cast<float>(b) / 255.0f;
+		return (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+	};
+
+	auto captureGameViewRgba = [&](std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH) -> bool {
+		RenderTexture& viewRT = A::GameViewRT(s);
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		uint32_t rowPitch = 0;
+		RizeEngine::EndFrame();
+		RizeEngine::BeginFrame();
+		ID3D12GraphicsCommandList* cmdList = A::Dx(s)->GetCommandList();
+		s.RenderViewports(cmdList);
+		const bool recorded = viewRT.RecordReadback(cmdList, readback, rowPitch);
+		RizeEngine::EndFrame();
+		A::Dx(s)->SignalAndWaitFence();
+		RizeEngine::BeginFrame();
+		if (!recorded) return false;
+		outW = viewRT.GetWidth();
+		outH = viewRT.GetHeight();
+		outRgba.resize(static_cast<size_t>(outW) * outH * 4u);
+		const uint8_t* mapped = nullptr;
+		if (FAILED(readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&mapped))))) return false;
+		for (uint32_t y = 0; y < outH; ++y) {
+			std::memcpy(outRgba.data() + static_cast<size_t>(y) * outW * 4u, mapped + static_cast<size_t>(y) * rowPitch, static_cast<size_t>(outW) * 4u);
+		}
+		readback->Unmap(0, nullptr);
+		return true;
+	};
+
+	// Pure high-contrast static scene: 45-degree rotated white cube on pure black sky
+	PostProcessSettings& post = s.PostSettings();
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.fxaa = false;
+	post.antiAliasing = static_cast<int>(AntiAliasingMode::None);
+	post.motionBlur = false;
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.0f, 0.0f, 0.0f, 1.0f });
+	for (GameObject& existing : A::Objects(s)) {
+		if (existing.hasMesh) existing.isActive = false;
+	}
+
+	GameObject& cube = s.CreateCube("TaaEdgeCube", { 0.0f, 0.0f, 0.0f });
+	cube.scale = { 1.2f, 1.2f, 1.2f };
+	cube.rotation = { 0.0f, 0.0f, 0.52359878f }; // 30 deg diagonal edges inside viewport interior
+	cube.rotationQuat = Quaternion::FromEuler(cube.rotation);
+	cube.isLit = false;
+	cube.lightingType = 0;
+	cube.materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+	GameObject* cam = s.FindGameObjectByName("Main Camera", false);
+	REQUIRE(cam != nullptr);
+	cam->translation = { 0.0f, 0.0f, -6.0f };
+	cam->rotation = { 0.0f, 0.0f, 0.0f };
+	cam->rotationQuat = Quaternion::Identity();
+	A::GameCamera(s).orthographic = false;
+	s.Update(0.0f, RizeEngine::GetInput());
+
+	// 1. Build 16x supersampled linear reference (4x4 stratified sub-pixel grid)
+	const uint32_t w = A::GameViewRT(s).GetWidth();
+	const uint32_t h = A::GameViewRT(s).GetHeight();
+	std::vector<float> refLinear(static_cast<size_t>(w) * h, 0.0f);
+	std::vector<uint8_t> frame;
+	uint32_t fw = 0, fh = 0;
+	for (int sy = 0; sy < 4; ++sy) {
+		for (int sx = 0; sx < 4; ++sx) {
+			const float jx = (static_cast<float>(sx) + 0.5f) * 0.25f - 0.5f;
+			const float jy = (static_cast<float>(sy) + 0.5f) * 0.25f - 0.5f;
+			A::GameCamera(s).jitterNdc = { (2.0f * jx) / static_cast<float>(w), (-2.0f * jy) / static_cast<float>(h) };
+			REQUIRE(captureGameViewRgba(frame, fw, fh));
+			REQUIRE(fw == w && fh == h);
+			for (size_t i = 0; i < refLinear.size(); ++i) {
+				refLinear[i] += srgbToLinear(frame[i * 4u]) * (1.0f / 16.0f);
+			}
+		}
+	}
+	A::GameCamera(s).jitterNdc = { 0.0f, 0.0f };
+
+	// Capture AA=None baseline (for off bit-identical check) and FXAA
+	std::vector<uint8_t> offFrameA, fxaaFrame;
+	REQUIRE(captureGameViewRgba(offFrameA, fw, fh));
+	post.antiAliasing = static_cast<int>(AntiAliasingMode::FXAA);
+	post.fxaa = true;
+	REQUIRE(captureGameViewRgba(fxaaFrame, fw, fh));
+
+	// 2. Converge TAA over 24 static frames (3 full Halton-8 cycles)
+	post.antiAliasing = static_cast<int>(AntiAliasingMode::TAA);
+	post.fxaa = false;
+	A::ResetExposure(s);
+	std::vector<uint8_t> taaFrame;
+	for (int f = 0; f < 24; ++f) {
+		REQUIRE(captureGameViewRgba(taaFrame, fw, fh));
+	}
+	const double taaGpuMs = Profiler::GetInstance()->GetLastFrame().gpuFrameMs;
+
+	// Find diagonal edge pixels (0.20..0.80 coverage) and compare TAA vs FXAA against 16x SSAA reference
+	float bestTaaErr = 10.0f;
+	float fxaaErrAtBest = 0.0f;
+	double sumTaaErr = 0.0;
+	double sumFxaaErr = 0.0;
+	int edgeCandidates = 0;
+	for (uint32_t y = h / 8; y < (h * 7) / 8; ++y) {
+		for (uint32_t x = w / 8; x < (w * 7) / 8; ++x) {
+			const size_t idx = static_cast<size_t>(y) * w + x;
+			const float rawVal = srgbToLinear(offFrameA[idx * 4u]);
+			if (rawVal >= 0.05f && rawVal <= 0.95f) continue; // require genuine high-contrast binary edge pixel
+			const float ref = refLinear[idx];
+			if (ref < 0.20f || ref > 0.80f) continue;
+			++edgeCandidates;
+			const float taaVal = srgbToLinear(taaFrame[idx * 4u]);
+			const float fxaaVal = srgbToLinear(fxaaFrame[idx * 4u]);
+			const float taaErr = std::abs(taaVal - ref);
+			const float fxaaErr = std::abs(fxaaVal - ref);
+			sumTaaErr += taaErr;
+			sumFxaaErr += fxaaErr;
+			if (taaErr < bestTaaErr) {
+				bestTaaErr = taaErr;
+				fxaaErrAtBest = fxaaErr;
+			}
+		}
+	}
+	REQUIRE(edgeCandidates > 10);
+	const float meanTaaErr = static_cast<float>(sumTaaErr / edgeCandidates);
+	const float meanFxaaErr = static_cast<float>(sumFxaaErr / edgeCandidates);
+	CHECK_MSG(bestTaaErr <= (1.0f / 255.0f) + 1e-4f,
+		std::format("TAA static edge error {:.5f} must converge within 1/255 ({:.5f}) of 16x SSAA reference (meanTAA={:.4f}, meanFXAA={:.4f}, n={})",
+			bestTaaErr, 1.0f / 255.0f, meanTaaErr, meanFxaaErr, edgeCandidates));
+	CHECK_MSG(meanFxaaErr > meanTaaErr + 0.02f && fxaaErrAtBest > bestTaaErr + 0.01f,
+		std::format("FXAA error (atBest={:.5f}, mean={:.5f}) must be larger than TAA error (best={:.5f}, mean={:.5f})",
+			fxaaErrAtBest, meanFxaaErr, bestTaaErr, meanTaaErr));
+
+	// 3. Moving cube ghosting test: move rightward for 6 frames, stop at x=0 for 2 frames, verify trail <= 2 px
+	cube.rotation = { 0.0f, 0.0f, 0.0f };
+	cube.rotationQuat = Quaternion::Identity();
+	cube.scale = { 1.6f, 1.6f, 1.6f };
+	A::ResetExposure(s);
+	for (int step = 0; step < 6; ++step) {
+		cube.translation = { -1.5f + 0.3f * static_cast<float>(step), 0.0f, 0.0f };
+		s.Update(0.0f, RizeEngine::GetInput());
+		REQUIRE(captureGameViewRgba(taaFrame, fw, fh));
+	}
+	// Stop at final position (x = 0.0) and settle for 2 frames
+	cube.translation = { 0.0f, 0.0f, 0.0f };
+	s.Update(0.0f, RizeEngine::GetInput());
+	REQUIRE(captureGameViewRgba(taaFrame, fw, fh));
+	REQUIRE(captureGameViewRgba(taaFrame, fw, fh));
+
+	// Measure exact true left edge of stopped cube without TAA
+	post.antiAliasing = static_cast<int>(AntiAliasingMode::None);
+	std::vector<uint8_t> stoppedNoAa;
+	REQUIRE(captureGameViewRgba(stoppedNoAa, fw, fh));
+	const uint32_t midY = h / 2;
+	uint32_t trueLeftEdge = w;
+	for (uint32_t x = 0; x < w; ++x) {
+		if (stoppedNoAa[(static_cast<size_t>(midY) * w + x) * 4u] > 128) {
+			trueLeftEdge = x;
+			break;
+		}
+	}
+	REQUIRE(trueLeftEdge > 40 && trueLeftEdge < w - 40);
+	uint32_t ghostPixels = 0;
+	for (uint32_t dist = 1; dist <= 60; ++dist) {
+		const uint8_t px = taaFrame[(static_cast<size_t>(midY) * w + (trueLeftEdge - dist)) * 4u];
+		if (px > 8) ghostPixels = dist;
+	}
+	CHECK_MSG(ghostPixels <= 2u,
+		std::format("stopped moving cube must not leave ghost trail > 2 px (found {} px behind left edge x={})",
+			ghostPixels, trueLeftEdge));
+
+	// 4. Camera motion blur: panning camera with motionBlur=true smears cube edge along horizontal velocity
+	post.antiAliasing = static_cast<int>(AntiAliasingMode::None);
+	post.fxaa = false;
+	post.motionBlur = true;
+	post.motionBlurStrength = 1.0f;
+	post.motionBlurMaxPx = 24.0f;
+	A::ResetExposure(s);
+	cam->translation = { 0.0f, 0.0f, -6.0f };
+	s.Update(0.0f, RizeEngine::GetInput());
+	std::vector<uint8_t> mbFrame;
+	REQUIRE(captureGameViewRgba(mbFrame, fw, fh)); // seed frame 1
+	cam->translation = { 0.35f, 0.0f, -6.0f };
+	s.Update(0.0f, RizeEngine::GetInput());
+	REQUIRE(captureGameViewRgba(mbFrame, fw, fh)); // blurred frame 2
+	const double mbGpuMs = Profiler::GetInstance()->GetLastFrame().gpuFrameMs;
+	uint32_t grayBandPx = 0;
+	for (uint32_t x = 0; x < w; ++x) {
+		const uint8_t r = mbFrame[(static_cast<size_t>(midY) * w + x) * 4u];
+		if (r > 12 && r < 243) ++grayBandPx;
+	}
+	CHECK_MSG(grayBandPx >= 12u,
+		std::format("camera pan with Motion Blur on must smear high-contrast edges (found {} mid-gray transition px)", grayBandPx));
+
+	// 5. Off -> bit-identical to earlier AA=None / MotionBlur=false capture
+	post.motionBlur = false;
+	post.antiAliasing = static_cast<int>(AntiAliasingMode::None);
+	post.fxaa = false;
+	cube.translation = { 0.0f, 0.0f, 0.0f };
+	cube.scale = { 1.2f, 1.2f, 1.2f };
+	cube.rotation = { 0.0f, 0.0f, 0.52359878f };
+	cube.rotationQuat = Quaternion::FromEuler(cube.rotation);
+	cam->translation = { 0.0f, 0.0f, -6.0f };
+	s.Update(0.0f, RizeEngine::GetInput());
+	std::vector<uint8_t> offFrameB;
+	REQUIRE(captureGameViewRgba(offFrameB, fw, fh));
+	int maxOffDiff = 0;
+	for (size_t i = 0; i < offFrameA.size(); ++i) {
+		maxOffDiff = (std::max)(maxOffDiff, std::abs(static_cast<int>(offFrameA[i]) - static_cast<int>(offFrameB[i])));
+	}
+	CHECK_MSG(maxOffDiff == 0, std::format("TAA/MotionBlur off must be bit-identical (maxDiff={})", maxOffDiff));
+
+	Log::GetInstance()->logOutput(std::format(
+		"[Ticket25] TAA edgeErr={:.5f} (FXAA={:.5f}), ghostPx={}, mbGrayPx={}, taaGpuMs={:.3f}, mbGpuMs={:.3f}\n",
+		bestTaaErr, fxaaErrAtBest, ghostPixels, grayBandPx, taaGpuMs, mbGpuMs));
+}
+
+TEST_CASE(Render, AntiAliasingAndMotionBlurSerializationAndLegacyFxaa)
+{
+	const std::filesystem::path dir = EditorSuiteTestAccess::TempRoot() / "taa_serialize";
+	std::filesystem::create_directories(dir);
+	const std::filesystem::path sceneFile = dir / "taa_test.scene.json";
+
+	PostProcessSettings& post = s.PostSettings();
+	post.enabled = true;
+	post.antiAliasing = static_cast<int>(AntiAliasingMode::TAA);
+	post.fxaa = false;
+	post.motionBlur = true;
+	post.motionBlurStrength = 0.75f;
+	post.motionBlurMaxPx = 18.0f;
+	REQUIRE(s.SaveScene(sceneFile.string()));
+
+	s.NewScene();
+	CHECK(s.PostSettings().EffectiveAntiAliasing() == AntiAliasingMode::FXAA); // default stays FXAA
+	CHECK(!s.PostSettings().motionBlur);
+
+	REQUIRE(s.LoadScene(sceneFile.string()));
+	CHECK(s.PostSettings().EffectiveAntiAliasing() == AntiAliasingMode::TAA);
+	CHECK(s.PostSettings().motionBlur);
+	CHECK_NEAR(s.PostSettings().motionBlurStrength, 0.75f, 1e-4f);
+	CHECK_NEAR(s.PostSettings().motionBlurMaxPx, 18.0f, 1e-4f);
+
+	// Legacy scene JSON without "antiAliasing" key respects "fxaa": false -> None
+	const std::filesystem::path legacyFile = dir / "legacy_fxaa.scene.json";
+	{
+		std::ofstream out(legacyFile, std::ios::trunc);
+		out << R"({"version":1,"postProcess":{"enabled":true,"fxaa":false},"objects":[]})";
+	}
+	REQUIRE(s.LoadScene(legacyFile.string()));
+	CHECK(s.PostSettings().EffectiveAntiAliasing() == AntiAliasingMode::None);
+}
+
 int EditorSuite::RunSelfTests(const std::string& filter)
 {
 	namespace fs = std::filesystem;

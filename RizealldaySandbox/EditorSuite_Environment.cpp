@@ -75,7 +75,24 @@ void EditorSuite::DrawPostProcessSettingsUI()
 	changed |= ImGui::ColorEdit3(TrId("Tint"), &post.tint.x);
 	changed |= ImGui::DragFloat(TrId("Vignette"), &post.vignette, 0.01f, 0.0f, 1.0f);
 	changed |= ImGui::DragFloat(TrId("Letterbox"), &post.letterbox, 0.002f, 0.0f, 0.45f);
-	changed |= ImGui::Checkbox(TrId("FXAA"), &post.fxaa);
+	{
+		int aaMode = static_cast<int>(post.EffectiveAntiAliasing());
+		const char* aaItems[3] = { Tr("None"), Tr("FXAA"), Tr("TAA") };
+		if (ImGui::Combo(TrId("Anti-Aliasing"), &aaMode, aaItems, 3)) {
+			post.antiAliasing = aaMode;
+			post.fxaa = (aaMode == static_cast<int>(AntiAliasingMode::FXAA));
+			changed = true;
+		}
+		ImGui::SetItemTooltip("%s", Tr("FXAA smooths edges in one pass; TAA uses motion vectors and sub-pixel jitter to remove shimmering on thin geometry and foliage"));
+	}
+	changed |= ImGui::Checkbox(TrId("Motion Blur"), &post.motionBlur);
+	ImGui::SetItemTooltip("%s", Tr("Blurs fast camera pans and moving objects along per-pixel motion vectors"));
+	if (post.motionBlur) {
+		ImGui::Indent();
+		changed |= ImGui::DragFloat(TrId("Motion Blur Strength"), &post.motionBlurStrength, 0.02f, 0.0f, 2.0f, "%.2f");
+		changed |= ImGui::DragFloat(TrId("Max Blur Pixels"), &post.motionBlurMaxPx, 0.5f, 1.0f, 64.0f, "%.1f px");
+		ImGui::Unindent();
+	}
 	changed |= ImGui::Checkbox(TrId("Ambient Occlusion"), &post.ssao);
 	changed |= ImGui::Checkbox(TrId("Ambient Only AO"), &post.aoOnlyAmbient);
 	ImGui::SetItemTooltip("%s", Tr("Darkens only ambient and sky light, preserving direct sunlight and emissive surfaces"));

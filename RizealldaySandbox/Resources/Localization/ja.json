@@ -2205,5 +2205,12 @@
 	"Local Scattering": "ローカルライト散乱の強さ",
 	"Scattering colour of fog inside this volume box.": "このボリュームボックス内の霧の散乱色。",
 	"Extra fog extinction density injected inside this box when Volumetric Fog is enabled.": "ボリューメトリックフォグ有効時にこのボックス内へ追加する霧の密度。",
-	"Soft falloff width near the box walls (0 = hard box edge, 0.5 = fades from centre).": "ボックス境界のフェード幅（0 = くっきり境界、0.5 = 中心から減衰）。"
+	"Soft falloff width near the box walls (0 = hard box edge, 0.5 = fades from centre).": "ボックス境界のフェード幅（0 = くっきり境界、0.5 = 中心から減衰）。",
+	"Anti-Aliasing": "アンチエイリアシング",
+	"TAA": "TAA",
+	"FXAA smooths edges in one pass; TAA uses motion vectors and sub-pixel jitter to remove shimmering on thin geometry and foliage": "FXAA は 1 パスで輪郭を滑らかにします。TAA はモーションベクターとサブピクセルジッターで細い形状や葉のちらつきを除去します",
+	"Motion Blur": "モーションブラー",
+	"Blurs fast camera pans and moving objects along per-pixel motion vectors": "高速なカメラパンや移動するオブジェクトをピクセル毎のモーションベクターに沿ってぼかします",
+	"Motion Blur Strength": "モーションブラー強度",
+	"Max Blur Pixels": "最大ブラーピクセル"
 }

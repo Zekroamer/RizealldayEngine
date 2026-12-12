@@ -75,6 +75,7 @@ void EditorSuite::EnsureShaderOwnersRegistered()
 		  "Post.BloomUp.PS.hlsl", "Post.Ssao.PS.hlsl", "Post.SsaoBlur.PS.hlsl",
 		  "Post.DofDown.PS.hlsl", "Post.DofGather.PS.hlsl", "Post.DofComposite.PS.hlsl",
 		  "Post.Ssr.PS.hlsl", "Post.SsrComposite.PS.hlsl", "Post.Sss.PS.hlsl",
+		  "Post.Taa.PS.hlsl", "Post.MotionBlur.PS.hlsl",
 		  "Post.AutoExposureHistogram.CS.hlsl", "Post.AutoExposureAdapt.CS.hlsl",
 		  "ScreenEffect.RadialBlur.PS.hlsl", "ScreenEffect.Slash.PS.hlsl", "ScreenGraph.hlsli" },
 		[this, deferAll](const fs::path& dir, std::string* error) {

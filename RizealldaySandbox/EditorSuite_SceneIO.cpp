@@ -200,7 +200,9 @@ void EditorSuite::WriteSceneSettingsJson(void* outJson) const
 	post["enabled"] = postSettings_.enabled;
 	post["toneMapping"] = postSettings_.toneMapping;
 	post["bloom"] = postSettings_.bloom;
-	post["fxaa"] = postSettings_.fxaa;
+	const AntiAliasingMode aaMode = postSettings_.EffectiveAntiAliasing();
+	post["fxaa"] = (aaMode == AntiAliasingMode::FXAA);
+	post["antiAliasing"] = static_cast<int>(aaMode);
 	post["exposure"] = Num(postSettings_.exposure);
 	post["bloomThreshold"] = Num(postSettings_.bloomThreshold);
 	post["bloomIntensity"] = Num(postSettings_.bloomIntensity);
@@ -252,6 +254,9 @@ void EditorSuite::WriteSceneSettingsJson(void* outJson) const
 	post["volumetricDistance"] = Num(postSettings_.volumetricDistance);
 	post["volumetricSunScattering"] = Num(postSettings_.volumetricSunScattering);
 	post["volumetricLocalScattering"] = Num(postSettings_.volumetricLocalScattering);
+	post["motionBlur"] = postSettings_.motionBlur;
+	post["motionBlurStrength"] = Num(postSettings_.motionBlurStrength);
+	post["motionBlurMaxPx"] = Num(postSettings_.motionBlurMaxPx);
 	// The scene's own screen effects, in drawing order (a graph also by GUID, so a moved file is still found)
 	if (!sceneScreenEffects_.empty()) {
 		Json list = Json::array();
@@ -637,6 +642,14 @@ void EditorSuite::ReadSceneSettingsJson(const void* json)
 		SceneJson::Read(*post, "toneMapping", postSettings_.toneMapping);
 		SceneJson::Read(*post, "bloom", postSettings_.bloom);
 		SceneJson::Read(*post, "fxaa", postSettings_.fxaa);
+		int savedAa = -1;
+		if (SceneJson::Read(*post, "antiAliasing", savedAa)) {
+			savedAa = std::clamp(savedAa, 0, 2);
+			postSettings_.antiAliasing = savedAa;
+			postSettings_.fxaa = (savedAa == static_cast<int>(AntiAliasingMode::FXAA));
+		} else {
+			postSettings_.antiAliasing = -1;
+		}
 		SceneJson::Read(*post, "exposure", postSettings_.exposure);
 		SceneJson::Read(*post, "bloomThreshold", postSettings_.bloomThreshold);
 		SceneJson::Read(*post, "bloomIntensity", postSettings_.bloomIntensity);
@@ -688,6 +701,9 @@ void EditorSuite::ReadSceneSettingsJson(const void* json)
 		SceneJson::Read(*post, "volumetricDistance", postSettings_.volumetricDistance);
 		SceneJson::Read(*post, "volumetricSunScattering", postSettings_.volumetricSunScattering);
 		SceneJson::Read(*post, "volumetricLocalScattering", postSettings_.volumetricLocalScattering);
+		SceneJson::Read(*post, "motionBlur", postSettings_.motionBlur);
+		SceneJson::Read(*post, "motionBlurStrength", postSettings_.motionBlurStrength);
+		SceneJson::Read(*post, "motionBlurMaxPx", postSettings_.motionBlurMaxPx);
 		if (const Json* list = SceneJson::Find(*post, "screenEffects"); list && list->is_array()) {
 			for (const Json& item : *list) {
 				if (!item.is_object() || sceneScreenEffects_.size() >= PostProcess::kMaxStackEffects) continue;

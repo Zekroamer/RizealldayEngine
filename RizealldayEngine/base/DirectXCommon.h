@@ -12,8 +12,8 @@ class DirectXCommon
 public:
 	// Descriptor Heap Capacities:
 	// RTV Heap (80): [0..1] SwapChain (sRGB, 3D), [2] Scene RT, [3] Game RT, [4] Asset Preview RT,
-	//                [6..7] SwapChain (UNORM, ImGui), [8..10] HDR Scene/Game/Preview, [12..27] PostProcess,
-	//                [28..43] Scene PostProcess, [44..49] Scene/Game G-buffer (normal + ambient)
+	//                [6..7] SwapChain (UNORM, ImGui), [8..10] HDR Scene/Game/Preview, [12..29] PostProcess,
+	//                [30..47] Scene PostProcess, [48..53] Scene/Game G-buffer (normal + ambient + motion)
 	// DSV Heap (24): [0] Main Depth, [1] Scene Depth, [2] Game Depth, [3] ShadowMap DSV, [4] Asset Preview Depth,
 	//                [5..7] HDR Scene/Game/Preview Depth, [8..9] Scene/Game Character Depth Prepass,
 	//                [10] Spot Shadow Atlas DSV, [11..16] Point Shadow Cube Face DSVs
@@ -32,8 +32,8 @@ public:
 	static constexpr uint32_t kSpotShadowDsvIndex = 10;        // 2x2 spot shadow atlas
 	static constexpr uint32_t kPointShadowDsvBaseIndex = 11;   // [11..16] 6 faces of point shadow cube
 	static constexpr uint32_t kPostRtvBaseIndex = 12;
-	static constexpr uint32_t kScenePostRtvBaseIndex = 28; // the Scene view's own PostProcess (editor preview)
-	static constexpr uint32_t kSceneGbufferRtvBaseIndex = 44; // [44..45] Scene normal/ambient, [46..47] Game normal/ambient
+	static constexpr uint32_t kScenePostRtvBaseIndex = 30; // the Scene view's own PostProcess (editor preview)
+	static constexpr uint32_t kSceneGbufferRtvBaseIndex = 48; // [48..50] Scene normal/ambient/motion, [51..53] Game normal/ambient/motion
 	static constexpr uint32_t kMaxDsvDescriptors = 24;
 	static constexpr uint32_t kMaxSrvDescriptors = 1024;
 	static constexpr uint32_t kFixedSrvBegin = 128;

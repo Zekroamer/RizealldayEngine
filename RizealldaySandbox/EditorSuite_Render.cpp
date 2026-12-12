@@ -775,7 +775,7 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		if (lights_) lights_->SetView(camera, target.GetWidth(), target.GetHeight());
 	};
 	const auto setPostCamera = [&](PostProcess& post, const Camera& camera) {
-		const Matrix4x4& proj = camera.GetProjectionMatrix();
+		const Matrix4x4& proj = camera.GetUnjitteredProjectionMatrix();
 		const bool perspective = (proj.m[3][3] == 0.0f);
 		post.SetCamera(1.0f / proj.m[0][0], 1.0f / proj.m[1][1], camera.nearClip, camera.farClip, perspective);
 		const Matrix4x4& view = camera.GetViewMatrix();
@@ -829,7 +829,52 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 				}
 			}
 		}
-		post.SetViewInfo(camera.translation, camFwd, Mathematics::Inverse(vp), sunDir, sunUv, sunVisible);
+		const Matrix4x4& unjitteredVp = camera.GetUnjitteredViewProjectionMatrix();
+		const Matrix4x4 invUnjitteredVp = Mathematics::Inverse(unjitteredVp);
+		post.SetViewInfo(camera.translation, camFwd, invUnjitteredVp, sunDir, sunUv, sunVisible);
+		post.SetTemporalMatrices(camera.GetPrevUnjitteredViewProjectionMatrix(), invUnjitteredVp);
+	};
+	// Halton(2, 3) 8-sample sub-pixel projection jitter + camera-cut TAA history reset (Ticket 25)
+	const auto applyTaaJitter = [&](Camera& camera, PostProcess& post, const RenderTexture& target, uint32_t viewIdx, bool enableTaa) {
+		if (!enableTaa || camera.orthographic || target.GetWidth() == 0 || target.GetHeight() == 0) {
+			if (taaJitterApplied_[viewIdx]) {
+				camera.jitterNdc = { 0.0f, 0.0f };
+				camera.Update();
+				taaJitterApplied_[viewIdx] = false;
+			}
+			hasLastTaaCam_[viewIdx] = false;
+			return;
+		}
+		const Matrix4x4& v = camera.GetViewMatrix();
+		Vector3 fwd{ v.m[0][2], v.m[1][2], v.m[2][2] };
+		const float fLen = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z);
+		if (fLen > 1e-6f) fwd = { fwd.x / fLen, fwd.y / fLen, fwd.z / fLen };
+		if (hasLastTaaCam_[viewIdx]) {
+			const float dx = camera.translation.x - lastTaaCamPos_[viewIdx].x;
+			const float dy = camera.translation.y - lastTaaCamPos_[viewIdx].y;
+			const float dz = camera.translation.z - lastTaaCamPos_[viewIdx].z;
+			const float distSq = dx * dx + dy * dy + dz * dz;
+			const float dotFwd = fwd.x * lastTaaCamFwd_[viewIdx].x + fwd.y * lastTaaCamFwd_[viewIdx].y + fwd.z * lastTaaCamFwd_[viewIdx].z;
+			if (distSq > 25.0f || dotFwd < 0.7f) {
+				post.ResetTaaHistory();
+				camera.ResetPreviousViewProjection();
+				taaFrameIndex_[viewIdx] = 0;
+			}
+		}
+		lastTaaCamPos_[viewIdx] = camera.translation;
+		lastTaaCamFwd_[viewIdx] = fwd;
+		hasLastTaaCam_[viewIdx] = true;
+
+		const uint32_t sampleIdx = (taaFrameIndex_[viewIdx] % 8u) + 1u;
+		const float jx = HaltonSequence(sampleIdx, 2u) - 0.5f;
+		const float jy = HaltonSequence(sampleIdx, 3u) - 0.5f;
+		camera.jitterNdc = {
+			(2.0f * jx) / static_cast<float>(target.GetWidth()),
+			(-2.0f * jy) / static_cast<float>(target.GetHeight())
+		};
+		camera.Update();
+		taaJitterApplied_[viewIdx] = true;
+		++taaFrameIndex_[viewIdx];
 	};
 	// Auto-focus: track the focusObject's view-space depth smoothly on real time
 	if (postSettings_.enabled && postSettings_.dof && postSettings_.focusObject != 0 && gameCamera_) {
@@ -870,6 +915,8 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	editorCamera_.debugViewMode = static_cast<uint32_t>(activeViewMode);
 	editorCamera_.aspectRatio = sceneViewAspect_;
 	editorCamera_.Update();
+	const bool sceneTaaActive = scenePostPreview_ && look.enabled && (look.EffectiveAntiAliasing() == AntiAliasingMode::TAA) && (activeViewMode == SceneGbuffer::ViewMode::Lit);
+	applyTaaJitter(editorCamera_, scenePostProcess_, editSceneRT_, 0, sceneTaaActive);
 	prepareView(editorCamera_, editSceneRT_);
 	Object3d::StaticSetViewTextures(RenderCharacterDepthPrepass(cmdList, editorCamera_, editSceneRT_, 0, true));
 	editSceneRT_.BeginRender();
@@ -880,6 +927,12 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	DrawDecals(cmdList, editorCamera_, editSceneRT_, 0);
 	commitViewMotion(0);
 	if (showGrid_) {
+		// Editor grid and gizmos must never jitter even when Scene View TAA preview is enabled
+		const Vector2 savedSceneJitter = editorCamera_.jitterNdc;
+		if (taaJitterApplied_[0]) {
+			editorCamera_.jitterNdc = { 0.0f, 0.0f };
+			editorCamera_.Update();
+		}
 		// Depth-tested ground grid: hidden behind scene geometry, unlike an ImGui overlay.
 		// Lifted slightly above y = 0 so it does not z-fight with a ground plane at the origin.
 		const Vector3 gridCenter = { editorCamera_.translation.x, 0.002f, editorCamera_.translation.z };
@@ -888,6 +941,10 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 			{ 0.85f, 0.25f, 0.25f, 0.85f },  // X axis (z = 0)
 			{ 0.25f, 0.45f, 0.90f, 0.85f }); // Z axis (x = 0)
 		PrimitiveDrawer::GetInstance()->Render(cmdList, editorCamera_);
+		if (taaJitterApplied_[0]) {
+			editorCamera_.jitterNdc = savedSceneJitter;
+			editorCamera_.Update();
+		}
 	}
 	DrawEffects(cmdList, editorCamera_, editSceneRT_);
 	editSceneRT_.EndRender();
@@ -937,6 +994,11 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	}
 	editViewRT_.EndRender();
 	editorCamera_.CommitPreviousViewProjection();
+	if (taaJitterApplied_[0]) {
+		editorCamera_.jitterNdc = { 0.0f, 0.0f };
+		editorCamera_.Update();
+		taaJitterApplied_[0] = false;
+	}
 	}
 	Profiler::GetInstance()->EndGpu(cmdList, sceneViewScope);
 
@@ -951,6 +1013,8 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	RIZE_PROFILE_CPU("Record Game View");
 	D3D12_GPU_DESCRIPTOR_HANDLE gameOpaqueViewTable = neutralViewTable;
 	if (gameCamera_) {
+		const bool gameTaaActive = look.enabled && (look.EffectiveAntiAliasing() == AntiAliasingMode::TAA);
+		applyTaaJitter(*gameCamera_, postProcess_, gameSceneRT_, 1, gameTaaActive);
 		prepareView(*gameCamera_, gameSceneRT_);
 		setPostCamera(postProcess_, *gameCamera_);
 		gameOpaqueViewTable = RenderCharacterDepthPrepass(cmdList, *gameCamera_, gameSceneRT_, 1, !sceneViewRenderedThisFrame_);
@@ -1017,7 +1081,14 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	}
 	UIRenderer::GetInstance()->Render(cmdList, sceneState_ != EditorSceneState::Edit || IsStandaloneMode());
 	gameViewRT_.EndRender();
-	if (gameCamera_) gameCamera_->CommitPreviousViewProjection();
+	if (gameCamera_) {
+		gameCamera_->CommitPreviousViewProjection();
+		if (taaJitterApplied_[1]) {
+			gameCamera_->jitterNdc = { 0.0f, 0.0f };
+			gameCamera_->Update();
+			taaJitterApplied_[1] = false;
+		}
+	}
 	}
 	Profiler::GetInstance()->EndGpu(cmdList, gameViewScope);
 
@@ -1095,6 +1166,8 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 		gameCamera_->debugViewMode = 0;
 		gameCamera_->aspectRatio = ViewAspect(static_cast<float>(dxCommon_->GetClientWidth()), static_cast<float>(dxCommon_->GetClientHeight()), gameCamera_->aspectRatio);
 		gameCamera_->Update();
+		const bool gameTaaActive = look.enabled && (look.EffectiveAntiAliasing() == AntiAliasingMode::TAA);
+		applyTaaJitter(*gameCamera_, postProcess_, gameSceneRT_, 1, gameTaaActive);
 		prepareView(*gameCamera_, gameSceneRT_);
 		setPostCamera(postProcess_, *gameCamera_);
 		releaseOpaqueViewTable = RenderCharacterDepthPrepass(cmdList, *gameCamera_, gameSceneRT_, 1, true);
@@ -1154,7 +1227,14 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 	}
 	DrawGameUI(static_cast<float>(dxCommon_->GetClientWidth()), static_cast<float>(dxCommon_->GetClientHeight()));
 	UIRenderer::GetInstance()->Render(cmdList);
-	if (gameCamera_) gameCamera_->CommitPreviousViewProjection();
+	if (gameCamera_) {
+		gameCamera_->CommitPreviousViewProjection();
+		if (taaJitterApplied_[1]) {
+			gameCamera_->jitterNdc = { 0.0f, 0.0f };
+			gameCamera_->Update();
+			taaJitterApplied_[1] = false;
+		}
+	}
 #endif
 }
 
@@ -1182,10 +1262,14 @@ bool EditorSuite::IsScreenCaptured() const
 void EditorSuite::ResetExposure()
 {
 	postProcess_.ResetExposure();
+	postProcess_.ResetTaaHistory();
 #ifdef USE_IMGUI
 	scenePostProcess_.ResetExposure();
+	scenePostProcess_.ResetTaaHistory();
 #endif
 	ResetVolumetricFogHistory();
+	taaFrameIndex_[0] = taaFrameIndex_[1] = 0;
+	hasLastTaaCam_[0] = hasLastTaaCam_[1] = false;
 	editorCamera_.ResetPreviousViewProjection();
 	if (gameCamera_) gameCamera_->ResetPreviousViewProjection();
 	for (auto& obj : gameObjects_) {
@@ -1312,6 +1396,7 @@ bool EditorSuite::NeedsReleaseSceneGbuffer() const
 	if (postProcess_.AnyEffectReadsNormals()
 		|| (postSettings_.enabled && postSettings_.ssao && postSettings_.aoOnlyAmbient)
 		|| (postSettings_.enabled && postSettings_.ssr)
+		|| (postSettings_.enabled && (postSettings_.EffectiveAntiAliasing() == AntiAliasingMode::TAA || postSettings_.motionBlur))
 		|| ScanSceneSubsurface().active) {
 		return true;
 	}

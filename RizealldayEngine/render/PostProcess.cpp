@@ -20,6 +20,7 @@ PostProcess::~PostProcess()
 	ReleaseTarget(dofNear_);
 	ReleaseTarget(dofFar_);
 	ReleaseTarget(ssr_);
+	for (Target& t : taaHistory_) ReleaseTarget(t);
 	if (historyTex_) dxCommon_->DeferRelease(historyTex_);
 	if (capturedTex_) dxCommon_->DeferRelease(capturedTex_);
 	if (ssaoPass_) dxCommon_->DeferRelease(ssaoPass_);
@@ -30,6 +31,8 @@ PostProcess::~PostProcess()
 	if (ssrPass_) dxCommon_->DeferRelease(ssrPass_);
 	if (ssrComposite_) dxCommon_->DeferRelease(ssrComposite_);
 	if (sssPass_) dxCommon_->DeferRelease(sssPass_);
+	if (taaPass_) dxCommon_->DeferRelease(taaPass_);
+	if (motionBlurPass_) dxCommon_->DeferRelease(motionBlurPass_);
 	for (auto& [file, pso] : effectPsos_) {
 		if (pso) dxCommon_->DeferRelease(pso);
 	}
@@ -91,6 +94,8 @@ void PostProcess::Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t 
 	ssrPass_ = CreatePso(compile(L"shaders/Post.Ssr.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	ssrComposite_ = CreatePso(compile(L"shaders/Post.SsrComposite.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	sssPass_ = CreatePso(compile(L"shaders/Post.Sss.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
+	taaPass_ = CreatePso(compile(L"shaders/Post.Taa.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
+	motionBlurPass_ = CreatePso(compile(L"shaders/Post.MotionBlur.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	CreateAutoExposureResources(dxc);
 
 	// 1x1x1 neutral Texture3D fallback so Post.Composite's Texture3D t5 always has a dimension-matched SRV bound
@@ -244,6 +249,10 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	if (!ssrComposite) return false;
 	auto sss = dxc->TryCompileShader(shaderDir + L"/Post.Sss.PS.hlsl", L"ps_6_0", error);
 	if (!sss) return false;
+	auto taa = dxc->TryCompileShader(shaderDir + L"/Post.Taa.PS.hlsl", L"ps_6_0", error);
+	if (!taa) return false;
+	auto motionBlur = dxc->TryCompileShader(shaderDir + L"/Post.MotionBlur.PS.hlsl", L"ps_6_0", error);
+	if (!motionBlur) return false;
 	auto histCs = dxc->TryCompileShader(shaderDir + L"/Post.AutoExposureHistogram.CS.hlsl", L"cs_6_0", error);
 	if (!histCs) return false;
 	auto adaptCs = dxc->TryCompileShader(shaderDir + L"/Post.AutoExposureAdapt.CS.hlsl", L"cs_6_0", error);
@@ -263,6 +272,8 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	auto freshSsr = CreatePso(ssr.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
 	auto freshSsrComposite = CreatePso(ssrComposite.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
 	auto freshSss = CreatePso(sss.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
+	auto freshTaa = CreatePso(taa.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
+	auto freshMotionBlur = CreatePso(motionBlur.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> freshHistPso, freshAdaptPso;
 	if (autoExposureRootSignature_) {
 		D3D12_COMPUTE_PIPELINE_STATE_DESC csDesc{};
@@ -280,7 +291,8 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	}
 	if (!freshCompositeFinal || !freshCompositeTemp || !freshCompositeToEffect || !freshFxaaFinal ||
 		!freshBloomDown || !freshBloomUp || !freshSsao || !freshSsaoBlur ||
-		!freshDofDown || !freshDofGather || !freshDofComposite || !freshSsr || !freshSsrComposite || !freshSss) {
+		!freshDofDown || !freshDofGather || !freshDofComposite || !freshSsr || !freshSsrComposite || !freshSss ||
+		!freshTaa || !freshMotionBlur) {
 		if (error) *error = "CreateGraphicsPipelineState failed for PostProcess.";
 		return false;
 	}
@@ -318,6 +330,8 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	retire(ssrPass_);
 	retire(ssrComposite_);
 	retire(sssPass_);
+	retire(taaPass_);
+	retire(motionBlurPass_);
 	if (freshHistPso) { retire(autoExposureHistPso_); autoExposureHistPso_ = std::move(freshHistPso); }
 	if (freshAdaptPso) { retire(autoExposureAdaptPso_); autoExposureAdaptPso_ = std::move(freshAdaptPso); }
 	vertexShader_ = std::move(vs);
@@ -335,6 +349,8 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	ssrPass_ = std::move(freshSsr);
 	ssrComposite_ = std::move(freshSsrComposite);
 	sssPass_ = std::move(freshSss);
+	taaPass_ = std::move(freshTaa);
+	motionBlurPass_ = std::move(freshMotionBlur);
 
 	// Retire every cached screen effect PSO: file effects swap in place; graph effects clear so the editor rebuilds them
 	for (auto it = effectPsos_.begin(); it != effectPsos_.end();) {
@@ -521,6 +537,9 @@ void PostProcess::Resize(uint32_t width, uint32_t height)
 	CreateTarget(dofNear_, rtv++, halfWidth, halfHeight, DirectXCommon::kSceneColorFormat);
 	CreateTarget(dofFar_, rtv++, halfWidth, halfHeight, DirectXCommon::kSceneColorFormat);
 	CreateTarget(ssr_, rtv++, halfWidth, halfHeight, DirectXCommon::kSceneColorFormat);
+	CreateTarget(taaHistory_[0], rtv++, width, height, DirectXCommon::kSceneColorFormat);
+	CreateTarget(taaHistory_[1], rtv++, width, height, DirectXCommon::kSceneColorFormat);
+	taaHistoryValid_ = false;
 }
 
 void PostProcess::BeginPass(ID3D12GraphicsCommandList* cmdList, Target& target, bool clear)
@@ -912,6 +931,56 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 		source = dofOut.srv;
 	}
 
+	// Temporal Anti-Aliasing (Ticket 25): HDR resolve with Catmull-Rom history + YCoCg variance clipping
+	const AntiAliasingMode aaMode = settings.EffectiveAntiAliasing();
+	const bool taaActive = settings.enabled && (aaMode == AntiAliasingMode::TAA) && cameraPerspective_
+		&& taaPass_ && taaHistory_[0].resource && taaHistory_[1].resource;
+	if (taaActive) {
+		const uint32_t readIdx = taaHistoryIdx_;
+		const uint32_t writeIdx = 1u - readIdx;
+		Constants taaPass = constants;
+		if (hasTemporalMatrices_) {
+			taaPass.invViewProj = invUnjitteredVP_;
+			std::memcpy(taaPass.params, &prevUnjitteredVP_, sizeof(Matrix4x4));
+		} else {
+			Matrix4x4 id{};
+			id.m[0][0] = id.m[1][1] = id.m[2][2] = id.m[3][3] = 1.0f;
+			std::memcpy(taaPass.params, &id, sizeof(Matrix4x4));
+		}
+		taaPass.params[16] = taaHistoryValid_ ? 1.0f : 0.0f;
+
+		D3D12_GPU_DESCRIPTOR_HANDLE taaExtra[kScreenEffectTextures + 1] = {};
+		taaExtra[0] = taaHistory_[readIdx].srv;
+		BeginPass(cmdList, taaHistory_[writeIdx], false);
+		DrawFullscreen(cmdList, taaPass_.Get(), taaPass, source, source, depth, taaExtra);
+		EndPass(cmdList, taaHistory_[writeIdx]);
+		source = taaHistory_[writeIdx].srv;
+		taaHistoryIdx_ = writeIdx;
+		taaHistoryValid_ = true;
+	} else {
+		taaHistoryValid_ = false;
+	}
+
+	// Camera & per-object Motion Blur (Ticket 25): runs in HDR along RG16F motion vectors before bloom
+	if (settings.enabled && settings.motionBlur && settings.motionBlurStrength > 0.001f && settings.motionBlurMaxPx > 0.5f && motionBlurPass_) {
+		Constants mbPass = constants;
+		if (hasTemporalMatrices_) {
+			mbPass.invViewProj = invUnjitteredVP_;
+			std::memcpy(mbPass.params, &prevUnjitteredVP_, sizeof(Matrix4x4));
+		} else {
+			Matrix4x4 id{};
+			id.m[0][0] = id.m[1][1] = id.m[2][2] = id.m[3][3] = 1.0f;
+			std::memcpy(mbPass.params, &id, sizeof(Matrix4x4));
+		}
+		mbPass.params[19] = (std::max)(settings.motionBlurStrength, 0.0f);
+		mbPass.params[20] = std::clamp(settings.motionBlurMaxPx, 1.0f, 128.0f);
+		Target& mbOut = FreeEffectTarget(source, source);
+		BeginPass(cmdList, mbOut, false);
+		DrawFullscreen(cmdList, motionBlurPass_.Get(), mbPass, source, source, depth);
+		EndPass(cmdList, mbOut);
+		source = mbOut.srv;
+	}
+
 	// Soft anime diffusion (Ticket 15): built from pre-bloom HDR scene, reusing bloom_[1..levels-1] before bloom runs
 	const bool diffusion = settings.enabled && settings.diffusion && settings.diffusionIntensity > 0.0f && diffusion_.resource;
 	const int diffusionLevels = std::clamp(settings.diffusionRadius, 2, kBloomLevels);
@@ -1007,7 +1076,7 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 	compositeExtra[1] = aerialActive ? aerialLutSrv_ : neutral3dSrv_;
 	compositeExtra[2] = volumetricActive ? volumetricSrv_ : neutral3dSrv_;
 
-	useFxaa_ = settings.enabled && settings.fxaa;
+	useFxaa_ = settings.enabled && (aaMode == AntiAliasingMode::FXAA);
 	compositeCopy_ = std::any_of(std::begin(effects_), std::end(effects_), [](const ScreenEffect& e) { return e.pso && e.options.afterToneMapping; });
 	Target* finishedTarget = nullptr;
 	if (compositeCopy_) {
