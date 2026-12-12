@@ -12,8 +12,8 @@ class DirectXCommon
 public:
 	// Descriptor Heap Capacities:
 	// RTV Heap (64): [0..1] SwapChain (sRGB, 3D), [2] Scene RT, [3] Game RT, [4] Asset Preview RT,
-	//                [6..7] SwapChain (UNORM, ImGui), [8..10] HDR Scene/Game/Preview, [12..22] PostProcess,
-	//                [24..34] Scene PostProcess, [36..41] Scene/Game G-buffer (normal + ambient)
+	//                [6..7] SwapChain (UNORM, ImGui), [8..10] HDR Scene/Game/Preview, [12..23] PostProcess,
+	//                [24..35] Scene PostProcess, [36..41] Scene/Game G-buffer (normal + ambient)
 	// DSV Heap (16): [0] Main Depth, [1] Scene Depth, [2] Game Depth, [3] ShadowMap DSV, [4] Asset Preview Depth,
 	//                [5..7] HDR Scene/Game/Preview Depth, [8..9] Scene/Game Character Depth Prepass
 	// SRV Heap (1024): [0] ImGui (fixed)

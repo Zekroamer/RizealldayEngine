@@ -10,9 +10,9 @@
 // Editor helpers for the game's look: one-click presets, the impact pulse and the Screen Effect studio.
 
 /// Starting points of the Post Processing "Look Preset" menu
-inline constexpr const char* kPostLookPresets[] = { "Clean Default", "Vivid Action", "Cinematic Warm", "Neon Glow", "Dark Moody" };
+inline constexpr const char* kPostLookPresets[] = { "Clean Default", "Vivid Action", "Cinematic Warm", "Neon Glow", "Dark Moody", "Anime" };
 
-/// Sets the colour grading, bloom, vignette and letterbox of a look and turns post-processing on.
+/// Sets the colour grading, bloom, diffusion, vignette and letterbox of a look and turns post-processing on.
 /// Lighting quality (shadows, SSAO, environment) and fog belong to the scene and stay. False for an unknown name.
 inline bool ApplyPostLookPreset(PostProcessSettings& s, const char* name)
 {
@@ -29,12 +29,20 @@ inline bool ApplyPostLookPreset(PostProcessSettings& s, const char* name)
 		s.tint = tint;
 		s.vignette = vignette;
 		s.letterbox = letterbox;
+		s.diffusion = false;
 	};
 	if (look == "Clean Default") set(1.0f, 1.0f, 0.4f, 1.0f, 1.0f, { 1.0f, 1.0f, 1.0f }, 0.0f, 0.0f);
 	else if (look == "Vivid Action") set(1.1f, 0.9f, 0.6f, 1.15f, 1.25f, { 1.0f, 1.0f, 1.0f }, 0.15f, 0.0f);
 	else if (look == "Cinematic Warm") set(1.0f, 1.0f, 0.5f, 1.1f, 0.95f, { 1.08f, 1.0f, 0.88f }, 0.35f, 0.06f);
 	else if (look == "Neon Glow") set(1.0f, 0.6f, 1.2f, 1.1f, 1.3f, { 0.95f, 1.0f, 1.1f }, 0.25f, 0.0f);
 	else if (look == "Dark Moody") set(0.7f, 1.2f, 0.3f, 1.2f, 0.6f, { 0.9f, 0.95f, 1.05f }, 0.5f, 0.0f);
+	else if (look == "Anime") {
+		set(1.05f, 1.2f, 0.25f, 1.02f, 1.12f, { 1.01f, 1.00f, 1.02f }, 0.12f, 0.0f);
+		s.diffusion = true;
+		s.diffusionThreshold = 0.4f;
+		s.diffusionRadius = 4;
+		s.diffusionIntensity = 0.20f;
+	}
 	else return false;
 	return true;
 }

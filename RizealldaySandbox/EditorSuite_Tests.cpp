@@ -22398,6 +22398,93 @@ TEST_CASE(Post, AutoExposureSaveLoadPlayAndScript)
 	CHECK_NEAR(A::PostSettings(s).centerWeight, 3.25f, 1e-4f);
 }
 
+TEST_CASE(Render, DiffusionSoftGlowLiftsDarkHaloAndPreservesWhiteWall)
+{
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 1.5f, -8.0f }, { 0.0f, 0.0f, 0.0f });
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.0f, 0.0f, 0.0f, 1.0f });
+
+	// Hide default ground plane so the background around the small bright quad is pure black
+	if (GameObject* ground = s.FindGameObjectByName("Ground Plane", false)) ground->isActive = false;
+
+	GameObject& quad = s.CreateCube("BrightQuad", { 0.0f, 1.5f, -3.0f });
+	quad.scale = { 0.43f, 0.43f, 0.2f };
+	quad.isLit = false;
+	quad.lightingType = 0;
+	quad.materialColor = { 4.0f, 4.0f, 4.0f, 1.0f };
+
+	PostProcessSettings& post = A::PostSettings(s);
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = true;
+	post.bloom = false;
+	post.fxaa = false;
+	post.ssao = false;
+	post.exposure = 1.0f;
+	post.diffusion = false;
+	post.diffusionThreshold = 0.4f;
+	post.diffusionRadius = 5;
+	post.diffusionIntensity = 0.20f;
+
+	// 1. Small bright quad on dark background: off -> dark surrounding pixels; on -> halo lifts dark pixels
+	const std::vector<float> quadOff = CaptureGameViewSignature(s);
+	const float haloOff = SignatureCell(quadOff, 6, 4, 1);
+	CHECK_MSG(haloOff < 2.0f, std::format("expected dark background next to small quad, got {}", haloOff));
+
+	post.diffusion = true;
+	const std::vector<float> quadOn = CaptureGameViewSignature(s);
+	const float haloOn = SignatureCell(quadOn, 6, 4, 1);
+	CHECK_MSG(haloOn > haloOff + 5.0f,
+		std::format("diffusion should raise dark pixels near bright quad: off={}, on={}", haloOff, haloOn));
+
+	// Turning diffusion off is bit-identical
+	post.diffusion = false;
+	CHECK_NEAR(LargestSignatureDifference(quadOff, CaptureGameViewSignature(s)), 0.0f, 0.01f);
+
+	// 2. Large white wall: diffusion must not exceed the off pixel by more than 5 %
+	quad.scale = { 40.0f, 40.0f, 1.0f };
+	quad.materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+	const std::vector<float> wallOff = CaptureGameViewSignature(s);
+	const float wallOffVal = SignatureCell(wallOff, 8, 4, 1);
+	CHECK(wallOffVal > 180.0f);
+
+	post.diffusion = true;
+	const std::vector<float> wallOn = CaptureGameViewSignature(s);
+	const float wallOnVal = SignatureCell(wallOn, 8, 4, 1);
+	CHECK_MSG(wallOnVal <= wallOffVal * 1.05f,
+		std::format("white wall with diffusion must stay within +5%: off={}, on={}", wallOffVal, wallOnVal));
+
+	// 3. Anime preset + JSON save/load + ScriptPostProcess round-trip
+	CHECK(ApplyPostLookPreset(post, "Anime"));
+	CHECK(post.diffusion);
+	post.diffusionThreshold = 0.35f;
+	post.diffusionRadius = 5;
+	post.diffusionIntensity = 0.28f;
+	const std::string saved = s.SerializeSceneToString();
+	s.NewScene();
+	CHECK(!A::PostSettings(s).diffusion);
+	CHECK(s.DeserializeSceneFromString(saved));
+	CHECK(A::PostSettings(s).diffusion);
+	CHECK_NEAR(A::PostSettings(s).diffusionThreshold, 0.35f, 1e-4f);
+	CHECK(A::PostSettings(s).diffusionRadius == 5);
+	CHECK_NEAR(A::PostSettings(s).diffusionIntensity, 0.28f, 1e-4f);
+
+	s.StartPlayMode();
+	EngineAPI& api = A::Api(s);
+	ScriptPostProcess sp{};
+	CHECK(api.getPostProcess(api.hostContext, &sp));
+	CHECK(sp.diffusion);
+	CHECK_NEAR(sp.diffusionIntensity, 0.28f, 1e-4f);
+	sp.diffusion = false;
+	sp.diffusionRadius = 3;
+	CHECK(api.setPostProcess(api.hostContext, &sp));
+	CHECK(!A::PostSettings(s).diffusion);
+	CHECK(A::PostSettings(s).diffusionRadius == 3);
+	s.StopPlayMode();
+	CHECK(A::PostSettings(s).diffusion);
+}
+
 int EditorSuite::RunSelfTests(const std::string& filter)
 {
 	namespace fs = std::filesystem;

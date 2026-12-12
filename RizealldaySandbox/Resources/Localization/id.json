@@ -2124,5 +2124,11 @@
 	"Center Weight": "Bobot Tengah",
 	"How much more the center of the screen counts than the edges": "Seberapa besar pengaruh bagian tengah layar dibanding tepi",
 	"Reset Exposure": "Reset Eksposur",
-	"Jump straight to the current scene brightness (useful after moving the camera)": "Langsung menyesuaikan ke kecerahan scene saat ini (berguna setelah kamera berpindah)"
+	"Jump straight to the current scene brightness (useful after moving the camera)": "Langsung menyesuaikan ke kecerahan scene saat ini (berguna setelah kamera berpindah)",
+	"Anime": "Anime",
+	"Diffusion (Soft Glow)": "Difusi (Kilau Lembut)",
+	"Wide, low-threshold anime glow that lifts dark halos without blowing out white surfaces": "Kilau anime lebar berambang rendah yang menerangi halo gelap tanpa membuat permukaan putih silau berlebih",
+	"Diffusion Threshold": "Ambang Difusi",
+	"Diffusion Radius": "Radius Difusi",
+	"Diffusion Intensity": "Intensitas Difusi"
 }

@@ -15,6 +15,7 @@ PostProcess::~PostProcess()
 	ReleaseTarget(fxaaSource_);
 	for (Target& t : bloom_) ReleaseTarget(t);
 	for (Target& t : ssao_) ReleaseTarget(t);
+	ReleaseTarget(diffusion_);
 	if (historyTex_) dxCommon_->DeferRelease(historyTex_);
 	if (capturedTex_) dxCommon_->DeferRelease(capturedTex_);
 	if (ssaoPass_) dxCommon_->DeferRelease(ssaoPass_);
@@ -435,6 +436,7 @@ void PostProcess::Resize(uint32_t width, uint32_t height)
 	const uint32_t halfHeight = (std::max)(height / 2u, 1u);
 	CreateTarget(ssao_[0], rtv++, halfWidth, halfHeight, DXGI_FORMAT_R8_UNORM);
 	CreateTarget(ssao_[1], rtv++, halfWidth, halfHeight, DXGI_FORMAT_R8_UNORM);
+	CreateTarget(diffusion_, rtv++, halfWidth, halfHeight, DirectXCommon::kSceneColorFormat);
 }
 
 void PostProcess::BeginPass(ID3D12GraphicsCommandList* cmdList, Target& target, bool clear)
@@ -724,6 +726,37 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 	// Screen effects run even with the look settings off: they are gameplay, not a look
 	source = RunEffects(cmdList, constants, source, depth, false);
 
+	// Soft anime diffusion (Ticket 15): built from pre-bloom HDR scene, reusing bloom_[1..levels-1] before bloom runs
+	const bool diffusion = settings.enabled && settings.diffusion && settings.diffusionIntensity > 0.0f && diffusion_.resource;
+	const int diffusionLevels = std::clamp(settings.diffusionRadius, 2, kBloomLevels);
+	if (diffusion) {
+		D3D12_GPU_DESCRIPTOR_HANDLE input = source;
+		float inputTexel[2] = { constants.texelSize[0], constants.texelSize[1] };
+		for (int i = 0; i < diffusionLevels; ++i) {
+			Target& dst = (i == 0) ? diffusion_ : bloom_[i];
+			Constants pass = constants;
+			pass.bloomThreshold = settings.diffusionThreshold;
+			pass.texelSize[0] = inputTexel[0];
+			pass.texelSize[1] = inputTexel[1];
+			pass.params[0] = (i == 0) ? 1.0f : 0.0f;
+			BeginPass(cmdList, dst, false);
+			DrawFullscreen(cmdList, bloomDown_.Get(), pass, input, input, depth);
+			EndPass(cmdList, dst);
+			input = dst.srv;
+			inputTexel[0] = 1.0f / static_cast<float>(dst.width);
+			inputTexel[1] = 1.0f / static_cast<float>(dst.height);
+		}
+		for (int i = diffusionLevels - 1; i > 0; --i) {
+			Target& dst = (i == 1) ? diffusion_ : bloom_[i - 1];
+			Constants pass = constants;
+			pass.texelSize[0] = 1.0f / static_cast<float>(bloom_[i].width);
+			pass.texelSize[1] = 1.0f / static_cast<float>(bloom_[i].height);
+			BeginPass(cmdList, dst, false);
+			DrawFullscreen(cmdList, bloomUp_.Get(), pass, bloom_[i].srv, bloom_[i].srv, depth);
+			EndPass(cmdList, dst);
+		}
+	}
+
 	const bool bloom = settings.enabled && settings.bloom && settings.bloomIntensity > 0.0f;
 	if (bloom) {
 		D3D12_GPU_DESCRIPTOR_HANDLE input = source;
@@ -761,9 +794,18 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 			cameraInfo_[0], cameraInfo_[1], cameraInfo_[2], cameraInfo_[3] };
 		std::memcpy(composite_.params, fog, sizeof(fog));
 	}
+	if (diffusion) {
+		composite_.flags |= 512u;
+		composite_.params[16] = settings.diffusionIntensity;
+		composite_.params[17] = 1.0f / static_cast<float>(diffusionLevels);
+	}
 	compositeBloom_ = bloom ? bloom_[0].srv : source;
+	compositeDiffusion_ = diffusion ? diffusion_.srv : source;
 	compositeDepth_ = depth;
 	compositeSource_ = source;
+
+	D3D12_GPU_DESCRIPTOR_HANDLE compositeExtra[kScreenEffectTextures + 1] = {};
+	compositeExtra[0] = compositeDiffusion_;
 
 	useFxaa_ = settings.enabled && settings.fxaa;
 	compositeCopy_ = std::any_of(std::begin(effects_), std::end(effects_), [](const ScreenEffect& e) { return e.pso && e.options.afterToneMapping; });
@@ -772,13 +814,13 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 		// Effects after tone mapping: the finished picture into an effect target, the effects over it; Composite then only copies it
 		Target& target = FreeEffectTarget(compositeSource_, compositeSource_);
 		BeginPass(cmdList, target, false);
-		DrawFullscreen(cmdList, compositeToEffect_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_);
+		DrawFullscreen(cmdList, compositeToEffect_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_, compositeExtra);
 		EndPass(cmdList, target);
 		finishedTarget = &target;
 		compositeSource_ = RunEffects(cmdList, constants, target.srv, depth, true, &finishedTarget);
 	} else if (useFxaa_) {
 		BeginPass(cmdList, fxaaSource_, false);
-		DrawFullscreen(cmdList, compositeTemp_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_);
+		DrawFullscreen(cmdList, compositeTemp_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_, compositeExtra);
 		EndPass(cmdList, fxaaSource_);
 		compositeSource_ = fxaaSource_.srv;
 	}
@@ -789,7 +831,7 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 		if (!historySrc) {
 			Target& target = FreeEffectTarget(compositeSource_, compositeSource_);
 			BeginPass(cmdList, target, false);
-			DrawFullscreen(cmdList, compositeToEffect_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_);
+			DrawFullscreen(cmdList, compositeToEffect_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_, compositeExtra);
 			EndPass(cmdList, target);
 			historySrc = &target;
 		}
@@ -814,7 +856,9 @@ void PostProcess::Composite(ID3D12GraphicsCommandList* cmdList)
 		DrawFullscreen(cmdList, compositeFinal_.Get(), copy, compositeSource_, compositeSource_, compositeDepth_);
 		return;
 	}
-	DrawFullscreen(cmdList, useFxaa_ ? fxaaFinal_.Get() : compositeFinal_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_);
+	D3D12_GPU_DESCRIPTOR_HANDLE compositeExtra[kScreenEffectTextures + 1] = {};
+	compositeExtra[0] = compositeDiffusion_;
+	DrawFullscreen(cmdList, useFxaa_ ? fxaaFinal_.Get() : compositeFinal_.Get(), composite_, compositeSource_, compositeBloom_, compositeDepth_, compositeExtra);
 }
 
 PostProcess::Target& PostProcess::FreeEffectTarget(D3D12_GPU_DESCRIPTOR_HANDLE a, D3D12_GPU_DESCRIPTOR_HANDLE b)

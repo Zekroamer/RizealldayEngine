@@ -584,7 +584,7 @@ void EditorSuite::SetupEngineAPIExtensions()
 	engineApi_.getPostProcess = [](void* ctx, ScriptPostProcess* out) -> bool {
 		if (!ctx || !out) return false;
 		const PostProcessSettings& p = static_cast<EditorSuite*>(ctx)->postSettings_;
-		*out = { p.enabled, p.toneMapping, p.bloom, p.fxaa, p.exposure, p.bloomThreshold, p.bloomIntensity, p.contrast, p.saturation, p.tint, p.vignette, p.letterbox, p.fogEnabled, p.fogColor, p.fogDensity, p.fogHeight, p.fogHeightFalloff, p.autoExposure, p.exposureCompensation, p.minEV, p.maxEV, p.adaptSpeedUp, p.adaptSpeedDown, p.lowPercent, p.highPercent, p.centerWeight };
+		*out = { p.enabled, p.toneMapping, p.bloom, p.fxaa, p.exposure, p.bloomThreshold, p.bloomIntensity, p.contrast, p.saturation, p.tint, p.vignette, p.letterbox, p.fogEnabled, p.fogColor, p.fogDensity, p.fogHeight, p.fogHeightFalloff, p.autoExposure, p.exposureCompensation, p.minEV, p.maxEV, p.adaptSpeedUp, p.adaptSpeedDown, p.lowPercent, p.highPercent, p.centerWeight, p.diffusion, p.diffusionThreshold, p.diffusionRadius, p.diffusionIntensity };
 		return true;
 	};
 	engineApi_.setPostProcess = [](void* ctx, const ScriptPostProcess* value) -> bool {
@@ -617,6 +617,10 @@ void EditorSuite::SetupEngineAPIExtensions()
 		p.lowPercent = std::clamp(value->lowPercent, 0.0f, 0.99f);
 		p.highPercent = std::clamp(value->highPercent, p.lowPercent + 0.01f, 1.0f);
 		p.centerWeight = std::clamp(value->centerWeight, 0.0f, 10.0f);
+		p.diffusion = value->diffusion;
+		p.diffusionThreshold = (std::max)(value->diffusionThreshold, 0.0f);
+		p.diffusionRadius = std::clamp(value->diffusionRadius, 2, PostProcess::kBloomLevels);
+		p.diffusionIntensity = std::clamp(value->diffusionIntensity, 0.0f, 3.0f);
 		return true;
 	};
 	engineApi_.setScreenEffect = [](void* ctx, int slot, const char* shaderFile, const float* params16) -> bool {

@@ -2124,5 +2124,11 @@
 	"Center Weight": "中央重点",
 	"How much more the center of the screen counts than the edges": "画面の端に比べて中央をどれだけ重視するか",
 	"Reset Exposure": "露出をリセット",
-	"Jump straight to the current scene brightness (useful after moving the camera)": "現在のシーンの明るさへ即座に合わせます（カメラ移動後に便利です）"
+	"Jump straight to the current scene brightness (useful after moving the camera)": "現在のシーンの明るさへ即座に合わせます（カメラ移動後に便利です）",
+	"Anime": "アニメ調",
+	"Diffusion (Soft Glow)": "ディフュージョン (ソフトグロー)",
+	"Wide, low-threshold anime glow that lifts dark halos without blowing out white surfaces": "白い面を飛ばさずに周囲の暗い部分へ柔らかく光を滲ませるアニメ調グローです",
+	"Diffusion Threshold": "ディフュージョンしきい値",
+	"Diffusion Radius": "ディフュージョン半径",
+	"Diffusion Intensity": "ディフュージョン強度"
 }

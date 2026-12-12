@@ -136,6 +136,10 @@ struct ScriptPostProcess {
 	float lowPercent = 0.50f;
 	float highPercent = 0.95f;
 	float centerWeight = 2.5f;
+	bool diffusion = false;
+	float diffusionThreshold = 0.4f;
+	int diffusionRadius = 4;
+	float diffusionIntensity = 0.20f;
 };
 
 /// Mesh Renderer settings readable/writable from scripts (hit flash, fade, hide)
@@ -440,7 +444,7 @@ struct EngineAPI {
 /// Engine <-> GameScripts.dll compatibility check. Bump kScriptApiVersion when the meaning of the API changes;
 /// layout changes of EngineAPI / ScriptGameObjectView / ScriptBase are caught automatically by the sizes.
 /// The fingerprint is defined at the end of this header (it needs the complete ScriptBase).
-constexpr uint32_t kScriptApiVersion = 21; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity, 20: CaptureScreen / ReleaseCapturedScreen / IsScreenCaptured, 21: auto exposure fields + ResetExposure / GetCurrentExposure
+constexpr uint32_t kScriptApiVersion = 22; // 4: Animator, 5: ShakeCamera / Hitstop / input actions, 6: MoveCharacter, 7: FindPath, 8: KeepAcrossScenes, 9: material outline, 10: camera input + projection + prewarm + post-processing, 11: animation layers + bones + IK + ragdoll, 12: audio buses + pitch + 3D + components by name, 13: fog in ScriptPostProcess, 14: orthographic camera size, 15: impact pulse + look presets, 16: particle graph parameters, 17: scene UI elements by name + OnUIButton, 18: VAT playback, 19: screen graphs in SetScreenEffect + SetScreenEffectParameter / SetScreenEffectIntensity, 20: CaptureScreen / ReleaseCapturedScreen / IsScreenCaptured, 21: auto exposure fields + ResetExposure / GetCurrentExposure, 22: diffusion fields in ScriptPostProcess + Anime look preset
 
 /// Size of the UI canvas used by the UI* helpers (stretched over the game view)
 constexpr float kUICanvasWidth = 1280.0f;
@@ -902,7 +906,7 @@ public:
 	bool SetPostProcess(const ScriptPostProcess& value) const {
 		return engineApi_ && engineApi_->setPostProcess && engineApi_->setPostProcess(engineApi_->hostContext, &value);
 	}
-	/// Look presets of the Post Processing panel: "Clean Default", "Vivid Action", "Cinematic Warm", "Neon Glow", "Dark Moody".
+	/// Look presets of the Post Processing panel: "Clean Default", "Vivid Action", "Cinematic Warm", "Neon Glow", "Dark Moody", "Anime".
 	/// Changes grading, bloom, vignette and letterbox (not shadows or fog); Stop restores the scene's look. False for an unknown name.
 	bool SetLookPreset(const char* name) const {
 		return engineApi_ && engineApi_->setLookPreset && name && engineApi_->setLookPreset(engineApi_->hostContext, name);

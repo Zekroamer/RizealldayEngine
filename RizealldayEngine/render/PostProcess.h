@@ -51,6 +51,11 @@ struct PostProcessSettings {
 	float lowPercent = 0.50f;    // lower histogram percentile cutoff (0..1)
 	float highPercent = 0.95f;   // upper histogram percentile cutoff (0..1)
 	float centerWeight = 2.5f;   // centre-weighted metering multiplier (>= 1)
+	// Diffusion / soft anime glow (Ticket 15, composited in display-referred space as c + d / (1 + c))
+	bool diffusion = false;
+	float diffusionThreshold = 0.4f;
+	int diffusionRadius = 4;     // mip levels (2..kBloomLevels)
+	float diffusionIntensity = 0.20f;
 };
 
 /// HDR scene -> 8-bit output. Knows nothing about the editor: it takes textures and settings.
@@ -63,7 +68,7 @@ public:
 	static constexpr int kMaxScreenEffects = 5; // the editor keeps the last one for its impact pulse
 	static constexpr int kBloomLevels = 5;
 	static constexpr int kScreenEffectParams = 32; // gParams[8]
-	static constexpr uint32_t kRtvCount = 3 + 1 + kBloomLevels + 2; // effect targets, FXAA source, bloom chain, SSAO
+	static constexpr uint32_t kRtvCount = 3 + 1 + kBloomLevels + 2 + 1; // effect targets, FXAA source, bloom chain, SSAO, diffusion
 	static constexpr int kScreenEffectTextures = 4; // t4..t7 of a screen effect
 	static constexpr int kMaxEffectRepeats = 8;
 	/// How a screen effect pass runs (screen graphs: from the Screen Output node and the graph's textures)
@@ -239,6 +244,7 @@ private:
 	Target fxaaSource_;
 	Target bloom_[kBloomLevels];
 	Target ssao_[2];
+	Target diffusion_;
 	float cameraInfo_[4] = { 1.0f, 1.0f, 0.1f, 1000.0f };
 	bool cameraPerspective_ = true;
 	float cameraHeight_[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
@@ -264,6 +270,7 @@ private:
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeSource_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeBloom_{};
 	D3D12_GPU_DESCRIPTOR_HANDLE compositeDepth_{};
+	D3D12_GPU_DESCRIPTOR_HANDLE compositeDiffusion_{};
 	bool useFxaa_ = false;
 	bool compositeCopy_ = false; // effects after tone mapping already composited: Composite copies (or runs FXAA)
 };

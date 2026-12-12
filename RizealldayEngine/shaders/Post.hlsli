@@ -17,7 +17,7 @@ cbuffer PostConstants : register(b0)
     float gLetterbox;
     float gBloomIntensity;
     float gBloomThreshold;
-    uint gFlags; // 1 = enabled, 2 = tone mapping, 4 = bloom, 8 = ambient occlusion, 16 = fog, 256 = auto exposure (composite only)
+    uint gFlags; // 1 = enabled, 2 = tone mapping, 4 = bloom, 8 = ambient occlusion, 16 = fog, 256 = auto exposure, 512 = diffusion (composite only)
     float gTime; // game time in seconds
     float2 gTexelSize;
     float gEffectIntensity; // screen effects: how much of the effect shows (0..1)

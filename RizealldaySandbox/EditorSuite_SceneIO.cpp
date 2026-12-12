@@ -214,6 +214,10 @@ void EditorSuite::WriteSceneSettingsJson(void* outJson) const
 	post["lowPercent"] = Num(postSettings_.lowPercent);
 	post["highPercent"] = Num(postSettings_.highPercent);
 	post["centerWeight"] = Num(postSettings_.centerWeight);
+	post["diffusion"] = postSettings_.diffusion;
+	post["diffusionThreshold"] = Num(postSettings_.diffusionThreshold);
+	post["diffusionRadius"] = postSettings_.diffusionRadius;
+	post["diffusionIntensity"] = Num(postSettings_.diffusionIntensity);
 	// The scene's own screen effects, in drawing order (a graph also by GUID, so a moved file is still found)
 	if (!sceneScreenEffects_.empty()) {
 		Json list = Json::array();
@@ -626,6 +630,10 @@ void EditorSuite::ReadSceneSettingsJson(const void* json)
 		SceneJson::Read(*post, "lowPercent", postSettings_.lowPercent);
 		SceneJson::Read(*post, "highPercent", postSettings_.highPercent);
 		SceneJson::Read(*post, "centerWeight", postSettings_.centerWeight);
+		SceneJson::Read(*post, "diffusion", postSettings_.diffusion);
+		SceneJson::Read(*post, "diffusionThreshold", postSettings_.diffusionThreshold);
+		SceneJson::Read(*post, "diffusionRadius", postSettings_.diffusionRadius);
+		SceneJson::Read(*post, "diffusionIntensity", postSettings_.diffusionIntensity);
 		if (const Json* list = SceneJson::Find(*post, "screenEffects"); list && list->is_array()) {
 			for (const Json& item : *list) {
 				if (!item.is_object() || sceneScreenEffects_.size() >= PostProcess::kMaxStackEffects) continue;

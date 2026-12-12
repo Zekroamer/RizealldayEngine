@@ -61,6 +61,15 @@ void EditorSuite::DrawPostProcessSettingsUI()
 	changed |= ImGui::Checkbox(TrId("Bloom"), &post.bloom);
 	changed |= ImGui::DragFloat(TrId("Bloom Threshold"), &post.bloomThreshold, 0.01f, 0.0f, 10.0f);
 	changed |= ImGui::DragFloat(TrId("Bloom Intensity"), &post.bloomIntensity, 0.01f, 0.0f, 5.0f);
+	changed |= ImGui::Checkbox(TrId("Diffusion (Soft Glow)"), &post.diffusion);
+	ImGui::SetItemTooltip("%s", Tr("Wide, low-threshold anime glow that lifts dark halos without blowing out white surfaces"));
+	if (post.diffusion) {
+		ImGui::Indent();
+		changed |= ImGui::DragFloat(TrId("Diffusion Threshold"), &post.diffusionThreshold, 0.01f, 0.0f, 5.0f);
+		changed |= ImGui::SliderInt(TrId("Diffusion Radius"), &post.diffusionRadius, 2, PostProcess::kBloomLevels);
+		changed |= ImGui::DragFloat(TrId("Diffusion Intensity"), &post.diffusionIntensity, 0.01f, 0.0f, 2.0f);
+		ImGui::Unindent();
+	}
 	changed |= ImGui::DragFloat(TrId("Contrast"), &post.contrast, 0.01f, 0.0f, 3.0f);
 	changed |= ImGui::DragFloat(TrId("Saturation"), &post.saturation, 0.01f, 0.0f, 3.0f);
 	changed |= ImGui::ColorEdit3(TrId("Tint"), &post.tint.x);

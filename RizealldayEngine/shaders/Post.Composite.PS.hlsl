@@ -1,6 +1,7 @@
 ﻿#include "Post.hlsli"
 #include "SceneGbuffer.hlsli"
 
+Texture2D<float4> gDiffusion : register(t4);
 StructuredBuffer<float> gAdaptedExposure : register(t9);
 
 // ACES filmic curve (Narkowicz fit)
@@ -91,6 +92,13 @@ float4 main(PostVSOutput input) : SV_TARGET
     color *= exposure;
     if (gFlags & 2) {
         color = Aces(color);
+    }
+    if (gFlags & 512u) {
+        // Soft anime diffusion: gDiffusion (t4) = half-res diffusion pyramid, gParams[4].x = intensity, gParams[4].y = 1 / levels.
+        float3 d = gDiffusion.Sample(gLinearSampler, input.uv).rgb * gParams[4].y * exposure;
+        d = (gFlags & 2) ? Aces(d) : saturate(d);
+        d *= gParams[4].x;
+        color = saturate(color + d / (1.0f + max(color, 0.0f)));
     }
 
     color *= gTint;
