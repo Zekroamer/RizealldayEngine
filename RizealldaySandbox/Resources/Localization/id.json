@@ -2144,5 +2144,11 @@
 	"Focus Object": "Objek Fokus",
 	"Auto Focus Speed": "Kecepatan Fokus Otomatis",
 	"Key Focus Distance": "Kunci Jarak Fokus",
-	"Keys the Depth of Field focus distance (world units) at the cursor.": "Merekam jarak fokus Kedalaman Bidang (unit dunia) di posisi kursor."
+	"Keys the Depth of Field focus distance (world units) at the cursor.": "Merekam jarak fokus Kedalaman Bidang (unit dunia) di posisi kursor.",
+	"Screen Reflections": "Refleksi Layar (SSR)",
+	"On: marks this surface to receive Screen-Space Reflections when SSR is enabled in Environment.": "Aktif: menandai permukaan ini untuk menerima Screen-Space Reflections saat SSR dinyalakan di Environment.",
+	"Screen-Space Reflections": "Refleksi Ruang Layar (SSR)",
+	"Reflects on-screen geometry on glossy floors and water, falling back to the sky probe on miss": "Memantulkan geometri di layar pada lantai mengilap dan air, lalu jatuh kembali ke probe langit saat meleset",
+	"Roughness Cutoff": "Batas Kekasaran",
+	"Reflection Intensity": "Intensitas Refleksi"
 }

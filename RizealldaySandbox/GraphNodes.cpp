@@ -1463,11 +1463,13 @@ namespace {
 			{ "Shadow", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Full", "None" },
 			"Alpha Blend and Additive only: Full casts a solid shadow (with Alpha Clip holes), None casts nothing (a window, a glow)." },
 			{ "Offset Bounds", ParamKind::Float, F(1.0f), 0.0f, 1000.0f, {},
-			"How far Vertex Offset may move the mesh (in the mesh's own units, like the offset): the object stays drawn when moved out of its own bounds." } };
+			"How far Vertex Offset may move the mesh (in the mesh's own units, like the offset): the object stays drawn when moved out of its own bounds." },
+			{ "Screen Reflections", ParamKind::Choice, { 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, { "Off", "On" },
+			"On: marks this surface to receive Screen-Space Reflections when SSR is enabled in Environment." } };
 		def.emit = [](const NodeEmitContext& c) {
 			if (c.domain == kDomainMeshVertex) return "vertexOffset = " + c.in[8] + ";\nvertexNormal = " + c.in[9] + ";";
-			std::string code = std::format("baseColor = {};\nnormal = {};\nroughness = {};\nmetallic = {};\nocclusion = {};\nemissive = {};\nalpha = {};\nunlit = {};",
-				c.in[0], c.in[1], c.in[2], c.in[3], c.in[4], c.in[5], c.in[6], c.Value("Lighting").x >= 0.5f ? 1 : 0);
+			std::string code = std::format("baseColor = {};\nnormal = {};\nroughness = {};\nmetallic = {};\nocclusion = {};\nemissive = {};\nalpha = {};\nunlit = {};\nreceivesSsr = {};",
+				c.in[0], c.in[1], c.in[2], c.in[3], c.in[4], c.in[5], c.in[6], c.Value("Lighting").x >= 0.5f ? 1 : 0, c.Value("Screen Reflections").x >= 0.5f ? 1 : 0);
 			const MeshBlend blend = MeshOutputBlend(*c.node);
 			if (blend == MeshBlend::Masked) code += std::format("\nclip(alpha - ({}));", c.in[7]);
 			// See-through surfaces blend instead; a Full shadow still gets the Alpha Clip holes

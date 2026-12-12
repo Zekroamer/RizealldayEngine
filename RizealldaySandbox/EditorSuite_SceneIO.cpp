@@ -226,6 +226,11 @@ void EditorSuite::WriteSceneSettingsJson(void* outJson) const
 	post["farBlur"] = Num(postSettings_.farBlur);
 	post["focusObject"] = postSettings_.focusObject;
 	post["autoFocusSpeed"] = Num(postSettings_.autoFocusSpeed);
+	post["ssr"] = postSettings_.ssr;
+	post["ssrMaxDistance"] = Num(postSettings_.ssrMaxDistance);
+	post["ssrThickness"] = Num(postSettings_.ssrThickness);
+	post["ssrRoughnessCutoff"] = Num(postSettings_.ssrRoughnessCutoff);
+	post["ssrIntensity"] = Num(postSettings_.ssrIntensity);
 	// The scene's own screen effects, in drawing order (a graph also by GUID, so a moved file is still found)
 	if (!sceneScreenEffects_.empty()) {
 		Json list = Json::array();
@@ -650,6 +655,11 @@ void EditorSuite::ReadSceneSettingsJson(const void* json)
 		SceneJson::Read(*post, "farBlur", postSettings_.farBlur);
 		SceneJson::Read(*post, "focusObject", postSettings_.focusObject);
 		SceneJson::Read(*post, "autoFocusSpeed", postSettings_.autoFocusSpeed);
+		SceneJson::Read(*post, "ssr", postSettings_.ssr);
+		SceneJson::Read(*post, "ssrMaxDistance", postSettings_.ssrMaxDistance);
+		SceneJson::Read(*post, "ssrThickness", postSettings_.ssrThickness);
+		SceneJson::Read(*post, "ssrRoughnessCutoff", postSettings_.ssrRoughnessCutoff);
+		SceneJson::Read(*post, "ssrIntensity", postSettings_.ssrIntensity);
 		if (const Json* list = SceneJson::Find(*post, "screenEffects"); list && list->is_array()) {
 			for (const Json& item : *list) {
 				if (!item.is_object() || sceneScreenEffects_.size() >= PostProcess::kMaxStackEffects) continue;

@@ -500,6 +500,7 @@ struct MeshSurface
     float32_t occlusion;  // multiplies ambient and environment light
     float32_t3 emissive;
     int32_t unlit;        // 1 = base color + emissive is the final colour
+    int32_t receivesSsr;  // 1 = sets kMaterialFlagReceivesSsr (Ticket 18)
 };
 MeshSurface MeshGraphSurface(VertexShaderOutput input);
 #endif
@@ -561,6 +562,17 @@ PixelShaderOutput main(VertexShaderOutput input, bool isFrontFace : SV_IsFrontFa
     {
         materialFlags |= kMaterialFlagStylized;
     }
+#ifdef RIZE_MESH_GRAPH
+    if (surface.receivesSsr != 0)
+    {
+        materialFlags |= kMaterialFlagReceivesSsr;
+    }
+#else
+    if (isPbr && roughness < 0.85f)
+    {
+        materialFlags |= kMaterialFlagReceivesSsr;
+    }
+#endif
     output.normal = PackSceneNormal(N, roughness, materialFlags);
     output.ambient = float32_t4(0.0f, 0.0f, 0.0f, 1.0f);
 #endif

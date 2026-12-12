@@ -22890,6 +22890,111 @@ TEST_CASE(Render, DofFocusSharpFarBlursNearBleedsOverBackground)
 	CHECK_NEAR(A::PostSettings(s).focusDistance, 10.0f, 1e-4f);
 }
 
+TEST_CASE(Render, SsrMirrorFloorReflectsColoredBoxAndRoughFloorUnchanged)
+{
+	A::GameCamera(s).orthographic = false;
+	A::AimGameCamera(s, { 0.0f, 1.8f, -6.5f }, { 0.22f, 0.0f, 0.0f });
+	A::Sky(s).SetMode(SkyboxMode::SolidColor);
+	A::Sky(s).SetSolidColor({ 0.05f, 0.15f, 0.70f, 1.0f });
+	if (GameObject* ground = s.FindGameObjectByName("Ground Plane", false)) ground->isActive = false;
+
+	uint32_t floorId = 0;
+	{
+		GameObject& floor = s.CreateCube("SsrMirrorFloor", { 0.0f, -0.5f, 0.0f });
+		floor.scale = { 24.0f, 1.0f, 24.0f };
+		floor.materialColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+		PbrMaterialComponent* pbr = AddPbr(s, floor);
+		REQUIRE(pbr != nullptr);
+		pbr->metallic = 1.0f;
+		pbr->roughness = 0.0f;
+		floorId = floor.id;
+	}
+	{
+		GameObject& box = s.CreateCube("SsrRedBox", { 0.0f, 1.6f, 1.5f });
+		box.scale = { 3.0f, 2.6f, 1.5f };
+		box.isLit = false;
+		box.lightingType = 0;
+		box.materialColor = { 1.0f, 0.05f, 0.05f, 1.0f };
+	}
+
+	PostProcessSettings& post = A::PostSettings(s);
+	post = PostProcessSettings{};
+	post.enabled = true;
+	post.toneMapping = false;
+	post.bloom = false;
+	post.fxaa = false;
+	post.ssao = false;
+	post.environmentIntensity = 1.0f;
+	post.ssr = false;
+	post.ssrMaxDistance = 25.0f;
+	post.ssrThickness = 0.45f;
+	post.ssrRoughnessCutoff = 0.6f;
+	post.ssrIntensity = 1.0f;
+
+	// 1. Mirror floor (roughness 0): SSR off -> blue environment probe; SSR on -> red box reflection below the box
+	const std::vector<float> mirrorOff = CaptureGameViewSignature(s);
+	post.ssr = true;
+	const std::vector<float> mirrorOn = CaptureGameViewSignature(s);
+
+	// Check floor cells below the box (rows 5..8, center column 8): find strongest red reflection increase
+	float bestRedGain = 0.0f;
+	int reflRow = -1;
+	for (int r = 5; r <= 8; ++r) {
+		const float rOff = SignatureCell(mirrorOff, 8, r, 0);
+		const float bOff = SignatureCell(mirrorOff, 8, r, 2);
+		const float rOn = SignatureCell(mirrorOn, 8, r, 0);
+		// Floor pixel with SSR off is blue-dominated (environment probe), not the red box itself
+		if (bOff > rOff + 15.0f && (rOn - rOff) > bestRedGain) {
+			bestRedGain = rOn - rOff;
+			reflRow = r;
+		}
+	}
+	CHECK_MSG(reflRow >= 0 && bestRedGain > 50.0f,
+		std::format("mirror floor below red box should reflect red with SSR on (row={}, gain={:.1f})", reflRow, bestRedGain));
+	if (reflRow >= 0) {
+		CHECK(SignatureCell(mirrorOff, 8, reflRow, 2) > SignatureCell(mirrorOff, 8, reflRow, 0) + 15.0f);
+		CHECK(SignatureCell(mirrorOn, 8, reflRow, 0) > SignatureCell(mirrorOn, 8, reflRow, 2));
+	}
+
+	// Turning SSR off is bit-identical
+	post.ssr = false;
+	CHECK_NEAR(LargestSignatureDifference(mirrorOff, CaptureGameViewSignature(s)), 0.0f, 0.01f);
+
+	// 2. Rough floor (roughness 0.9): completely unchanged by SSR
+	GameObject* floorObj = s.FindGameObjectById(floorId, false);
+	REQUIRE(floorObj != nullptr);
+	PbrMaterialComponent* floorPbr = floorObj->components.Get<PbrMaterialComponent>("PBR Material");
+	REQUIRE(floorPbr != nullptr);
+	floorPbr->roughness = 0.9f;
+	post.ssr = false;
+	const std::vector<float> roughOff = CaptureGameViewSignature(s);
+	post.ssr = true;
+	const std::vector<float> roughOn = CaptureGameViewSignature(s);
+	CHECK_MSG(LargestSignatureDifference(roughOff, roughOn) < 0.5f,
+		std::format("rough floor (roughness 0.9) must be unchanged by SSR, diff={:.2f}", LargestSignatureDifference(roughOff, roughOn)));
+
+	// 3. Water template opts into Screen Reflections + JSON save/load round-trip
+	const NodeGraph water = MakeMeshTemplate("Water");
+	const auto waterOut = std::find_if(water.nodes.begin(), water.nodes.end(), [](const GraphNode& n) { return n.type == "Mesh Output"; });
+	REQUIRE(waterOut != water.nodes.end());
+	CHECK(waterOut->values.contains("Screen Reflections") && waterOut->values.at("Screen Reflections").x >= 0.5f);
+
+	post.ssr = true;
+	post.ssrMaxDistance = 30.0f;
+	post.ssrThickness = 0.35f;
+	post.ssrRoughnessCutoff = 0.55f;
+	post.ssrIntensity = 0.85f;
+	const std::string saved = s.SerializeSceneToString();
+	s.NewScene();
+	CHECK(!A::PostSettings(s).ssr);
+	CHECK(s.DeserializeSceneFromString(saved));
+	CHECK(A::PostSettings(s).ssr);
+	CHECK_NEAR(A::PostSettings(s).ssrMaxDistance, 30.0f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).ssrThickness, 0.35f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).ssrRoughnessCutoff, 0.55f, 1e-4f);
+	CHECK_NEAR(A::PostSettings(s).ssrIntensity, 0.85f, 1e-4f);
+}
+
 int EditorSuite::RunSelfTests(const std::string& filter)
 {
 	namespace fs = std::filesystem;

@@ -111,6 +111,16 @@ void EditorSuite::DrawPostProcessSettingsUI()
 		changed |= ImGui::DragFloat(TrId("Auto Focus Speed"), &post.autoFocusSpeed, 0.1f, 0.0f, 30.0f, "%.1f");
 		ImGui::Unindent();
 	}
+	changed |= ImGui::Checkbox(TrId("Screen-Space Reflections"), &post.ssr);
+	ImGui::SetItemTooltip("%s", Tr("Reflects on-screen geometry on glossy floors and water, falling back to the sky probe on miss"));
+	if (post.ssr) {
+		ImGui::Indent();
+		changed |= ImGui::DragFloat(TrId("Max Distance"), &post.ssrMaxDistance, 0.25f, 1.0f, 200.0f, "%.1f");
+		changed |= ImGui::DragFloat(TrId("Thickness"), &post.ssrThickness, 0.01f, 0.02f, 5.0f, "%.2f");
+		changed |= ImGui::SliderFloat(TrId("Roughness Cutoff"), &post.ssrRoughnessCutoff, 0.05f, 0.85f, "%.2f");
+		changed |= ImGui::DragFloat(TrId("Reflection Intensity"), &post.ssrIntensity, 0.02f, 0.0f, 2.0f, "%.2f");
+		ImGui::Unindent();
+	}
 	ImGui::EndDisabled();
 
 	ImGui::Spacing();

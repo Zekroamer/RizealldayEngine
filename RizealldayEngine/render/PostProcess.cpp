@@ -19,6 +19,7 @@ PostProcess::~PostProcess()
 	ReleaseTarget(dofHalf_);
 	ReleaseTarget(dofNear_);
 	ReleaseTarget(dofFar_);
+	ReleaseTarget(ssr_);
 	if (historyTex_) dxCommon_->DeferRelease(historyTex_);
 	if (capturedTex_) dxCommon_->DeferRelease(capturedTex_);
 	if (ssaoPass_) dxCommon_->DeferRelease(ssaoPass_);
@@ -26,6 +27,8 @@ PostProcess::~PostProcess()
 	if (dofDown_) dxCommon_->DeferRelease(dofDown_);
 	if (dofGather_) dxCommon_->DeferRelease(dofGather_);
 	if (dofComposite_) dxCommon_->DeferRelease(dofComposite_);
+	if (ssrPass_) dxCommon_->DeferRelease(ssrPass_);
+	if (ssrComposite_) dxCommon_->DeferRelease(ssrComposite_);
 	for (auto& [file, pso] : effectPsos_) {
 		if (pso) dxCommon_->DeferRelease(pso);
 	}
@@ -79,6 +82,8 @@ void PostProcess::Initialize(DirectXCommon* dxCommon, DXCManager* dxc, uint32_t 
 	dofDown_ = CreatePso(compile(L"shaders/Post.DofDown.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	dofGather_ = CreatePso(compile(L"shaders/Post.DofGather.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	dofComposite_ = CreatePso(compile(L"shaders/Post.DofComposite.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
+	ssrPass_ = CreatePso(compile(L"shaders/Post.Ssr.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
+	ssrComposite_ = CreatePso(compile(L"shaders/Post.SsrComposite.PS.hlsl", L"ps_6_0").Get(), DirectXCommon::kSceneColorFormat, false, false);
 	CreateAutoExposureResources(dxc);
 }
 
@@ -198,6 +203,10 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	if (!dofGather) return false;
 	auto dofComposite = dxc->TryCompileShader(shaderDir + L"/Post.DofComposite.PS.hlsl", L"ps_6_0", error);
 	if (!dofComposite) return false;
+	auto ssr = dxc->TryCompileShader(shaderDir + L"/Post.Ssr.PS.hlsl", L"ps_6_0", error);
+	if (!ssr) return false;
+	auto ssrComposite = dxc->TryCompileShader(shaderDir + L"/Post.SsrComposite.PS.hlsl", L"ps_6_0", error);
+	if (!ssrComposite) return false;
 	auto histCs = dxc->TryCompileShader(shaderDir + L"/Post.AutoExposureHistogram.CS.hlsl", L"cs_6_0", error);
 	if (!histCs) return false;
 	auto adaptCs = dxc->TryCompileShader(shaderDir + L"/Post.AutoExposureAdapt.CS.hlsl", L"cs_6_0", error);
@@ -214,6 +223,8 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	auto freshDofDown = CreatePso(dofDown.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
 	auto freshDofGather = CreatePso(dofGather.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
 	auto freshDofComposite = CreatePso(dofComposite.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
+	auto freshSsr = CreatePso(ssr.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
+	auto freshSsrComposite = CreatePso(ssrComposite.Get(), DirectXCommon::kSceneColorFormat, false, false, vs.Get());
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> freshHistPso, freshAdaptPso;
 	if (autoExposureRootSignature_) {
 		D3D12_COMPUTE_PIPELINE_STATE_DESC csDesc{};
@@ -231,7 +242,7 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	}
 	if (!freshCompositeFinal || !freshCompositeTemp || !freshCompositeToEffect || !freshFxaaFinal ||
 		!freshBloomDown || !freshBloomUp || !freshSsao || !freshSsaoBlur ||
-		!freshDofDown || !freshDofGather || !freshDofComposite) {
+		!freshDofDown || !freshDofGather || !freshDofComposite || !freshSsr || !freshSsrComposite) {
 		if (error) *error = "CreateGraphicsPipelineState failed for PostProcess.";
 		return false;
 	}
@@ -266,6 +277,8 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	retire(dofDown_);
 	retire(dofGather_);
 	retire(dofComposite_);
+	retire(ssrPass_);
+	retire(ssrComposite_);
 	if (freshHistPso) { retire(autoExposureHistPso_); autoExposureHistPso_ = std::move(freshHistPso); }
 	if (freshAdaptPso) { retire(autoExposureAdaptPso_); autoExposureAdaptPso_ = std::move(freshAdaptPso); }
 	vertexShader_ = std::move(vs);
@@ -280,6 +293,8 @@ bool PostProcess::Reload(DXCManager* dxc, const std::wstring& shaderDir, std::ve
 	dofDown_ = std::move(freshDofDown);
 	dofGather_ = std::move(freshDofGather);
 	dofComposite_ = std::move(freshDofComposite);
+	ssrPass_ = std::move(freshSsr);
+	ssrComposite_ = std::move(freshSsrComposite);
 
 	// Retire every cached screen effect PSO: file effects swap in place; graph effects clear so the editor rebuilds them
 	for (auto it = effectPsos_.begin(); it != effectPsos_.end();) {
@@ -465,6 +480,7 @@ void PostProcess::Resize(uint32_t width, uint32_t height)
 	CreateTarget(dofHalf_, rtv++, halfWidth, halfHeight, DirectXCommon::kSceneColorFormat);
 	CreateTarget(dofNear_, rtv++, halfWidth, halfHeight, DirectXCommon::kSceneColorFormat);
 	CreateTarget(dofFar_, rtv++, halfWidth, halfHeight, DirectXCommon::kSceneColorFormat);
+	CreateTarget(ssr_, rtv++, halfWidth, halfHeight, DirectXCommon::kSceneColorFormat);
 }
 
 void PostProcess::BeginPass(ID3D12GraphicsCommandList* cmdList, Target& target, bool clear)
@@ -754,6 +770,33 @@ void PostProcess::Prepare(ID3D12GraphicsCommandList* cmdList, RenderTexture& sce
 
 	// Screen effects run even with the look settings off: they are gameplay, not a look
 	source = RunEffects(cmdList, constants, source, depth, false);
+
+	// Screen-Space Reflections (Ticket 18): half-res view-space linear+binary raymarch + full-res composite
+	if (settings.enabled && settings.ssr && settings.ssrIntensity > 0.0f && cameraPerspective_
+		&& ssrPass_ && ssrComposite_ && ssr_.resource) {
+		Constants ssrPass = constants;
+		std::memcpy(ssrPass.params, cameraInfo_, sizeof(cameraInfo_));
+		ssrPass.params[4] = (std::max)(settings.ssrMaxDistance, 0.5f);
+		ssrPass.params[5] = (std::max)(settings.ssrThickness, 0.02f);
+		ssrPass.params[6] = std::clamp(settings.ssrRoughnessCutoff, 0.01f, 1.0f);
+		ssrPass.params[7] = (std::max)(settings.ssrIntensity, 0.0f);
+		ssrPass.texelSize[0] = 1.0f / static_cast<float>(ssr_.width);
+		ssrPass.texelSize[1] = 1.0f / static_cast<float>(ssr_.height);
+
+		BeginPass(cmdList, ssr_, false);
+		DrawFullscreen(cmdList, ssrPass_.Get(), ssrPass, source, source, depth);
+		EndPass(cmdList, ssr_);
+
+		ssrPass.texelSize[0] = constants.texelSize[0];
+		ssrPass.texelSize[1] = constants.texelSize[1];
+		D3D12_GPU_DESCRIPTOR_HANDLE ssrExtra[kScreenEffectTextures + 1] = {};
+		ssrExtra[0] = ssr_.srv;
+		Target& ssrOut = FreeEffectTarget(source, source);
+		BeginPass(cmdList, ssrOut, false);
+		DrawFullscreen(cmdList, ssrComposite_.Get(), ssrPass, source, source, depth, ssrExtra);
+		EndPass(cmdList, ssrOut);
+		source = ssrOut.srv;
+	}
 
 	// Depth of Field (Ticket 17): half-res separated near/far bokeh gather + full-res composite before diffusion/bloom
 	if (settings.enabled && settings.dof && cameraPerspective_

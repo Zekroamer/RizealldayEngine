@@ -65,6 +65,12 @@ struct PostProcessSettings {
 	float farBlur = 8.0f;        // max far CoC in pixels at 1080p
 	uint32_t focusObject = 0;    // optional GameObject id for auto-focus (0 = manual)
 	float autoFocusSpeed = 6.0f; // auto-focus tracking speed (1/s; <= 0 snaps immediately)
+	// Screen-Space Reflections (Ticket 18, default off)
+	bool ssr = false;
+	float ssrMaxDistance = 25.0f;
+	float ssrThickness = 0.25f;
+	float ssrRoughnessCutoff = 0.6f;
+	float ssrIntensity = 1.0f;
 };
 
 /// HDR scene -> 8-bit output. Knows nothing about the editor: it takes textures and settings.
@@ -77,7 +83,7 @@ public:
 	static constexpr int kMaxScreenEffects = 5; // the editor keeps the last one for its impact pulse
 	static constexpr int kBloomLevels = 5;
 	static constexpr int kScreenEffectParams = 32; // gParams[8]
-	static constexpr uint32_t kRtvCount = 3 + 1 + kBloomLevels + 2 + 1 + 3; // effect targets, FXAA source, bloom chain, SSAO, diffusion, DoF (half/near/far)
+	static constexpr uint32_t kRtvCount = 3 + 1 + kBloomLevels + 2 + 1 + 3 + 1; // effect targets, FXAA source, bloom chain, SSAO, diffusion, DoF, SSR
 	static constexpr int kScreenEffectTextures = 4; // t4..t7 of a screen effect
 	static constexpr int kMaxEffectRepeats = 8;
 	/// How a screen effect pass runs (screen graphs: from the Screen Output node and the graph's textures)
@@ -234,7 +240,7 @@ private:
 	uint32_t rtvBase_ = 0;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature_;
 	Microsoft::WRL::ComPtr<IDxcBlob> vertexShader_;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> compositeFinal_, compositeTemp_, compositeToEffect_, fxaaFinal_, bloomDown_, bloomUp_, ssaoPass_, ssaoBlur_, dofDown_, dofGather_, dofComposite_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> compositeFinal_, compositeTemp_, compositeToEffect_, fxaaFinal_, bloomDown_, bloomUp_, ssaoPass_, ssaoBlur_, dofDown_, dofGather_, dofComposite_, ssrPass_, ssrComposite_;
 	// Auto exposure compute pipeline + 64-bin histogram + 1-float adapted exposure buffer (Ticket 14)
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> autoExposureRootSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> autoExposureHistPso_;
@@ -257,6 +263,7 @@ private:
 	Target dofHalf_;
 	Target dofNear_;
 	Target dofFar_;
+	Target ssr_;
 	float cameraInfo_[4] = { 1.0f, 1.0f, 0.1f, 1000.0f };
 	bool cameraPerspective_ = true;
 	float cameraHeight_[4] = { 0.0f, 0.0f, 1.0f, 0.0f };

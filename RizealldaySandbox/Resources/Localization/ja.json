@@ -2144,5 +2144,11 @@
 	"Focus Object": "ピント対象オブジェクト",
 	"Auto Focus Speed": "オートフォーカス速度",
 	"Key Focus Distance": "ピント距離をキー登録",
-	"Keys the Depth of Field focus distance (world units) at the cursor.": "カーソル位置に被写界深度のピント距離（ワールド単位）をキー登録します。"
+	"Keys the Depth of Field focus distance (world units) at the cursor.": "カーソル位置に被写界深度のピント距離（ワールド単位）をキー登録します。",
+	"Screen Reflections": "スクリーン反射 (SSR)",
+	"On: marks this surface to receive Screen-Space Reflections when SSR is enabled in Environment.": "オン: Environment で SSR が有効なときにこの面へスクリーンスペース反射を適用します。",
+	"Screen-Space Reflections": "スクリーンスペース反射 (SSR)",
+	"Reflects on-screen geometry on glossy floors and water, falling back to the sky probe on miss": "光沢のある床や水面へ画面内のジオメトリを反射し、外れたレイは環境プローブへフォールバックします",
+	"Roughness Cutoff": "ラフネス上限",
+	"Reflection Intensity": "反射強度"
 }

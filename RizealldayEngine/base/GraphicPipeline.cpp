@@ -126,6 +126,7 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCod
 		"    float occlusion = 1.0;\n"
 		"    float3 emissive = float3(0.0, 0.0, 0.0);\n"
 		"    int unlit = 0;\n"
+		"    int receivesSsr = 0;\n"
 		"    {\n" + surfaceBody + "\n    }\n"
 		"    MeshSurface surface;\n"
 		"    surface.baseColor = baseColor;\n"
@@ -136,6 +137,7 @@ std::string GraphicPipeline::MeshGraphShaderSource(const std::string& surfaceCod
 		"    surface.occlusion = occlusion;\n"
 		"    surface.emissive = emissive;\n"
 		"    surface.unlit = unlit;\n"
+		"    surface.receivesSsr = receivesSsr;\n"
 		"    return surface;\n"
 		"}\n";
 	if (pass == MeshGraphPass::Shadow) source += "void main(VertexShaderOutput input) { MeshGraphSurface(input); }\n";

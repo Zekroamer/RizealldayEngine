@@ -584,6 +584,7 @@ NodeGraph MakeMeshTemplate(const std::string& name)
 		o.values["Shadow"] = { 1.0f, 0.0f, 0.0f, 0.0f };     // None
 		o.values["Roughness"] = { 0.08f, 0.0f, 0.0f, 0.0f };
 		o.values["Offset Bounds"] = { 1.0f, 0.0f, 0.0f, 0.0f };
+		o.values["Screen Reflections"] = { 1.0f, 0.0f, 0.0f, 0.0f }; // On (SSR opt-in)
 
 		// Vertex stage: gentle 3-wave Gerstner displacement + analytic normal
 		const uint32_t waves = add("Gerstner Waves", -260.0f, 440.0f);

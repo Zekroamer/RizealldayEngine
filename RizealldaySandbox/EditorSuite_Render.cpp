@@ -947,9 +947,10 @@ float EditorSuite::GetCurrentExposure() const
 bool EditorSuite::NeedsReleaseSceneGbuffer() const
 {
 	// Enabled in Release when any active screen graph reads Scene Normal / Material Flags,
-	// or when ambient-only SSAO reads scene normals + ambient (extended in later tickets for SSR / SSS).
+	// or when ambient-only SSAO / SSR reads scene normals & ambient.
 	return postProcess_.AnyEffectReadsNormals()
-		|| (postSettings_.enabled && postSettings_.ssao && postSettings_.aoOnlyAmbient);
+		|| (postSettings_.enabled && postSettings_.ssao && postSettings_.aoOnlyAmbient)
+		|| (postSettings_.enabled && postSettings_.ssr);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE EditorSuite::RenderCharacterDepthPrepass(
