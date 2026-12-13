@@ -24,6 +24,7 @@ void EditorSuite::StartPlayMode()
 	SavePlayModeSnapshot();
 	playModeStartDirty_ = isSceneDirty_;
 	playModePostSettings_ = postSettings_;
+	playModeTimeOfDay_ = GetTimeOfDay();
 	playModeSceneScreenEffects_ = sceneScreenEffects_;
 	ResetExposure();
 	DestroyAllScriptInstances();
@@ -154,6 +155,7 @@ void EditorSuite::StopPlayMode()
 	RestoreRuntimeSceneOrigin(); // scene path/name/settings if a script switched scenes
 	isSceneDirty_ = playModeStartDirty_; // what scripts did (AddComponent, AttachToBone, ...) is gone with the run
 	postSettings_ = playModePostSettings_; // scripts may have changed the look
+	skybox_.GetProcedural().timeOfDay = playModeTimeOfDay_;
 	sceneScreenEffects_ = playModeSceneScreenEffects_;
 	ResetExposure();
 

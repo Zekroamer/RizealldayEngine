@@ -514,6 +514,8 @@ bool EditorSuite::DeserializeSceneFromString(const std::string& content)
 	if (content.empty()) return false;
 	extraSelection_.clear(); // ids of the old scene mean other objects in the new one
 	timelineRestore_.clear();
+	timelineRestoreTimeOfDay_.reset();
+	timelineRestoreFocus_.reset();
 	timelinePreview_ = false;
 	timelinePreviewPlaying_ = false;
 
@@ -1283,6 +1285,8 @@ void EditorSuite::NewScene()
 	pendingDuplicateIndex_ = -1;
 	extraSelection_.clear();
 	timelineRestore_.clear(); // the preview's saved transforms belong to the old scene's ids
+	timelineRestoreTimeOfDay_.reset();
+	timelineRestoreFocus_.reset();
 	timelinePreview_ = false;
 	timelinePreviewPlaying_ = false;
 	gameObjects_.clear();

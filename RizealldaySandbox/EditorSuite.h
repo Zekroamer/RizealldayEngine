@@ -1660,6 +1660,7 @@ private:
 	bool ApplyStylizedMaterial(GameObject& obj, Material& material, MaterialMaps& maps, const Camera& camera);
 	PostProcessSettings postSettings_{}; // saved per scene
 	PostProcessSettings playModePostSettings_{};
+	float playModeTimeOfDay_ = 12.0f;
 	Camera previewCamera_{};
 	std::unique_ptr<LightGroup> previewLights_;
 	std::unique_ptr<Model> previewModel_;
@@ -2205,6 +2206,9 @@ private:
 	int timelineSelectedKey_ = -1;
 	struct TimelineRestore { uint32_t id; Vector3 translation; Vector3 rotation; Vector3 scale; };
 	std::vector<TimelineRestore> timelineRestore_;
+	// Scene values the previewed timeline has tracks for (unset = not touched by the preview)
+	std::optional<float> timelineRestoreTimeOfDay_;
+	std::optional<std::pair<float, uint32_t>> timelineRestoreFocus_; // focusDistance, focusObject
 	// Gizmo space & snapping + Inspector component search/clipboard
 	bool gizmoLocalSpace_ = false;
 	bool gizmoSnapEnabled_ = false;

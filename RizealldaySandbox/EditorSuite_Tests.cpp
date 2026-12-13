@@ -17445,6 +17445,38 @@ TEST_CASE(Timeline, PreviewPutsObjectsBackWhenSelectionChangesOrPlayStarts)
 	A::ShowTimeline(s) = savedShow;
 }
 
+TEST_CASE(Timeline, PreviewPutsTimeOfDayAndFocusBack)
+{
+	s.NewScene();
+	ProceduralSkySettings& sky = A::Sky(s).GetProcedural();
+	PostProcessSettings& post = A::PostSettings(s);
+	A::Sky(s).SetMode(SkyboxMode::Procedural);
+	const auto reset = [&] { sky.timeOfDay = 12.0f; post.focusDistance = 10.0f; post.focusObject = 7; };
+	Timeline timeline;
+	timeline.FindOrAddTrack("Sky", TimelineProperty::TimeOfDay).SetKey({ 0.0f, { 3.0f, 0.0f, 0.0f }, false });
+	timeline.FindOrAddTrack("Camera", TimelineProperty::FocusDistance).SetKey({ 0.0f, { 2.0f, 0.0f, 0.0f }, false });
+
+	reset();
+	s.BeginTimelinePreview(timeline, 1);
+	A::ApplyTimelineAt(s, timeline, 0.0f);
+	CHECK_NEAR(sky.timeOfDay, 3.0f, 1e-3f);
+	CHECK_NEAR(post.focusDistance, 2.0f, 1e-3f);
+	s.StopTimelinePreview();
+	CHECK_NEAR(sky.timeOfDay, 12.0f, 1e-3f);
+	CHECK_NEAR(post.focusDistance, 10.0f, 1e-3f);
+	CHECK(post.focusObject == 7u);
+
+	// A timeline without those tracks leaves what the user edits during the preview alone
+	reset();
+	s.BeginTimelinePreview(Timeline{}, 1);
+	sky.timeOfDay = 8.0f;
+	post.focusDistance = 4.0f;
+	s.StopTimelinePreview();
+	CHECK_NEAR(sky.timeOfDay, 8.0f, 1e-3f);
+	CHECK_NEAR(post.focusDistance, 4.0f, 1e-3f);
+	s.NewScene();
+}
+
 TEST_CASE(Timeline, ComponentMovesObjectsDuringPlay)
 {
 	const std::filesystem::path root = A::TempRoot() / "TimelineProject";
@@ -24660,6 +24692,100 @@ TEST_CASE(Render, TaaConvergesStaticEdgeCloserThanFxaaAndMovingCubeHasNoGhost)
 	Log::GetInstance()->logOutput(std::format(
 		"[Ticket25] TAA edgeErr={:.5f} (FXAA={:.5f}), ghostPx={}, mbGrayPx={}, taaGpuMs={:.3f}, mbGpuMs={:.3f}\n",
 		bestTaaErr, fxaaErrAtBest, ghostPixels, grayBandPx, taaGpuMs, mbGpuMs));
+}
+
+TEST_CASE(Render, ObjectsThatReappearHaveNoMotionFromTheirOldPlace)
+{
+	A::ProjectRoot(s) = A::TempRoot() / "MotionPoolProject";
+	const uint32_t templateId = s.CreateSphere("MotionShot", { 0.0f, 0.0f, 0.0f }).id;
+	REQUIRE(s.SavePrefab(templateId, "MotionShot"));
+	A::AimGameCamera(s, { 0.0f, 0.0f, -10.0f }, { 0.0f, 0.0f, 0.0f });
+	A::State(s) = EditorSceneState::Play;
+	ScriptGameObjectView* view = s.QueuePrefabSpawn("MotionShot", { -3.0f, 0.5f, 0.0f });
+	REQUIRE(view != nullptr);
+	const uint32_t id = view->id;
+	s.ProcessPendingSpawns();
+	CaptureGameViewSignature(s);
+	const auto object = [&] { return s.FindGameObjectById(id, false); };
+	// Where the next frame's motion vectors would start from, once the object stands at `x`
+	const auto motionStartsAt = [&](float x) {
+		object()->translation.x = x;
+		s.UpdateWorldMatrices();
+		object()->editObject3d->worldTransform.matWorld = object()->worldMatrix;
+		return object()->editObject3d->GetPrevWorldMatrix(1).m[3][0];
+	};
+	REQUIRE(object() != nullptr && object()->editObject3d != nullptr);
+	CHECK_MSG(std::abs(motionStartsAt(-2.0f) + 3.0f) < 1e-3f, "a moving object keeps its last place");
+
+	// Despawned and reused within one frame
+	s.QueueDespawn(id);
+	s.ProcessPendingSpawns();
+	view = s.QueuePrefabSpawn("MotionShot", { 3.0f, 0.5f, 0.0f });
+	REQUIRE(view != nullptr && view->id == id);
+	s.ProcessPendingSpawns();
+	CHECK_NEAR(motionStartsAt(3.0f), 3.0f, 1e-3f);
+
+	// Hidden for a frame while it moves: switched off, or only its mesh
+	CaptureGameViewSignature(s);
+	object()->isActive = false;
+	CaptureGameViewSignature(s);
+	object()->isActive = true;
+	CHECK_NEAR(motionStartsAt(-1.0f), -1.0f, 1e-3f);
+	CaptureGameViewSignature(s);
+	object()->meshEnabled = false;
+	CaptureGameViewSignature(s);
+	object()->meshEnabled = true;
+	CHECK_NEAR(motionStartsAt(2.0f), 2.0f, 1e-3f);
+	A::State(s) = EditorSceneState::Edit;
+	s.ResetPrefabPools();
+}
+
+TEST_CASE(PlayMode, StopPutsTheTimeOfDayBack)
+{
+	using A = EditorSuiteTestAccess;
+	s.NewScene();
+	A::Sky(s).SetMode(SkyboxMode::Procedural);
+	A::Sky(s).GetProcedural().timeOfDay = 12.0f;
+	s.StartPlayMode();
+	const EngineAPI& api = A::Api(s);
+	api.setTimeOfDay(api.hostContext, 20.0f);
+	CHECK_NEAR(A::Sky(s).GetProcedural().timeOfDay, 20.0f, 1e-3f);
+	s.StopPlayMode();
+	CHECK_NEAR(A::Sky(s).GetProcedural().timeOfDay, 12.0f, 1e-3f);
+	s.NewScene();
+}
+
+TEST_CASE(Component, PastedAndPooledLightsKeepTheirLocalShadow)
+{
+	using A = EditorSuiteTestAccess;
+	A::ProjectRoot(s) = A::TempRoot() / "LocalShadowProject";
+	const uint32_t from = s.CreateCube("ShadowLampA", { 0.0f, 0.0f, 0.0f }).id;
+	const uint32_t to = s.CreateCube("ShadowLampB", { 2.0f, 0.0f, 0.0f }).id;
+	REQUIRE(s.AddComponentByName(*s.FindGameObjectById(from, false), "Light"));
+	s.FindGameObjectById(from, false)->lightType = GameObject::LightType::Spot;
+	s.FindGameObjectById(from, false)->lightLocalCastShadow = true;
+	REQUIRE(s.CopyComponent(*s.FindGameObjectById(from, false), "Light"));
+	REQUIRE(s.PasteComponent(*s.FindGameObjectById(to, false), "Light"));
+	CHECK(s.FindGameObjectById(to, false)->lightLocalCastShadow);
+
+	// A script turned the shadow off; the pool gives the lamp back as the prefab has it
+	REQUIRE(s.SavePrefab(from, "ShadowLamp"));
+	A::State(s) = EditorSceneState::Play;
+	ScriptGameObjectView* view = s.QueuePrefabSpawn("ShadowLamp", { 0.0f, 1.0f, 0.0f });
+	REQUIRE(view != nullptr);
+	const uint32_t id = view->id;
+	s.ProcessPendingSpawns();
+	s.FindGameObjectById(id, false)->lightLocalCastShadow = false;
+	s.FindGameObjectById(id, false)->lightCastShadow = false;
+	s.QueueDespawn(id);
+	s.ProcessPendingSpawns();
+	view = s.QueuePrefabSpawn("ShadowLamp", { 0.0f, 1.0f, 0.0f });
+	REQUIRE(view != nullptr && view->id == id);
+	s.ProcessPendingSpawns();
+	CHECK(s.FindGameObjectById(id, false)->lightLocalCastShadow);
+	CHECK(s.FindGameObjectById(id, false)->lightCastShadow);
+	A::State(s) = EditorSceneState::Edit;
+	s.ResetPrefabPools();
 }
 
 TEST_CASE(Render, AntiAliasingAndMotionBlurSerializationAndLegacyFxaa)

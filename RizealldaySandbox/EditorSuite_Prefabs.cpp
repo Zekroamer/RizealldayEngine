@@ -880,6 +880,10 @@ void EditorSuite::ResetPooledPrefabInstance(uint32_t rootId, const ScriptGameObj
 		SceneJson::Read(src, "lightColor", node->lightColor);
 		SceneJson::Read(src, "lightIntensity", node->lightIntensity);
 		SceneJson::Read(src, "lightRange", node->lightRange);
+		SceneJson::Read(src, "lightCastShadow", node->lightCastShadow);
+		node->lightLocalCastShadow = false; // older prefabs do not have the key
+		SceneJson::Read(src, "lightLocalCastShadow", node->lightLocalCastShadow);
+		if (node->editObject3d) node->editObject3d->ResetMotionHistory(); // reused within one frame: it did not fly here
 		ReadDataComponentsJson(&src, *node); // e.g. Health back to the prefab value
 		node->velocity = { 0.0f, 0.0f, 0.0f };
 		node->isGrounded = false;

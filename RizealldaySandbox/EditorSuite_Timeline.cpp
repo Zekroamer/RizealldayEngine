@@ -2,6 +2,7 @@
 #include "SceneJson.h"
 #include <fstream>
 #include <sstream>
+#include <tuple>
 
 // Timeline component and window (Fase 7). The data and its math are in Timeline.h.
 
@@ -174,7 +175,17 @@ void EditorSuite::BeginTimelinePreview(const Timeline& timeline, uint32_t ownerI
 	timelinePreview_ = true;
 	timelinePreviewOwner_ = ownerId;
 	timelineRestore_.clear();
+	timelineRestoreTimeOfDay_.reset();
+	timelineRestoreFocus_.reset();
 	for (const TimelineTrack& track : timeline.tracks) {
+		if (track.property == TimelineProperty::TimeOfDay) {
+			timelineRestoreTimeOfDay_ = GetTimeOfDay();
+			continue;
+		}
+		if (track.property == TimelineProperty::FocusDistance) {
+			timelineRestoreFocus_ = { postSettings_.focusDistance, postSettings_.focusObject };
+			continue;
+		}
 		const GameObject* obj = (track.targetId != 0) ? FindGameObjectById(track.targetId, false) : nullptr;
 		if (!obj) obj = FindGameObjectByName(track.target, false);
 		if (obj) {
@@ -194,6 +205,15 @@ void EditorSuite::StopTimelinePreview()
 		}
 	}
 	timelineRestore_.clear();
+	if (timelineRestoreTimeOfDay_) {
+		skybox_.GetProcedural().timeOfDay = *timelineRestoreTimeOfDay_;
+		SyncSunToTimeOfDay();
+		timelineRestoreTimeOfDay_.reset();
+	}
+	if (timelineRestoreFocus_) {
+		std::tie(postSettings_.focusDistance, postSettings_.focusObject) = *timelineRestoreFocus_;
+		timelineRestoreFocus_.reset();
+	}
 	timelinePreview_ = false;
 	timelinePreviewOwner_ = 0;
 	timelinePreviewPlaying_ = false;

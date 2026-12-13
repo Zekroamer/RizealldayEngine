@@ -477,6 +477,7 @@ bool EditorSuite::PasteComponent(GameObject& obj, const std::string& name)
 		obj.lightDecay = scratch.lightDecay;
 		obj.lightSpotFalloffStart = scratch.lightSpotFalloffStart;
 		obj.lightCastShadow = scratch.lightCastShadow;
+		obj.lightLocalCastShadow = scratch.lightLocalCastShadow;
 		obj.lightShadowBias = scratch.lightShadowBias;
 		obj.lightShadowStrength = scratch.lightShadowStrength;
 		obj.lightShadowNormalBias = scratch.lightShadowNormalBias;

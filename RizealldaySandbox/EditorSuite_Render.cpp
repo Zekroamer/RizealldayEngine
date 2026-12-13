@@ -893,9 +893,10 @@ void EditorSuite::RenderViewports(ID3D12GraphicsCommandList* cmdList)
 
 	const auto commitViewMotion = [&](uint32_t viewIdx) {
 		for (auto& obj : gameObjects_) {
-			if (obj.isActive && obj.editObject3d) {
-				obj.editObject3d->CommitMotionForView(viewIdx);
-			}
+			if (!obj.editObject3d) continue;
+			// Same test as RenderScene3D: an object it skipped has no place in this frame, so it must not streak in from its old one
+			if (obj.isActive && obj.hasMesh && obj.meshEnabled && !EffectLayerHidden(obj.id)) obj.editObject3d->CommitMotionForView(viewIdx);
+			else obj.editObject3d->ResetMotionHistory();
 		}
 	};
 
